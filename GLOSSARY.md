@@ -20,7 +20,11 @@
 | Rate limit | The maximum number of LLM calls per minute (`LLM_MAX_CALLS_PER_MINUTE`). |
 | Occupancy | Is a zone occupied now? Comes from zone labels with a debounce (`OCCUPIED_FRAMES`, `EMPTY_FRAMES`). |
 | Debounce | A zone changes its occupancy only after the same label for a number of frames in a row. One wrong label does not change the state. |
-| Label store | A local folder (`AI_RECEPTION_DATA_DIR`) with each labelled crop and its label. It is the training set for the local classifier. Never in the repo. |
+| Label store | A local folder (`AI_RECEPTION_DATA_DIR`) with every frame, its zone crops, the LLM labels and the human labels. It is the training set for the local classifier. Never in the repo. |
+| Human label | A label that Tomasz gives in the review: `correct`, or `wrong` with the right number of persons. It overrides the LLM label. |
+| Telegram review | Review photos in Telegram with the buttons "Correct" / "Wrong". The first way to make human labels. |
+| Active learning | Choose the frames for human review where the labels are least sure (low confidence, or the LLM and the local model do not agree). |
+| Data set export | A copy of the label store as a train / val / test split with a manifest, for training and evaluation. |
 | Local classifier | Later: a small image model for each zone, trained on the label store. It runs on the CPU or a small GPU. The LLM then labels only the frames where it is not sure. |
 | Vision LLM | A large language model that reads images. Here: Google Gemini, Flash Lite class. |
 | Digest authentication | The HTTP login method of Dahua devices (RFC 7616). |

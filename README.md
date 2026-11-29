@@ -10,7 +10,7 @@ Status: demo in development. See [docs/PRD.md](docs/PRD.md).
 - Cuts the frame into zones (guest zone in front of the desk, staff zone behind it). A cheap vision LLM (Gemini) counts the persons in each zone. When a zone does not change, the service makes no LLM call.
 - When a person waits in the guest zone for 10 seconds (setting), it sends one Telegram message with a button "I am coming".
 - It sends a reminder every 60 seconds while the guest waits (maximum 5). The button stops the reminders.
-- It keeps each labelled zone crop in a local data folder on the host (never in this repository). This is the training set for a small local model later.
+- It keeps every frame, its zone crops and the labels in a local data folder on the host (never in this repository). Tomasz checks some labels in Telegram ("Correct" / "Wrong"). This is the data set for a small local model later.
 
 ## Documents
 

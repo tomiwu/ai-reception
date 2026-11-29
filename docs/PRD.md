@@ -39,7 +39,9 @@ A small service sends a Telegram message to the owner when a person waits in the
 | R15 | `ReceptionState` comes only from zone occupancy: `EMPTY` (nobody), `STAFF_ONLY` (only staff zone occupied), `GUEST_WAITING` (guest zone occupied, staff zone empty), `SERVING` (both zones occupied). |
 | R16 | A dashboard web page, served by the service on the hotel LAN (default port 8080, setting `AI_RECEPTION_HTTP_PORT`). It shows the live `ReceptionState`, the current wait time of the guest, and the last 50 events (time, zone, change). It updates live with Server-Sent Events (`/events`). JSON endpoint `/api/state`. Health endpoint `/healthz`. No login for the demo (LAN only). |
 | R17 | When the state is `SERVING`, the visit is "being served": reminders stop, and the message is edited to "Serving". The Telegram alert (R6) is sent only for `GUEST_WAITING` that lasts `WAIT_SECONDS`. |
-| R18 | Label store: for each LLM call, the service writes each zone crop (JPEG) and one JSON line (time, zone, persons, confidence, model, file name) to `AI_RECEPTION_DATA_DIR`. Files older than `LABEL_STORE_DAYS` (default 30) are deleted. A setting can switch the store off. A write error is logged and does not stop the service. |
+| R18 | Label store: for every frame, the service writes the full frame, each zone crop (JPEG) and one JSON line (time, zones, persons, confidence, model, reused or not) to `AI_RECEPTION_DATA_DIR`. Retention: crops and labels after `LABEL_STORE_DAYS` (default 30), frames after `FRAME_STORE_DAYS` (default 7), oldest data first when the folder is larger than `DATA_MAX_GB`. A setting can keep only labelled frames or switch the store off. A write error is logged and does not stop the service. |
+| R19 | Human review in Telegram: the service sends some frames or crops (low confidence first, then a small sample; at most `REVIEW_MAX_PER_HOUR`) with the LLM label and the buttons "Correct" / "Wrong". On "Wrong", Tomasz picks the right label. The wait alert also has "Correct alert" / "False alert". The answers are human labels in the label store. A human label overrides the LLM label. |
+| R20 | Data set tools: export a train / val / test split (by time blocks) with a manifest, and an evaluation script that compares a local model with the human labels (ground truth) and the LLM labels. |
 
 ### 4.2 Out of scope (demo)
 
@@ -55,11 +57,12 @@ A small service sends a Telegram message to the owner when a person waits in the
 ### 4.3 Later (issues with priority low)
 
 - L1 (now in scope as R14–R17, after the first Telegram demo): staff zone, `ReceptionState`, dashboard.
-- L2 Local classifier: a small image model for each zone (for example MobileNet in ONNX, CPU or a small GPU), trained on the label store (R18). The LLM labels only the frames with a low confidence of the classifier. Then the activity of each person: `waiting`, `being_served`, `passing`.
+- L2 Local classifier: fine-tune a small image model for each zone (for example MobileNetV3, EfficientNet-Lite or YOLO-cls nano), export to ONNX, run on the CPU. Trained on the label store (R18) with human labels (R19). The LLM labels only the frames with a low confidence of the classifier. Frames where the classifier and the LLM do not agree go first to the review (active learning). Then the activity of each person: `waiting`, `being_served`, `passing`.
 - L3 Optional snapshot in the Telegram message (off by default; owner OK needed).
 - L4 Bell or chime output.
 - L5 Other frame sources: an RTSP frame reader (Scrypted rebroadcast or the NVR). The NVR `VideoMotion` event as a hint for the motion gate.
 - L6 Staff Telegram group.
+- L7 A dashboard review page for stored frames and labels (after the Telegram review).
 
 ## 5. Decisions (veto allowed)
 
@@ -74,7 +77,7 @@ A small service sends a Telegram message to the owner when a person waits in the
 | D7 | Notification | Telegram Bot API, only to Tomasz's chat id. New bot from BotFather (not the family automations bot). | Telegram allows one `getUpdates` reader per bot. |
 | D8 | Repeat rule | One message at wait start. Reminder every 60 s while waiting, maximum 5. "I am coming" stops reminders. | Grill answer R6. |
 | D9 | Quiet hours | None. Active 24 hours. | Tomasz: no quiet hours. |
-| D10 | Privacy | Not covered for the demo. Zone crops go to the Gemini API. The label store keeps crops on the deploy host only. Snapshot in the Telegram message is off by default (later issue). | Tomasz: demo only, privacy later. |
+| D10 | Privacy | Not covered for the demo. Zone crops go to the Gemini API. The label store keeps frames and crops on the deploy host only. Review photos go to Tomasz's Telegram chat only. Snapshot in the Telegram message is off by default (later issue). | Tomasz: demo only, privacy later. |
 | D11 | Where it runs | A new small container on the hotel Proxmox host. Docker image plus compose. Kubernetes is optional and later. | Grill answer R3. |
 | D12 (PS1) | Repository name | `tomiwu/ai-reception` | Tomasz: "AI reception", the project can grow. |
 | D13 (PS2) | Visibility | Public, MIT licence. No IP addresses, passwords, names or hotel data in the repo. Real values go in a local `.env` file only. | Tomasz: "it can be public". |
@@ -86,7 +89,7 @@ A small service sends a Telegram message to the owner when a person waits in the
 | D19 | Coding agent | Sandcastle loop on the box (Podman). The local Cursor CLI (`agent`) with the Composer model (`composer-2.5`, newest Composer on 2026-11-29) writes the code (implementer, fixer, merge resolver). Independent review with a different model: Claude Code (Opus). If Claude is at its limit, the review uses the Cursor CLI with `claude-opus-5-5-medium` (not Composer). Fixer: up to 3 tries. Never Cursor cloud agents. | Tomasz, 2026-11-29 18:54. |
 | D20 | Branch protection | On `main`: required checks `format`, `lint`, `typecheck`, `test`, `build` (strict), no force push, no deletion, linear history, squash merge only, admins included. | Blueprint A3.3. |
 | D21 | Dashboard and reception state | `ReceptionState` = `EMPTY` \| `STAFF_ONLY` \| `GUEST_WAITING` \| `SERVING`, computed from zone occupancy (pure function). The service serves a dashboard page on the LAN with live state (SSE), wait time and recent events. Plain HTML, CSS and a small script from the service; no front-end framework. | Tomasz, 2026-11-29 18:54. |
-| D22 | Order of work | First goal: the Telegram demo alert. Path: frame source, zone crops, Gemini labeler, motion gate and rate limit, occupancy, visit machine, Telegram, main wiring, Docker (issues with `priority: high`). After that: label store, `SERVING` rule, dashboard. | Tomasz: first see the alert in Telegram. |
+| D22 | Order of work | First goal: the Telegram demo alert. Path: frame source, zone crops, Gemini labeler, motion gate and rate limit, occupancy, visit machine, Telegram, main wiring, Docker (issues with `priority: high`). After that: label store and Telegram review (also `priority: high`), then data set tools, `SERVING` rule, dashboard. | Tomasz: first see the alert in Telegram. |
 | D23 | Vision LLM | Google Gemini, Flash Lite class (default `gemini-flash-lite-latest`, setting `AI_RECEPTION_GEMINI_MODEL`). Key from Google AI Studio, only on the deploy host. | Cheap and good at a yes or no question on an image. Checked 2026-11-29: correct labels on a test frame (0 guests, 1 staff member), about 1,200 input tokens for a full frame. |
 
 ### Open items

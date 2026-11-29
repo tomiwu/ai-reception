@@ -33,7 +33,9 @@ NVR channel  --(snapshot.cgi, Digest auth, every FRAME_SECONDS)-->  FrameSource 
                                   Telegram getUpdates (button taps) --> Acknowledge input
 ```
 
-Later (PRD L2): a local classifier for each zone takes the place of the LLM. The LLM labels only the crops where the classifier is not sure.
+Label store --> Telegram review (photo + "Correct" / "Wrong") --> human labels --> data set export and evaluation.
+
+Later (PRD L2): a fine-tuned local classifier for each zone takes the place of the LLM. The LLM labels only the crops where the classifier is not sure.
 
 ## Planned layout
 
@@ -59,7 +61,7 @@ docs/              PRD, ADRs, this file, deploy notes
 - `ZoneCrop { zone, jpeg, thumbnail, at }`
 - `ZoneLabel { zone, persons, confidence, model, at }`
 - `Labeler` service: `label(crops): Effect<ZoneLabel[], LabelerError>`
-- `LabelStore` service: `save(crops, labels)`
+- `LabelStore` service: `save(frame, crops, labels)`, `saveHuman(label)`, `read(frameId)`
 - `Occupancy { guest: boolean, staff: boolean }`
 - `ReceptionState` = `EMPTY` | `STAFF_ONLY` | `GUEST_WAITING` | `SERVING`
 - `VisitState`: `Idle` | `Present { since }` | `Waiting { visitId, startedAt, messageId?, reminders, acknowledged }` | `Leaving { ... emptySince }`
