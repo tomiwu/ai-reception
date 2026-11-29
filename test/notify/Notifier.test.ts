@@ -1,0 +1,81 @@
+import { describe, expect, it } from "@effect/vitest";
+import { Effect, Layer, Redacted } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { type Settings, SettingsConfig } from "../../src/config/Config.js";
+import { Notifier, NotifierLive } from "../../src/notify/Notifier.js";
+import { makeTelegramClientLayer } from "../../src/notify/TelegramClient.js";
+import { NotifierTestLive, NotifierTestRecorder } from "../../src/notify/NotifierTest.js";
+import { startFakeTelegramServer } from "./fakeTelegramServer.js";
+
+const testSettings: Settings = {
+  dahuaUrl: new URL("http://192.0.2.10/"),
+  dahuaUser: "service",
+  dahuaPassword: Redacted.make("example-password"),
+  dahuaCodes:
+    "StayDetection,WanderDetection,QueueStayDetection,CrossRegionDetection,SmartMotionHuman",
+  dahuaChannel: 0,
+  detectionMode: "edge",
+  waitSeconds: 10,
+  emptySeconds: 15,
+  reminderSeconds: 60,
+  maxReminders: 5,
+  telegramBotToken: Redacted.make("123456:example-token"),
+  telegramChatId: 111111111,
+  tz: "UTC",
+  httpPort: 8080,
+  logLevel: "info",
+};
+
+const visit = { visitId: "visit-1", startedAtMillis: Date.UTC(2026, 10, 29, 11, 3, 5) };
+
+describe("Notifier", () => {
+  it.effect("sendWait sends button text and stores message id for edits", () =>
+    Effect.gen(function* () {
+      const fake = yield* Effect.promise(() => startFakeTelegramServer());
+      fake.setScripts([
+        { kind: "json", status: 200, body: { ok: true, result: { message_id: 100 } } },
+        { kind: "json", status: 200, body: { ok: true, result: true } },
+        { kind: "json", status: 200, body: { ok: true, result: true } },
+      ]);
+      const settingsLayer = Layer.succeed(SettingsConfig, testSettings);
+      const layers = NotifierLive.pipe(
+        Layer.provide(
+          makeTelegramClientLayer(fake.baseUrl).pipe(
+            Layer.provide(settingsLayer),
+            Layer.provide(FetchHttpClient.layer),
+          ),
+        ),
+        Layer.provide(settingsLayer),
+      );
+      yield* Effect.gen(function* () {
+        const notifier = yield* Notifier;
+        yield* notifier.sendWait(visit);
+        yield* notifier.sendReminder(visit, 2, 130);
+        yield* notifier.edit(visit, { _tag: "Serving" });
+      }).pipe(Effect.provide(layers));
+      const first = JSON.parse(fake.requests[0]?.body ?? "{}") as Record<string, unknown>;
+      expect(first.chat_id).toBe(111111111);
+      expect(first.text).toBe("Guest waiting at the reception (since 11:03:05).");
+      expect(fake.requests[1]?.method).toBe("editMessageText");
+      const reminder = JSON.parse(fake.requests[1]?.body ?? "{}") as Record<string, unknown>;
+      expect(reminder.message_id).toBe(100);
+      expect(reminder.text).toBe("Reminder 2/5: guest still waiting (2 min 10 s).");
+      yield* Effect.promise(() => fake.close());
+    }),
+  );
+
+  it.effect("NotifierTestLive records calls", () =>
+    Effect.gen(function* () {
+      yield* Effect.gen(function* () {
+        const notifier = yield* Notifier;
+        const recorder = yield* NotifierTestRecorder;
+        yield* notifier.sendWait(visit);
+        yield* notifier.sendReminder(visit, 1, 70);
+        const calls = yield* recorder.calls;
+        expect(calls).toHaveLength(2);
+        expect(calls[0]?._tag).toBe("sendWait");
+        expect(calls[1]?._tag).toBe("sendReminder");
+      }).pipe(Effect.provide(NotifierTestLive));
+    }),
+  );
+});

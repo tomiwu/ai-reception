@@ -68,6 +68,10 @@ const settingsShape = {
   ),
   telegramBotToken: secret("telegramBotToken"),
   telegramChatId: anyInt,
+  tz: Schema.NonEmptyString.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("Europe/Warsaw")),
+  ),
   httpPort: httpPort.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed(8080))),
   logLevel: logLevel.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed("info"))),
 };
@@ -89,6 +93,7 @@ const fieldSuffix = {
   maxReminders: "MAX_REMINDERS",
   telegramBotToken: "TELEGRAM_BOT_TOKEN",
   telegramChatId: "TELEGRAM_CHAT_ID",
+  tz: "TZ",
   httpPort: "HTTP_PORT",
   logLevel: "LOG_LEVEL",
 } as const satisfies Record<keyof typeof settingsShape, string>;

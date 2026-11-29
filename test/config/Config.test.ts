@@ -67,6 +67,7 @@ describe("loadSettings", () => {
           expect(settings.reminderSeconds).toBe(60);
           expect(settings.maxReminders).toBe(5);
           expect(settings.telegramChatId).toBe(111111111);
+          expect(settings.tz).toBe("Europe/Warsaw");
           expect(settings.httpPort).toBe(8080);
           expect(settings.logLevel).toBe("info");
         }),
