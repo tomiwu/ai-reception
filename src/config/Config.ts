@@ -34,6 +34,19 @@ const logLevel = Schema.Literals(["debug", "info", "warning", "error"]);
 
 const secret = (label: string) => Schema.RedactedFromValue(Schema.NonEmptyString, { label });
 
+const isTimeZone = (value: string): value is string => {
+  try {
+    Intl.DateTimeFormat("en-GB", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const timeZoneName = Schema.NonEmptyString.pipe(
+  Schema.refine(isTimeZone, { message: "Expected an IANA time zone" }),
+);
+
 const settingsShape = {
   dahuaUrl: httpUrl,
   dahuaUser: Schema.NonEmptyString,
@@ -68,6 +81,10 @@ const settingsShape = {
   ),
   telegramBotToken: secret("telegramBotToken"),
   telegramChatId: anyInt,
+  tz: timeZoneName.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("Europe/Warsaw")),
+  ),
   httpPort: httpPort.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed(8080))),
   logLevel: logLevel.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed("info"))),
 };
@@ -89,6 +106,7 @@ const fieldSuffix = {
   maxReminders: "MAX_REMINDERS",
   telegramBotToken: "TELEGRAM_BOT_TOKEN",
   telegramChatId: "TELEGRAM_CHAT_ID",
+  tz: "TZ",
   httpPort: "HTTP_PORT",
   logLevel: "LOG_LEVEL",
 } as const satisfies Record<keyof typeof settingsShape, string>;

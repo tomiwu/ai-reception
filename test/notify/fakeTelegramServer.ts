@@ -1,0 +1,101 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+
+export type FakeTelegramScript =
+  | { readonly kind: "json"; readonly status: number; readonly body: unknown }
+  | { readonly kind: "close" };
+
+type RecordedRequest = {
+  readonly method: string;
+  readonly url: string;
+  readonly body: string;
+};
+
+export type FakeTelegramServer = {
+  readonly baseUrl: string;
+  readonly token: string;
+  readonly requests: ReadonlyArray<RecordedRequest>;
+  readonly close: () => Promise<void>;
+  readonly setScripts: (scripts: ReadonlyArray<FakeTelegramScript>) => void;
+};
+
+const readBody = (request: IncomingMessage): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const chunks: Array<Buffer> = [];
+    request.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    request.on("end", () => {
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+    request.on("error", reject);
+  });
+
+export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
+  new Promise((resolve) => {
+    const recorded: Array<RecordedRequest> = [];
+    let scripts: ReadonlyArray<FakeTelegramScript> = [];
+    let scriptIndex = 0;
+
+    const nextScript = (): FakeTelegramScript | undefined => {
+      const script = scripts[scriptIndex];
+      if (script !== undefined) {
+        scriptIndex += 1;
+      }
+      return script;
+    };
+
+    const server: Server = createServer((request: IncomingMessage, response: ServerResponse) => {
+      void (async () => {
+        const body = await readBody(request);
+        const url = request.url ?? "";
+        const apiMethod = url.split("/").at(-1) ?? "unknown";
+        recorded.push({
+          method: apiMethod,
+          url,
+          body,
+        });
+        const script = nextScript();
+        if (script === undefined) {
+          response.statusCode = 200;
+          response.setHeader("content-type", "application/json");
+          response.end(JSON.stringify({ ok: true, result: true }));
+          return;
+        }
+        if (script.kind === "close") {
+          request.socket.on("error", () => undefined);
+          request.socket.destroy();
+          return;
+        }
+        response.statusCode = script.status;
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify(script.body));
+      })();
+    });
+
+    server.on("clientError", () => undefined);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      resolve({
+        baseUrl: `http://127.0.0.1:${port}`,
+        token: "123456:example-token",
+        get requests() {
+          return recorded;
+        },
+        close: () =>
+          new Promise((closeResolve, closeReject) => {
+            server.close((error) => {
+              if (error === undefined) {
+                closeResolve();
+              } else {
+                closeReject(error);
+              }
+            });
+          }),
+        setScripts: (next) => {
+          scripts = next;
+          scriptIndex = 0;
+        },
+      });
+    });
+  });
