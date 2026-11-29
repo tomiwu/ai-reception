@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+*.local.env
+.sandcastle/.env
+!.sandcastle/.env.example
+.sandcastle/logs/
+.sandcastle/worktrees/
+.sandcastle/context/
+.sandcastle/node_modules/
+/node_modules

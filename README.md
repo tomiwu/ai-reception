@@ -1,2 +1,29 @@
 # ai-reception
-AI reception: detect guests who wait at a reception desk and send a Telegram alert.
+
+AI reception: a small service that detects a guest who waits at a hotel reception desk and sends a Telegram message.
+
+Status: demo in development. See [docs/PRD.md](docs/PRD.md).
+
+## What it does
+
+- Reads person events from the existing IP camera (Dahua HTTP event API). The camera does the person detection (edge detection). No video goes to the service.
+- When a person waits in the guest zone for 10 seconds (setting), it sends one Telegram message with a button "I am coming".
+- It sends a reminder every 60 seconds while the guest waits (maximum 5). The button stops the reminders.
+- It stores no images.
+
+## Documents
+
+- [PRD](docs/PRD.md) (requirements, decisions, test decisions)
+- [Overview](docs/overview.md)
+- [Glossary](GLOSSARY.md)
+- [ADR 0001: own service, not a Scrypted plugin](docs/adr/0001-own-service-not-scrypted-plugin.md)
+- [ADR 0002: edge events from the Dahua camera](docs/adr/0002-edge-events-from-dahua.md)
+- [Rules for code agents](CLAUDE.md)
+
+## Stack
+
+Node 24, TypeScript 7, Effect 4, Vitest 5, Biome 2. Runs in a Docker container.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE). This repository is public. It contains no real addresses, credentials or hotel data. Real settings go in a local `.env` file only.
