@@ -1,9 +1,10 @@
-import { Context, Data, Duration, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { Cause, Context, Data, Duration, Effect, Layer, Redacted, Schedule, Schema } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { SettingsConfig } from "../config/Config.js";
 
 const TELEGRAM_API_BASE = "https://api.telegram.org";
+const maxAttempts = 5;
 
 export const InlineKeyboardMarkupSchema = Schema.Struct({
   inline_keyboard: Schema.Array(
@@ -20,12 +21,25 @@ const MessageSchema = Schema.Struct({
   message_id: Schema.Number,
 });
 
-const UpdateSchema = Schema.Struct({
-  update_id: Schema.Number,
-  callback_query: Schema.optional(Schema.Unknown),
+const CallbackQuerySchema = Schema.Struct({
+  id: Schema.String,
+  data: Schema.optional(Schema.String),
+  message: Schema.optional(
+    Schema.Struct({
+      message_id: Schema.Number,
+      chat: Schema.Struct({
+        id: Schema.Number,
+      }),
+    }),
+  ),
 });
 
-const TelegramFailureBodySchema = Schema.Struct({
+const UpdateSchema = Schema.Struct({
+  update_id: Schema.Number,
+  callback_query: Schema.optional(CallbackQuerySchema),
+});
+
+const FailureBodySchema = Schema.Struct({
   ok: Schema.Literal(false),
   error_code: Schema.Number,
   description: Schema.String,
@@ -36,11 +50,16 @@ const TelegramFailureBodySchema = Schema.Struct({
   ),
 });
 
-type TelegramFailureBody = Schema.Schema.Type<typeof TelegramFailureBodySchema>;
-
-const decodeFailureBody = Schema.decodeUnknownEffect(TelegramFailureBodySchema, {
-  errors: "all",
+const ResultBodySchema = Schema.Struct({
+  result: Schema.Unknown,
 });
+
+type FailureBody = Schema.Schema.Type<typeof FailureBodySchema>;
+type CallbackQueryBody = Schema.Schema.Type<typeof CallbackQuerySchema>;
+
+const decodeJsonText = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeFailureBody = Schema.decodeUnknownEffect(FailureBodySchema);
+const decodeResultBody = Schema.decodeUnknownEffect(ResultBodySchema);
 
 export class TelegramError extends Data.TaggedError("TelegramError")<{
   readonly method: string;
@@ -53,6 +72,49 @@ export class TelegramError extends Data.TaggedError("TelegramError")<{
     "_tag" in value &&
     value._tag === "TelegramError";
 }
+
+class RetryableCall extends Data.TaggedError("RetryableCall")<{
+  readonly method: string;
+  readonly status: number;
+  readonly description: string;
+  readonly retryAfterSeconds: number | undefined;
+}> {}
+
+type CallError = TelegramError | RetryableCall;
+
+const retrySchedule = Schedule.fromStepWithMetadata(
+  Effect.succeed((metadata: Schedule.InputMetadata<CallError>) => {
+    const error = metadata.input;
+    if (error._tag !== "RetryableCall" || metadata.attempt > maxAttempts - 1) {
+      return Cause.done(metadata.attempt);
+    }
+    const seconds = error.retryAfterSeconds ?? 2 ** (metadata.attempt - 1);
+    const step: [number, Duration.Duration] = [metadata.attempt, Duration.seconds(seconds)];
+    return Effect.succeed(step);
+  }),
+);
+
+const invalidResponse = (method: string, status: number): TelegramError =>
+  new TelegramError({
+    method,
+    status,
+    description: "Invalid Telegram API response",
+  });
+
+const redact = (token: string, text: string): string => {
+  const encoded = encodeURIComponent(token);
+  const hidden = text.split(token).join("redacted");
+  return encoded === token ? hidden : hidden.split(encoded).join("redacted");
+};
+
+const toPublicError = (error: CallError): TelegramError =>
+  error._tag === "TelegramError"
+    ? error
+    : new TelegramError({
+        method: error.method,
+        status: error.status,
+        description: error.description,
+      });
 
 export type SendMessageInput = {
   readonly text: string;
@@ -72,6 +134,35 @@ export type GetUpdatesInput = {
   readonly offset?: number;
 };
 
+export type CallbackQuery = {
+  readonly id: string;
+  readonly data?: string;
+  readonly chatId?: number;
+  readonly messageId?: number;
+};
+
+export type TelegramUpdate = {
+  readonly updateId: number;
+  readonly callbackQuery?: CallbackQuery;
+};
+
+const callbackQueryFrom = (query: CallbackQueryBody): CallbackQuery => {
+  const message = query.message;
+  return {
+    id: query.id,
+    ...(query.data === undefined ? {} : { data: query.data }),
+    ...(message === undefined ? {} : { messageId: message.message_id, chatId: message.chat.id }),
+  };
+};
+
+const toUpdate = (update: Schema.Schema.Type<typeof UpdateSchema>): TelegramUpdate => {
+  const query = update.callback_query;
+  if (query === undefined) {
+    return { updateId: update.update_id };
+  }
+  return { updateId: update.update_id, callbackQuery: callbackQueryFrom(query) };
+};
+
 export interface TelegramClientService {
   readonly sendMessage: (
     input: SendMessageInput,
@@ -82,95 +173,15 @@ export interface TelegramClientService {
   ) => Effect.Effect<void, TelegramError>;
   readonly getUpdates: (
     input: GetUpdatesInput,
-  ) => Effect.Effect<ReadonlyArray<{ readonly updateId: number }>, TelegramError>;
+  ) => Effect.Effect<ReadonlyArray<TelegramUpdate>, TelegramError>;
 }
 
 export class TelegramClient extends Context.Service<TelegramClient, TelegramClientService>()(
   "TelegramClient",
 ) {}
 
-const maxAttempts = 5;
-
-const backoffDuration = (attemptIndex: number): Duration.Duration =>
-  Duration.seconds(2 ** Math.min(attemptIndex - 1, 4));
-
 const methodUrl = (apiBase: string, token: string, method: string): string =>
   `${apiBase}/bot${token}/${method}`;
-
-const parseFailureBody = (bodyText: string): Effect.Effect<TelegramFailureBody | undefined> =>
-  Effect.gen(function* () {
-    let json: unknown;
-    try {
-      json = JSON.parse(bodyText);
-    } catch {
-      return undefined;
-    }
-    return yield* decodeFailureBody(json).pipe(
-      Effect.match({
-        onFailure: () => undefined,
-        onSuccess: (value) => value,
-      }),
-    );
-  });
-
-const parseJsonText = (text: string): unknown | null => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-};
-
-const decodeTelegramResult = <S extends Schema.ConstraintDecoder<unknown, never>>(
-  method: string,
-  status: number,
-  schema: S,
-) => {
-  const decode = Schema.decodeUnknownEffect(schema, { errors: "all" });
-  return (result: unknown): Effect.Effect<S["Type"], TelegramError> =>
-    decode(result).pipe(
-      Effect.mapError(
-        () =>
-          new TelegramError({
-            method,
-            status,
-            description: "Invalid Telegram API response",
-          }),
-      ),
-    );
-};
-
-const shouldRetry = (
-  httpStatus: number,
-  failure: TelegramFailureBody | undefined,
-): { readonly retry: boolean; readonly retryAfterSeconds: number | undefined } => {
-  const errorCode = failure?.error_code ?? httpStatus;
-  if (errorCode === 429) {
-    return {
-      retry: true,
-      retryAfterSeconds: failure?.parameters?.retry_after ?? 1,
-    };
-  }
-  if (httpStatus === 0 || httpStatus >= 500 || errorCode >= 500) {
-    return { retry: true, retryAfterSeconds: undefined };
-  }
-  if (httpStatus >= 400 && httpStatus < 500) {
-    return { retry: false, retryAfterSeconds: undefined };
-  }
-  if (failure !== undefined && failure.error_code >= 400 && failure.error_code < 500) {
-    return { retry: false, retryAfterSeconds: undefined };
-  }
-  return { retry: false, retryAfterSeconds: undefined };
-};
-
-type AttemptOutcome<A> =
-  | { readonly _tag: "Ok"; readonly value: A }
-  | {
-      readonly _tag: "Retry";
-      readonly failure?: TelegramFailureBody;
-      readonly httpStatus: number;
-      readonly description: string;
-    };
 
 const makeTelegramClient = (
   apiBase: string,
@@ -181,153 +192,109 @@ const makeTelegramClient = (
     const token = Redacted.value(settings.telegramBotToken);
     const chatId = settings.telegramChatId;
 
+    const failureOf = (
+      method: string,
+      httpStatus: number,
+      bodyText: string,
+      failure: FailureBody | undefined,
+    ): CallError => {
+      const status = failure?.error_code ?? httpStatus;
+      const description = redact(token, failure?.description ?? bodyText.slice(0, 200));
+      if (status === 429) {
+        return new RetryableCall({
+          method,
+          status,
+          description,
+          retryAfterSeconds: failure?.parameters?.retry_after ?? 1,
+        });
+      }
+      if (httpStatus >= 500 || status >= 500) {
+        return new RetryableCall({
+          method,
+          status,
+          description,
+          retryAfterSeconds: undefined,
+        });
+      }
+      return new TelegramError({ method, status, description });
+    };
+
     const callMethod = <A>(
       method: string,
-      body: Record<string, unknown>,
-      decodeResult: (result: unknown) => Effect.Effect<A, TelegramError>,
+      body: unknown,
+      decodeResult: (result: unknown) => Effect.Effect<A, Schema.SchemaError>,
     ): Effect.Effect<A, TelegramError> => {
-      const url = methodUrl(apiBase, token, method);
-
-      const runOnce = (): Effect.Effect<AttemptOutcome<A>, TelegramError> =>
-        Effect.gen(function* () {
-          const request = HttpClientRequest.post(url).pipe(
-            HttpClientRequest.acceptJson,
-            HttpClientRequest.bodyJsonUnsafe(body),
-          );
-
-          const httpResponse = yield* http.execute(request).pipe(
-            Effect.match({
-              onFailure: () => null,
-              onSuccess: (value) => value,
-            }),
-          );
-
-          if (httpResponse === null) {
-            return {
-              _tag: "Retry" as const,
-              httpStatus: 0,
-              description: "Network error",
-            } satisfies AttemptOutcome<A>;
-          }
-
-          const bodyText = yield* httpResponse.text.pipe(
-            Effect.mapError(
-              () =>
-                new TelegramError({
-                  method,
-                  status: httpResponse.status,
-                  description: "Failed to read response body",
-                }),
-            ),
-          );
-
-          if (httpResponse.status >= 200 && httpResponse.status < 300) {
-            const parsedUnknown = parseJsonText(bodyText);
-            if (parsedUnknown === null) {
-              return yield* Effect.fail(
-                new TelegramError({
-                  method,
-                  status: httpResponse.status,
-                  description: "Invalid Telegram API response",
-                }),
-              );
-            }
-
-            const failureOption =
-              Schema.decodeUnknownOption(TelegramFailureBodySchema)(parsedUnknown);
-            const failureCheck = Option.isSome(failureOption) ? failureOption.value : undefined;
-
-            if (failureCheck !== undefined) {
-              const decision = shouldRetry(httpResponse.status, failureCheck);
-              if (!decision.retry) {
-                return yield* Effect.fail(
-                  new TelegramError({
-                    method,
-                    status: failureCheck.error_code,
-                    description: failureCheck.description,
-                  }),
-                );
-              }
-              const retry: AttemptOutcome<A> = {
-                _tag: "Retry",
-                failure: failureCheck,
-                httpStatus: httpResponse.status,
-                description: failureCheck.description,
-              };
-              return retry;
-            }
-
-            const resultUnknown =
-              typeof parsedUnknown === "object" &&
-              parsedUnknown !== null &&
-              "result" in parsedUnknown
-                ? parsedUnknown.result
-                : undefined;
-            if (resultUnknown === undefined) {
-              return yield* Effect.fail(
-                new TelegramError({
-                  method,
-                  status: httpResponse.status,
-                  description: "Invalid Telegram API response",
-                }),
-              );
-            }
-
-            const value = yield* decodeResult(resultUnknown);
-            return { _tag: "Ok" as const, value } satisfies AttemptOutcome<A>;
-          }
-
-          const failure = yield* parseFailureBody(bodyText);
-          const description = failure?.description ?? bodyText.slice(0, 200);
-          const decision = shouldRetry(httpResponse.status, failure);
-          if (!decision.retry) {
-            return yield* Effect.fail(
+      const runOnce = Effect.gen(function* () {
+        const request = yield* HttpClientRequest.bodyJson(
+          HttpClientRequest.acceptJson(HttpClientRequest.post(methodUrl(apiBase, token, method))),
+          body,
+        ).pipe(
+          Effect.mapError(
+            () =>
               new TelegramError({
                 method,
-                status: failure?.error_code ?? httpResponse.status,
-                description,
+                status: 0,
+                description: "Invalid request body",
               }),
-            );
-          }
-          return failure === undefined
-            ? ({
-                _tag: "Retry" as const,
-                httpStatus: httpResponse.status,
-                description,
-              } satisfies AttemptOutcome<A>)
-            : ({
-                _tag: "Retry" as const,
-                failure,
-                httpStatus: httpResponse.status,
-                description,
-              } satisfies AttemptOutcome<A>);
-        }) as Effect.Effect<AttemptOutcome<A>, TelegramError>;
+          ),
+        );
 
-      const attempt = (attemptIndex: number): Effect.Effect<A, TelegramError> =>
-        Effect.gen(function* () {
-          const outcome = yield* runOnce();
-          if (outcome._tag === "Ok") {
-            return outcome.value;
-          }
-          if (attemptIndex >= maxAttempts) {
-            return yield* Effect.fail(
+        const response = yield* http.execute(request).pipe(
+          Effect.withTracerEnabled(false),
+          Effect.mapError(
+            () =>
+              new RetryableCall({
+                method,
+                status: 0,
+                description: "Network error",
+                retryAfterSeconds: undefined,
+              }),
+          ),
+        );
+
+        const bodyText = yield* response.text.pipe(
+          Effect.mapError(
+            () =>
               new TelegramError({
                 method,
-                status: outcome.failure?.error_code ?? outcome.httpStatus,
-                description: outcome.description,
+                status: response.status,
+                description: "Failed to read response body",
               }),
-            );
-          }
-          const decision = shouldRetry(outcome.httpStatus, outcome.failure);
-          const delay =
-            decision.retryAfterSeconds !== undefined
-              ? Duration.seconds(decision.retryAfterSeconds)
-              : backoffDuration(attemptIndex);
-          yield* Effect.sleep(delay);
-          return yield* attempt(attemptIndex + 1);
-        });
+          ),
+        );
 
-      return attempt(1);
+        const json = yield* decodeJsonText(bodyText).pipe(
+          Effect.match({
+            onFailure: () => undefined,
+            onSuccess: (value) => value,
+          }),
+        );
+        const failure =
+          json === undefined
+            ? undefined
+            : yield* decodeFailureBody(json).pipe(
+                Effect.match({
+                  onFailure: () => undefined,
+                  onSuccess: (value) => value,
+                }),
+              );
+
+        if (response.status >= 200 && response.status < 300 && failure === undefined) {
+          if (json === undefined) {
+            return yield* Effect.fail(invalidResponse(method, response.status));
+          }
+          const parsed = yield* decodeResultBody(json).pipe(
+            Effect.mapError(() => invalidResponse(method, response.status)),
+          );
+          return yield* decodeResult(parsed.result).pipe(
+            Effect.mapError(() => invalidResponse(method, response.status)),
+          );
+        }
+
+        return yield* Effect.fail(failureOf(method, response.status, bodyText, failure));
+      });
+
+      return runOnce.pipe(Effect.retry(retrySchedule), Effect.mapError(toPublicError));
     };
 
     return {
@@ -339,7 +306,7 @@ const makeTelegramClient = (
             text: input.text,
             ...(input.replyMarkup === undefined ? {} : { reply_markup: input.replyMarkup }),
           },
-          decodeTelegramResult("sendMessage", 200, MessageSchema),
+          Schema.decodeUnknownEffect(MessageSchema),
         ).pipe(Effect.map((message) => ({ messageId: message.message_id }))),
 
       editMessageText: (input) =>
@@ -350,16 +317,14 @@ const makeTelegramClient = (
             message_id: input.messageId,
             text: input.text,
           },
-          decodeTelegramResult("editMessageText", 200, Schema.Boolean),
+          Schema.decodeUnknownEffect(MessageSchema),
         ).pipe(Effect.asVoid),
 
       answerCallbackQuery: (input) =>
         callMethod(
           "answerCallbackQuery",
-          {
-            callback_query_id: input.callbackQueryId,
-          },
-          decodeTelegramResult("answerCallbackQuery", 200, Schema.Boolean),
+          { callback_query_id: input.callbackQueryId },
+          Schema.decodeUnknownEffect(Schema.Boolean),
         ).pipe(Effect.asVoid),
 
       getUpdates: (input) =>
@@ -370,8 +335,8 @@ const makeTelegramClient = (
             ...(input.offset === undefined ? {} : { offset: input.offset }),
             allowed_updates: ["callback_query"],
           },
-          decodeTelegramResult("getUpdates", 200, Schema.Array(UpdateSchema)),
-        ).pipe(Effect.map((updates) => updates.map((update) => ({ updateId: update.update_id })))),
+          Schema.decodeUnknownEffect(Schema.Array(UpdateSchema)),
+        ).pipe(Effect.map((updates) => updates.map(toUpdate))),
     };
   });
 

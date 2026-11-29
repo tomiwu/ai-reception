@@ -62,6 +62,7 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
           return;
         }
         if (script.kind === "close") {
+          request.socket.on("error", () => undefined);
           request.socket.destroy();
           return;
         }
@@ -71,6 +72,7 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
       })();
     });
 
+    server.on("clientError", () => undefined);
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
       const port = typeof address === "object" && address !== null ? address.port : 0;

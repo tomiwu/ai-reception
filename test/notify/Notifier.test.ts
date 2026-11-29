@@ -34,8 +34,8 @@ describe("Notifier", () => {
       const fake = yield* Effect.promise(() => startFakeTelegramServer());
       fake.setScripts([
         { kind: "json", status: 200, body: { ok: true, result: { message_id: 100 } } },
-        { kind: "json", status: 200, body: { ok: true, result: true } },
-        { kind: "json", status: 200, body: { ok: true, result: true } },
+        { kind: "json", status: 200, body: { ok: true, result: { message_id: 100 } } },
+        { kind: "json", status: 200, body: { ok: true, result: { message_id: 100 } } },
       ]);
       const settingsLayer = Layer.succeed(SettingsConfig, testSettings);
       const layers = NotifierLive.pipe(
@@ -58,8 +58,13 @@ describe("Notifier", () => {
       expect(first.text).toBe("Guest waiting at the reception (since 11:03:05).");
       expect(fake.requests[1]?.method).toBe("editMessageText");
       const reminder = JSON.parse(fake.requests[1]?.body ?? "{}") as Record<string, unknown>;
+      expect(reminder.chat_id).toBe(111111111);
       expect(reminder.message_id).toBe(100);
       expect(reminder.text).toBe("Reminder 2/5: guest still waiting (2 min 10 s).");
+      const serving = JSON.parse(fake.requests[2]?.body ?? "{}") as Record<string, unknown>;
+      expect(serving.chat_id).toBe(111111111);
+      expect(serving.message_id).toBe(100);
+      expect(serving.text).toBe("Serving.");
       yield* Effect.promise(() => fake.close());
     }),
   );

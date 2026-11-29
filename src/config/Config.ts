@@ -34,6 +34,19 @@ const logLevel = Schema.Literals(["debug", "info", "warning", "error"]);
 
 const secret = (label: string) => Schema.RedactedFromValue(Schema.NonEmptyString, { label });
 
+const isTimeZone = (value: string): value is string => {
+  try {
+    Intl.DateTimeFormat("en-GB", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const timeZoneName = Schema.NonEmptyString.pipe(
+  Schema.refine(isTimeZone, { message: "Expected an IANA time zone" }),
+);
+
 const settingsShape = {
   dahuaUrl: httpUrl,
   dahuaUser: Schema.NonEmptyString,
@@ -68,7 +81,7 @@ const settingsShape = {
   ),
   telegramBotToken: secret("telegramBotToken"),
   telegramChatId: anyInt,
-  tz: Schema.NonEmptyString.pipe(
+  tz: timeZoneName.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed("Europe/Warsaw")),
   ),

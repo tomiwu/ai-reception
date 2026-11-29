@@ -21,9 +21,6 @@ export interface NotifierService {
 
 export class Notifier extends Context.Service<Notifier, NotifierService>()("Notifier") {}
 
-const makeMessageMap = (): Effect.Effect<Ref.Ref<Map<string, number>>> =>
-  Ref.make(new Map<string, number>());
-
 export const NotifierLive: Layer.Layer<Notifier, never, TelegramClient | SettingsConfig> =
   Layer.effect(
     Notifier,
@@ -32,7 +29,7 @@ export const NotifierLive: Layer.Layer<Notifier, never, TelegramClient | Setting
       const settings = yield* SettingsConfig;
       const timeZone = settings.tz ?? "Europe/Warsaw";
       const maxReminders = settings.maxReminders ?? 5;
-      const messageIds = yield* makeMessageMap();
+      const messageIds = yield* Ref.make(new Map<string, number>());
 
       const editStored = (visitId: string, text: string): Effect.Effect<void, TelegramError> =>
         Effect.gen(function* () {
