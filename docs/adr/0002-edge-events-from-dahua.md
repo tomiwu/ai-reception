@@ -1,6 +1,6 @@
 # ADR 0002: Edge events from the Dahua camera
 
-Status: accepted (2026-11-29). Date: 2026-11-29.
+Status: superseded by [ADR 0003](0003-software-detection-with-llm-labels.md) (2026-11-29). Date: 2026-11-29.
 
 ## Context
 
