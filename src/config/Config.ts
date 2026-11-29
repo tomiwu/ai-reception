@@ -1,32 +1,44 @@
-import { ConfigProvider, Context, Data, Effect, Layer, Schema, type SchemaIssue } from "effect";
+import { Context, Data, Effect, Layer, Schema, SchemaIssue, SchemaTransformation } from "effect";
 
 export const PREFIX = "AI_RECEPTION" as const;
 
 const defaultDahuaCodes =
   "StayDetection,WanderDetection,QueueStayDetection,CrossRegionDetection,SmartMotionHuman";
 
-const positiveInt = Schema.NumberFromString.pipe(
-  Schema.decodeTo(Schema.Int),
-  Schema.check(Schema.isGreaterThan(0, { message: "Expected a positive integer" })),
-);
+const integerFrom = (pattern: RegExp) =>
+  Schema.String.check(Schema.isPattern(pattern)).pipe(
+    Schema.decodeTo(Schema.Int, SchemaTransformation.numberFromString),
+  );
 
-const nonNegativeInt = Schema.NumberFromString.pipe(Schema.decodeTo(Schema.Natural));
+const positiveInt = integerFrom(/^[1-9]\d*$/);
+
+const nonNegativeInt = integerFrom(/^(?:0|[1-9]\d*)$/);
+
+const anyInt = integerFrom(/^(?:0|-?[1-9]\d*)$/);
+
+const httpPort = positiveInt.pipe(Schema.check(Schema.isBetween({ minimum: 1, maximum: 65535 })));
 
 const httpUrl = Schema.URLFromString.pipe(
-  Schema.refine((url): url is URL => url.protocol === "http:" || url.protocol === "https:", {
-    message: "Expected an http or https URL",
-  }),
+  Schema.refine(
+    (url): url is URL =>
+      (url.protocol === "http:" || url.protocol === "https:") &&
+      url.username === "" &&
+      url.password === "",
+    { message: "Expected an http or https URL" },
+  ),
 );
 
 const detectionMode = Schema.Literals(["edge", "fallback"]);
 
 const logLevel = Schema.Literals(["debug", "info", "warning", "error"]);
 
-export const SettingsSchema = Schema.Struct({
+const secret = (label: string) => Schema.RedactedFromValue(Schema.NonEmptyString, { label });
+
+const settingsShape = {
   dahuaUrl: httpUrl,
-  dahuaUser: Schema.String,
-  dahuaPassword: Schema.RedactedFromValue(Schema.String, { label: "dahuaPassword" }),
-  dahuaCodes: Schema.String.pipe(
+  dahuaUser: Schema.NonEmptyString,
+  dahuaPassword: secret("dahuaPassword"),
+  dahuaCodes: Schema.NonEmptyString.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(defaultDahuaCodes)),
   ),
@@ -54,69 +66,49 @@ export const SettingsSchema = Schema.Struct({
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(5)),
   ),
-  telegramBotToken: Schema.RedactedFromValue(Schema.String, { label: "telegramBotToken" }),
-  telegramChatId: Schema.NumberFromString.pipe(Schema.decodeTo(Schema.Int)),
-  httpPort: positiveInt.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed(8080))),
+  telegramBotToken: secret("telegramBotToken"),
+  telegramChatId: anyInt,
+  httpPort: httpPort.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed(8080))),
   logLevel: logLevel.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed("info"))),
-});
+};
+
+export const SettingsSchema = Schema.Struct(settingsShape);
 
 export type Settings = Schema.Schema.Type<typeof SettingsSchema>;
 
-const snakeToCamel = (input: string): string => {
-  const parts = input.toLowerCase().split("_");
-  const head = parts[0] ?? "";
-  const tail = parts.slice(1).map((part) => `${part.charAt(0).toUpperCase()}${part.slice(1)}`);
-  return [head, ...tail].join("");
-};
+const fieldSuffix = {
+  dahuaUrl: "DAHUA_URL",
+  dahuaUser: "DAHUA_USER",
+  dahuaPassword: "DAHUA_PASSWORD",
+  dahuaCodes: "DAHUA_CODES",
+  dahuaChannel: "DAHUA_CHANNEL",
+  detectionMode: "DETECTION_MODE",
+  waitSeconds: "WAIT_SECONDS",
+  emptySeconds: "EMPTY_SECONDS",
+  reminderSeconds: "REMINDER_SECONDS",
+  maxReminders: "MAX_REMINDERS",
+  telegramBotToken: "TELEGRAM_BOT_TOKEN",
+  telegramChatId: "TELEGRAM_CHAT_ID",
+  httpPort: "HTTP_PORT",
+  logLevel: "LOG_LEVEL",
+} as const satisfies Record<keyof typeof settingsShape, string>;
 
-export const envRecordFromPrefix = (
-  env: Record<string, string | undefined>,
-): Record<string, string> => {
-  const prefix = `${PREFIX}_`;
-  const record: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (!key.startsWith(prefix) || value === undefined) {
-      continue;
+const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));
+
+const readEnvRecord = (env: {
+  readonly [key: string]: string | undefined;
+}): { readonly [key: string]: string } => {
+  const record: { [key: string]: string } = {};
+  for (const [field, suffix] of Object.entries(fieldSuffix)) {
+    const value = env[`${PREFIX}_${suffix}`];
+    if (value !== undefined) {
+      record[field] = value;
     }
-    const field = snakeToCamel(key.slice(prefix.length));
-    record[field] = value;
   }
   return record;
 };
 
-const camelToEnvSuffix = (field: string): string =>
-  field.replace(/[A-Z]/g, (letter) => `_${letter}`).toUpperCase();
-
-const fieldToEnvKey = (field: string): string => `${PREFIX}_${camelToEnvSuffix(field)}`;
-
-const collectEnvKeys = (
-  issue: SchemaIssue.Issue,
-  path: ReadonlyArray<PropertyKey> = [],
-): Array<string> => {
-  switch (issue._tag) {
-    case "Pointer":
-      return collectEnvKeys(issue.issue, [...path, ...issue.path]);
-    case "Composite":
-      return issue.issues.flatMap((child) => collectEnvKeys(child, path));
-    case "AnyOf":
-      return issue.issues.flatMap((child) => collectEnvKeys(child, path));
-    case "Filter":
-    case "Encoding":
-      return collectEnvKeys(issue.issue, path);
-    default: {
-      if (path.length === 0) {
-        return [];
-      }
-      const field = String(path[path.length - 1]);
-      return [fieldToEnvKey(field)];
-    }
-  }
-};
-
-const uniqueSortedKeys = (keys: ReadonlyArray<string>): Array<string> => [...new Set(keys)].sort();
-
-const formatConfigMessage = (keys: ReadonlyArray<string>): string =>
-  `Invalid settings: ${keys.join(", ")}`;
+const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1();
 
 export class ConfigError extends Data.TaggedError("ConfigError")<{
   readonly keys: ReadonlyArray<string>;
@@ -126,29 +118,39 @@ export class ConfigError extends Data.TaggedError("ConfigError")<{
     typeof u === "object" && u !== null && "_tag" in u && u._tag === "ConfigError";
 }
 
-const mapSchemaFailure = (error: Schema.SchemaError): ConfigError => {
-  const keys = uniqueSortedKeys(collectEnvKeys(error.issue));
+const toConfigError = (error: Schema.SchemaError): ConfigError => {
+  const keys = new Set<string>();
+  for (const item of formatIssues(error.issue).issues) {
+    const field = item.path?.[0];
+    if (typeof field !== "string") {
+      continue;
+    }
+    const suffix = suffixByField.get(field);
+    if (suffix === undefined) {
+      continue;
+    }
+    keys.add(`${PREFIX}_${suffix}`);
+  }
+  const sorted = [...keys].sort();
   return new ConfigError({
-    keys,
-    message: formatConfigMessage(keys),
+    keys: sorted,
+    message: `Invalid settings: ${sorted.join(", ")}`,
   });
 };
 
-/** Builds a `ConfigProvider` for tests and tools that use Effect `Config` elsewhere. */
-export const settingsProvider = (
-  env: Record<string, string | undefined>,
-): ConfigProvider.ConfigProvider => ConfigProvider.fromUnknown(envRecordFromPrefix(env));
-
 const decodeSettings = Schema.decodeUnknownEffect(SettingsSchema, { errors: "all" });
 
-export const loadSettings = (
-  env: Record<string, string | undefined>,
-): Effect.Effect<Settings, ConfigError, never> =>
-  decodeSettings(envRecordFromPrefix(env)).pipe(Effect.mapError(mapSchemaFailure));
+export const loadSettings = (env: {
+  readonly [key: string]: string | undefined;
+}): Effect.Effect<Settings, ConfigError> =>
+  decodeSettings(readEnvRecord(env)).pipe(Effect.mapError(toConfigError));
 
 export class SettingsConfig extends Context.Service<SettingsConfig, Settings>()("SettingsConfig") {}
 
 export const ConfigLive = Layer.effect(
   SettingsConfig,
-  loadSettings(process.env as Record<string, string | undefined>),
+  Effect.flatMap(
+    Effect.sync(() => process.env),
+    loadSettings,
+  ),
 );
