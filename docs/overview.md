@@ -33,6 +33,8 @@ NVR channel  --(snapshot.cgi, Digest auth, every FRAME_SECONDS)-->  FrameSource 
                                   Telegram getUpdates (button taps) --> Acknowledge input
 ```
 
+Client API (`/api/v1/events` SSE, `/api/v1/snapshot.jpg`, feedback POST; bearer token) --> Bar app on the bar PC (Windows, Rust; ADR 0004): window to the front, latest frame, beep, buttons. Feedback (bar app and Telegram buttons) --> label store (`source: human_explicit`). Outcome rule (staff comes after the alert, or not) --> label store (`source: human_implicit`).
+
 Label store --> Telegram review (photo + "Correct" / "Wrong") --> human labels --> data set export and evaluation.
 
 Later (PRD L2): a fine-tuned local classifier for each zone takes the place of the LLM. The LLM labels only the crops where the classifier is not sure.
@@ -49,7 +51,12 @@ src/
   web/             dashboard HTTP server (state API, SSE, static page)
   main.ts          Layers and the program
   probe.ts         setup tool: take one frame, write the zone crops, label them once
-test/              Vitest tests and fixtures, fakes
+  web/api/         client API for the bar app (token, SSE, snapshot, feedback)
+apps/
+  bar-app-core/    Rust: bar app logic (SSE parser, alert state, backoff, config, HTTP client); tested on Linux
+  bar-app/         Rust: Windows binary (egui window, tray, beep, autostart) and installer/ (NSIS)
+Cargo.toml         Cargo workspace (members: apps/*)
+test/              Vitest tests and fixtures, fakes (test/fixtures/client-api/: shared JSON examples)
 docs/              PRD, ADRs, this file, deploy notes
 ```
 
@@ -67,6 +74,8 @@ docs/              PRD, ADRs, this file, deploy notes
 - `VisitState`: `Idle` | `Present { since }` | `Waiting { visitId, startedAt, messageId?, reminders, acknowledged }` | `Leaving { ... emptySince }`
 - `Command`: `SendWaitMessage` | `SendReminder` | `EditMessage` | `StopReminders`
 - `Notifier` service: `send`, `edit`, `answerCallback`
+- `Feedback { alertId, frameIds, action, source: human_explicit | human_implicit, channel: telegram | bar_app | dashboard, by, at }`
+- `AlertOutcome` = `useful` | `missed` (pure rule after each alert)
 - `Updates` service: `Stream<ButtonTap, TelegramError>`
 
 ## Settings
@@ -75,4 +84,4 @@ All settings use the prefix `AI_RECEPTION_`. See `config.example.env` (added in 
 
 ## Where it runs
 
-A Docker container in a small LXC or VM on the hotel Proxmox host, on the same LAN as the NVR. It needs outbound HTTPS to the Telegram and Gemini APIs. No inbound port is needed (the dashboard is LAN only). The label store is a volume on the host.
+A Docker container in a small LXC or VM on the hotel Proxmox host, on the same LAN as the NVR. It needs outbound HTTPS to the Telegram and Gemini APIs. No inbound port from the internet is needed (the dashboard and the client API are LAN only). The bar app runs on the bar PC and connects to the service on the LAN. The label store is a volume on the host.
