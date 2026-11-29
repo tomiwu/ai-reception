@@ -1,12 +1,12 @@
-import { Clock, Duration, Effect, Queue, Ref, Stream } from "effect";
+import { Clock, Duration, Effect, Queue, Ref, Semaphore, Stream } from "effect";
 import {
   type Command,
+  nextWakeUp,
   type Occupancy,
+  step,
   type VisitInput,
   type VisitSettings,
   type VisitState,
-  nextWakeUp,
-  step,
 } from "../core/visit.js";
 
 export type AcknowledgeEvent = {
@@ -20,23 +20,17 @@ export type VisitMachineOptions = {
   readonly acknowledges: Stream.Stream<AcknowledgeEvent>;
 };
 
-const toOccupancyInput = (occupancy: Occupancy): VisitInput => ({
+const occupancyInput = (occupancy: Occupancy): VisitInput => ({
   _tag: "Occupancy",
   guest: occupancy.guest,
   at: occupancy.at,
 });
 
-const applyStep = (
-  settings: VisitSettings,
-  state: VisitState,
-  input: VisitInput,
-  commandQueue: Queue.Enqueue<Command>,
-): Effect.Effect<VisitState, never, never> =>
-  Effect.gen(function* () {
-    const result = step(settings, state, input);
-    yield* Effect.forEach(result.commands, (command) => Queue.offer(commandQueue, command));
-    return result.state;
-  });
+const acknowledgeInput = (event: AcknowledgeEvent): VisitInput => ({
+  _tag: "Acknowledge",
+  visitId: event.visitId,
+  by: event.by,
+});
 
 export const runVisitMachine = (
   options: VisitMachineOptions,
@@ -44,65 +38,54 @@ export const runVisitMachine = (
 ): Effect.Effect<void, never, Clock.Clock> =>
   Effect.gen(function* () {
     const stateRef = yield* Ref.make<VisitState>({ _tag: "Idle" });
-    const wakeSignal = yield* Queue.unbounded<void>();
+    const wakeups = yield* Queue.unbounded<void>();
+    const oneAtATime = yield* Semaphore.make(1);
+    const apply = (input: VisitInput) =>
+      oneAtATime.withPermits(1)(
+        Effect.gen(function* () {
+          const commands = yield* Ref.modify(stateRef, (state) => {
+            const result = step(options.settings, state, input);
+            return [result.commands, result.state] as const;
+          });
+          yield* Effect.forEach(commands, (command) => Queue.offer(commandQueue, command), {
+            discard: true,
+          });
+        }),
+      );
 
-    const bump = Queue.offer(wakeSignal, undefined);
-
-    const handleInput = (input: VisitInput) =>
+    const scheduler = Effect.forever(
       Effect.gen(function* () {
         const state = yield* Ref.get(stateRef);
-        const next = yield* applyStep(options.settings, state, input, commandQueue);
-        yield* Ref.set(stateRef, next);
-        yield* bump;
-      });
-
-    const scheduler = Effect.gen(function* () {
-      while (true) {
-        const state = yield* Ref.get(stateRef);
-        const wake = nextWakeUp(options.settings, state);
-        if (wake === undefined) {
-          yield* Queue.take(wakeSignal);
-          continue;
-        }
+        const wakeAt = nextWakeUp(options.settings, state);
         const now = yield* Clock.currentTimeMillis;
-        const delay = wake - now;
-        if (delay > 0) {
-          yield* Effect.sleep(Duration.millis(delay)).pipe(
-            Effect.raceFirst(Queue.take(wakeSignal).pipe(Effect.asVoid)),
-          );
+        if (wakeAt !== undefined && now >= wakeAt) {
+          yield* apply({ _tag: "Tick", now });
+          return;
         }
-        const stateBeforeTick = yield* Ref.get(stateRef);
-        if (stateBeforeTick._tag === "Idle") {
-          continue;
+        if (wakeAt === undefined) {
+          yield* Queue.take(wakeups);
+          return;
         }
-        const nowAtTick = yield* Clock.currentTimeMillis;
-        const next = yield* applyStep(
-          options.settings,
-          stateBeforeTick,
-          { _tag: "Tick", now: nowAtTick },
-          commandQueue,
+        yield* Effect.sleep(Duration.millis(wakeAt - now)).pipe(
+          Effect.raceFirst(Queue.take(wakeups).pipe(Effect.asVoid)),
         );
-        yield* Ref.set(stateRef, next);
-        yield* bump;
-      }
-    });
-
-    const inputStream = Stream.merge(
-      options.occupancy.pipe(Stream.map(toOccupancyInput)),
-      options.acknowledges.pipe(
-        Stream.map((value) => ({
-          _tag: "Acknowledge" as const,
-          visitId: value.visitId,
-          by: value.by,
-        })),
-      ),
+      }),
     );
 
-    yield* Effect.forkDetach(scheduler);
+    const inputs = Stream.merge(
+      options.occupancy.pipe(Stream.map(occupancyInput)),
+      options.acknowledges.pipe(Stream.map(acknowledgeInput)),
+    );
 
-    yield* Stream.concat(inputStream, Stream.never).pipe(
-      Stream.mapEffect(handleInput),
-      Stream.runDrain,
+    yield* scheduler.pipe(Effect.forkChild);
+
+    yield* Stream.concat(inputs, Stream.never).pipe(
+      Stream.runForEach((input) =>
+        Effect.gen(function* () {
+          yield* apply(input);
+          yield* Queue.offer(wakeups, undefined);
+        }),
+      ),
     );
   });
 
