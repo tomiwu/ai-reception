@@ -14,18 +14,19 @@ Read `docs/PRD.md`, `docs/overview.md`, `GLOSSARY.md` and `docs/adr/` first.
 - Vitest 5.1.2 and `@vitest/coverage-v8` 5.1.2.
 - Biome 2.6.9 for format and lint.
 - `@types/node` 24.19.4.
+- New runtime dependencies only when the issue names them (for example `sharp` for image decode and crop).
 - No web search in the loop. Read the types in `node_modules/effect` when you need an API.
 
 ## Code rules
 
 - Core logic (`src/core/`) is pure: no I/O, no `Date.now()`, no `setTimeout`, no `process.env`.
 - No `throw` in `src/`. Use typed errors (`Data.TaggedError` or `Schema.TaggedError`) in the Effect error channel. One last-resort handler in `src/main.ts`.
-- Side effects only in Layers (`src/sources/`, `src/notify/`, `src/config/`, `src/main.ts`).
-- Parse all outside data (settings, camera events, Telegram JSON) with Effect `Schema`.
+- Side effects only in Layers (`src/frames/`, `src/label/`, `src/notify/`, `src/config/`, `src/web/`, `src/main.ts`).
+- Parse all outside data (settings, camera responses, LLM JSON, Telegram JSON) with Effect `Schema`.
 - Timers use the Effect `Clock` and `Schedule`. Tests use `TestClock`.
 - No `any`. No non-null `!`. No `as` casts outside tests, except `as const`.
-- Never log a secret (token, password, URL with credentials).
-- No real IP addresses, names or hotel data in the repo. Use `192.0.2.x` (RFC 5737) and invented names.
+- Never log a secret (token, password, API key, URL with credentials). Never log image bytes.
+- No real IP addresses, names or hotel data in the repo. Use `192.0.2.x` (RFC 5737) and invented names. No real camera images: tests make their own images.
 
 ## Tests
 
