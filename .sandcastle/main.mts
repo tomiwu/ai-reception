@@ -78,7 +78,20 @@ const CURSOR_MODEL = process.env.CURSOR_MODEL ?? "composer-2.5";
 // and REVIEW_CURSOR_MODEL (not the Composer model of the author).
 const CODER = process.env.CODER ?? "cursor";
 const REVIEW_AGENT = process.env.REVIEW_AGENT ?? "claude";
-const REVIEW_CURSOR_MODEL = process.env.REVIEW_CURSOR_MODEL ?? "claude-opus-5-5-medium";
+// Ordered list of Cursor review models. A model that the Cursor plan does not include
+// ("ActionRequiredError: ... is not included in your weekly usage") moves to the next one.
+// 2026-11-29: Claude, GPT and other paid models are not included in the plan; Grok models are.
+const REVIEW_CURSOR_MODELS = (
+  process.env.REVIEW_CURSOR_MODELS ??
+  process.env.REVIEW_CURSOR_MODEL ??
+  "grok-4.7-high,cursor-grok-4.6-high"
+)
+  .split(",")
+  .map((m) => m.trim())
+  .filter(Boolean);
+let reviewCursorIndex = 0;
+const MODEL_NOT_AVAILABLE =
+  /not included in your (?:weekly )?usage|ActionRequiredError|model not found|invalid model|unknown model/i;
 
 // Project-specific settings. Edit .sandcastle/checks.json, not this file.
 interface Config {
@@ -236,7 +249,7 @@ async function runPhase(
     const effort = effortFor(phaseOfName(name, checkLog));
     const model = onCursor
       ? isReviewer
-        ? REVIEW_CURSOR_MODEL
+        ? (REVIEW_CURSOR_MODELS[reviewCursorIndex] ?? CURSOR_MODEL)
         : CURSOR_MODEL
       : isReviewer
         ? REVIEW_MODEL
@@ -294,7 +307,21 @@ async function runPhase(
       claudeResetAtMs = CLAUDE_LIMIT.test(failure)
         ? limitWait(failure, Date.now(), PAUSE_MINUTES, LIMIT_MAX_HOURS).untilMs
         : Date.now() + PAUSE_MINUTES * 60_000;
-      console.log(`Run the review again with Cursor CLI (${REVIEW_CURSOR_MODEL}).`);
+      console.log(
+        `Run the review again with Cursor CLI (${REVIEW_CURSOR_MODELS[reviewCursorIndex] ?? CURSOR_MODEL}).`,
+      );
+      continue;
+    }
+    if (
+      isReviewer &&
+      onCursor &&
+      MODEL_NOT_AVAILABLE.test(failure) &&
+      reviewCursorIndex + 1 < REVIEW_CURSOR_MODELS.length
+    ) {
+      reviewCursorIndex++;
+      console.log(
+        `Review model ${model} is not available. Run the review again with Cursor CLI (${REVIEW_CURSOR_MODELS[reviewCursorIndex]}).`,
+      );
       continue;
     }
     if (!onCursor && CLAUDE_LIMIT.test(failure)) {
@@ -331,8 +358,24 @@ async function runPhase(
     console.log(
       `Pause until ${new Date(w.untilMs).toISOString()} on the wall clock (${w.reason}, pause ${pauses}/${MAX_PAUSES}).`,
     );
-    saveStatus("pause", w.reason, new Date().toISOString(), null);
-    await sleepUntil(w.untilMs);
+    // lastOutputAt moves during a planned pause, so the loop-health routine sees a live loop.
+    const pauseStart = new Date().toISOString();
+    saveStatus("pause", `${w.reason}; resume at ${new Date(w.untilMs).toISOString()}`, pauseStart, pauseStart);
+    const pauseBeat = setInterval(
+      () =>
+        saveStatus(
+          "pause",
+          `${w.reason}; resume at ${new Date(w.untilMs).toISOString()}`,
+          pauseStart,
+          new Date().toISOString(),
+        ),
+      5 * 60_000,
+    );
+    try {
+      await sleepUntil(w.untilMs);
+    } finally {
+      clearInterval(pauseBeat);
+    }
     agentIndex = 0;
     claudeResetAtMs = undefined;
   }
@@ -817,7 +860,7 @@ async function giveUp(issueNumber: number, text: string, pr?: string) {
 }
 
 async function mainLoop(): Promise<void> {
-  console.log(`Coder: ${LABELS[0]}. Review: ${REVIEW_AGENT === "claude" ? `Claude Code (${REVIEW_MODEL}), fallback Cursor CLI (${REVIEW_CURSOR_MODEL})` : `Cursor CLI (${REVIEW_CURSOR_MODEL})`}.`);
+  console.log(`Coder: ${LABELS[0]}. Review: ${REVIEW_AGENT === "claude" ? `Claude Code (${REVIEW_MODEL}), fallback Cursor CLI (${REVIEW_CURSOR_MODELS.join(" -> ")})` : `Cursor CLI (${REVIEW_CURSOR_MODELS.join(" -> ")})`}.`);
   console.log(`Review model: ${REVIEW_MODEL}`);
   console.log(`Base branch: ${BASE_BRANCH}`);
   console.log(`AUTO_MERGE is ignored: this loop never merges.`);
