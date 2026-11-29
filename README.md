@@ -29,3 +29,9 @@ Node 24, TypeScript 7, Effect 4, Vitest 5, Biome 2. Runs in a Docker container.
 ## Licence
 
 MIT. See [LICENSE](LICENSE). This repository is public. It contains no real addresses, credentials or hotel data. Real settings go in a local `.env` file only.
+
+## Settings
+
+All settings use the environment variable prefix `AI_RECEPTION_`. See [config.example.env](config.example.env) for every key and example values.
+
+On the deploy host you can put settings in a local `.env` file and load it with your process manager or Docker Compose `env_file`. The service validates all settings at start. A bad value stops the service with a clear error. Secrets are not printed in errors or logs.
