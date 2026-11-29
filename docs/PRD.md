@@ -35,12 +35,16 @@ A small service sends a Telegram message to the owner when a person waits in the
 | R11 | The service runs in a Docker container (Docker image plus `compose.yaml`) in a small LXC or VM on the hotel Proxmox host. |
 | R12 | The service stores no images. It logs no secrets. |
 | R13 | A probe command (`npm run probe`) connects to the camera and prints the event codes it receives, for setup. It sends no Telegram messages. |
+| R14 | Two zones: a guest zone (in front of the desk) and a staff zone (behind the desk). Each zone is one camera rule (for example two `CrossRegionDetection` or `SmartMotionHuman` regions, or two rule indexes). The mapping "event code + rule or channel index -> zone" is a setting. |
+| R15 | `ReceptionState` comes only from zone occupancy: `EMPTY` (nobody), `STAFF_ONLY` (only staff zone occupied), `GUEST_WAITING` (guest zone occupied, staff zone empty), `SERVING` (both zones occupied). |
+| R16 | A dashboard web page, served by the service on the hotel LAN (default port 8080, setting `AI_RECEPTION_HTTP_PORT`). It shows the live `ReceptionState`, the current wait time of the guest, and the last 50 events (time, zone, change). It updates live with Server-Sent Events (`/events`). JSON endpoint `/api/state`. Health endpoint `/healthz`. No login for the demo (LAN only). |
+| R17 | When the state is `SERVING`, the visit is "being served": reminders stop, and the message is edited to "Serving". The Telegram alert (R6) is sent only for `GUEST_WAITING` that lasts `WAIT_SECONDS`. |
 
 ### 4.2 Out of scope (demo)
 
 - A Scrypted plugin (see ADR 0001).
 - Own video analysis on the RTSP stream (later, only if the camera has no usable rule; see ADR 0002).
-- Staff vs guest classification. The demo uses zones only.
+- Staff vs guest classification by appearance. The demo uses zones only (guest zone and staff zone).
 - Quiet hours. The service is active 24 hours.
 - Privacy controls (GDPR, DPIA, signs). This is a demo for the owner only. No image is stored.
 - A bell or chime output.
@@ -48,7 +52,7 @@ A small service sends a Telegram message to the owner when a person waits in the
 
 ### 4.3 Later (issues with priority low)
 
-- L1 "Being served": a second zone (staff side). When a person is in the staff zone, the visit is "being served" and reminders stop.
+- L1 (now in scope as R14–R17, after the first Telegram demo): staff zone, `ReceptionState`, dashboard.
 - L2 Distillation: a large vision-language model labels sample frames as `waiting` / `being_served` / `passing`. A small classifier learns these labels and runs next to the service.
 - L3 Optional snapshot in the Telegram message (off by default; owner OK needed).
 - L4 Bell or chime output.
@@ -64,7 +68,7 @@ A small service sends a Telegram message to the owner when a person waits in the
 | D3 | Scrypted plugin or own service? | Own service (ADR 0001). | Scrypted does not forward Dahua stay events. Own service is easy to test in CI. |
 | D4 | Event source design | One `EventSource` interface. First implementation: Dahua HTTP event API. Later: Scrypted, own RTSP detector. | New sources plug in without a change to the visit logic. |
 | D5 | Wait rule | Person in guest zone for 10 s or more (setting). Visit ends after the zone is empty for 15 s (setting). | Grill answer Q2/Q6. |
-| D6 | Staff vs guest | Zones only for the demo. "Being served" is a later issue (L1, L2). | Simple first. |
+| D6 | Staff vs guest | Zones only: guest zone and staff zone (R14). Classification by appearance is later (L2). | Simple first. |
 | D7 | Notification | Telegram Bot API, only to Tomasz's chat id. New bot from BotFather (not the family automations bot). | Telegram allows one `getUpdates` reader per bot. |
 | D8 | Repeat rule | One message at wait start. Reminder every 60 s while waiting, maximum 5. "I am coming" stops reminders. | Grill answer R6. |
 | D9 | Quiet hours | None. Active 24 hours. | Tomasz: no quiet hours. |
@@ -77,8 +81,10 @@ A small service sends a Telegram message to the owner when a person waits in the
 | D16 (PS5) | Stack | Node 24 LTS, TypeScript 7.0.2 (fallback 5.9.3 if a tool fails), Effect 4.1.7 (`effect`, `@effect/platform-node`, `@effect/vitest`), Vitest 5.1.2 with `@vitest/coverage-v8` 5.1.2, Biome 2.6.9. ES modules. | Tomasz: TypeScript with Effect. |
 | D17 (PS6) | Required CI jobs | GitHub Actions: `format`, `lint`, `typecheck`, `test` (with coverage thresholds), `build`. No "skip if missing" steps. Public repo: Actions minutes are free. | Blueprint A3.2. |
 | D18 | Merge rule | One branch and one PR per issue. Squash merge only when ALL checks pass. The loop never merges: it labels a green PR `ready-for-merge` and stops on that issue. Tomasz gives the OK and merges. | Tomasz's code rules. |
-| D19 | Coding agent | Sandcastle loop on the box (Podman), Claude Code (latest Sonnet) writes code. Independent review with a different model (Opus). Fixer: up to 3 tries. No Cursor cloud agents. | Tomasz's code rules. |
+| D19 | Coding agent | Sandcastle loop on the box (Podman). The local Cursor CLI (`agent`) with the Composer model (`composer-2.5`, newest Composer on 2026-11-29) writes the code (implementer, fixer, merge resolver). Independent review with a different model: Claude Code (Opus). If Claude is at its limit, the review uses the Cursor CLI with `claude-opus-5-5-medium` (not Composer). Fixer: up to 3 tries. Never Cursor cloud agents. | Tomasz, 2026-11-29 18:54. |
 | D20 | Branch protection | On `main`: required checks `format`, `lint`, `typecheck`, `test`, `build` (strict), no force push, no deletion, linear history, squash merge only, admins included. | Blueprint A3.3. |
+| D21 | Dashboard and reception state | `ReceptionState` = `EMPTY` \| `STAFF_ONLY` \| `GUEST_WAITING` \| `SERVING`, computed from zone occupancy (pure function). The service serves a dashboard page on the LAN with live state (SSE), wait time and recent events. Plain HTML, CSS and a small script from the service; no front-end framework. | Tomasz, 2026-11-29 18:54. |
+| D22 | Order of work | First goal: the Telegram demo alert (guest zone only). The staff zone, `ReceptionState` and the dashboard come after that slice. | Tomasz: first see the alert in Telegram. |
 
 ### Open items
 
@@ -133,3 +139,4 @@ A small service sends a Telegram message to the owner when a person waits in the
 | T8 | Coverage thresholds are in `vitest.config.ts` and fail the `test` job: `src/core/**` lines 90%, all lines 80%. |
 | T9 | Test data uses example addresses from RFC 5737 (`192.0.2.0/24`) and invented names only. |
 | T10 | A test asserts that the logger never writes a configured secret value. |
+| T11 | `ReceptionState` has a table test for all four occupancy combinations. The dashboard HTTP endpoints (`/api/state`, `/events`, `/`, `/healthz`) are tested against the real server on port 0 with a fake event source. |

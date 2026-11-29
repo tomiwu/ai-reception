@@ -20,6 +20,8 @@ Status: demo in development. See [docs/PRD.md](docs/PRD.md).
 - [ADR 0002: edge events from the Dahua camera](docs/adr/0002-edge-events-from-dahua.md)
 - [Rules for code agents](CLAUDE.md)
 
+The service also serves a small dashboard on the hotel LAN: the live reception state (EMPTY, STAFF_ONLY, GUEST_WAITING, SERVING), the wait time and recent events.
+
 ## Stack
 
 Node 24, TypeScript 7, Effect 4, Vitest 5, Biome 2. Runs in a Docker container.

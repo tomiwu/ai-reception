@@ -1,4 +1,4 @@
-# CLAUDE.md: rules for code agents in this repo
+# CLAUDE.md: rules for code agents in this repo (Cursor CLI and Claude Code)
 
 Read `docs/PRD.md`, `docs/overview.md`, `GLOSSARY.md` and `docs/adr/` first.
 

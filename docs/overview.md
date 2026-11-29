@@ -18,6 +18,8 @@ Dahua camera / NVR  --(HTTP multipart events, Digest auth)-->  EventSource (Dahu
                                          Notifier (Telegram sendMessage / editMessageText)
                                                                    ^
                                         Telegram getUpdates (button taps) --> Acknowledge input
+
+Zone occupancy (guest, staff) --> ReceptionState --> Dashboard (HTTP + SSE, hotel LAN)
 ```
 
 ## Planned layout
@@ -29,6 +31,7 @@ src/
   notify/          Telegram client and notifier
   config/          settings schema (Effect Schema) and loader
   main.ts          Layers and the program
+  web/             dashboard HTTP server (state API, SSE, static page)
   probe.ts         setup tool: print camera events
 test/              Vitest tests and fixtures, fakes
 docs/              PRD, ADRs, this file, deploy notes
@@ -40,6 +43,8 @@ docs/              PRD, ADRs, this file, deploy notes
 - `EventSource` service: `events: Stream<CameraEvent, EventSourceError>`
 - `VisitState`: `Idle` | `Present { since }` | `Waiting { visitId, startedAt, messageId?, reminders, acknowledged }` | `Leaving { ... emptySince }`
 - `Command`: `SendWaitMessage` | `SendReminder` | `EditMessage` | `StopReminders`
+- `Zone` = `guest` | `staff`; `Occupancy { guest: boolean, staff: boolean }`
+- `ReceptionState` = `EMPTY` | `STAFF_ONLY` | `GUEST_WAITING` | `SERVING`
 - `Notifier` service: `send`, `edit`, `answerCallback`
 - `Updates` service: `Stream<ButtonTap, TelegramError>`
 
