@@ -2,56 +2,75 @@
 
 ## What it does
 
-The service watches the guest zone at a hotel reception. When a guest waits 10 seconds, it sends a Telegram message to the owner. It sends reminders until somebody taps "I am coming" or the guest leaves.
+The service watches the guest zone at a hotel reception. It takes still frames from the existing camera and asks a cheap vision LLM if a person is in each zone. When a guest waits 10 seconds, it sends a Telegram message to the owner. It sends reminders until somebody taps "I am coming" or the guest leaves.
 
 ## Data flow
 
 ```
-Dahua camera / NVR  --(HTTP multipart events, Digest auth)-->  EventSource (Dahua)
-                                                                   |
-                                                         CameraEvent stream
-                                                                   v
-                                                         Visit state machine  <-- Clock (timers)
-                                                                   |
-                                                              Commands
-                                                                   v
-                                         Notifier (Telegram sendMessage / editMessageText)
-                                                                   ^
-                                        Telegram getUpdates (button taps) --> Acknowledge input
-
-Zone occupancy (guest, staff) --> ReceptionState --> Dashboard (HTTP + SSE, hotel LAN)
+NVR channel  --(snapshot.cgi, Digest auth, every FRAME_SECONDS)-->  FrameSource (Dahua)
+                                                                        |
+                                                                      Frame
+                                                                        v
+                                                     Zone crops (guest, staff; shapes from settings)
+                                                                        |
+                                          Motion gate + rate limit (no change -> keep last label)
+                                                                        |
+                                                                        v
+                                         Labeler (Gemini, JSON)  -->  Label store (data dir, off repo)
+                                                                        |
+                                                                   Zone labels
+                                                                        v
+                                    Occupancy (debounce)  -->  ReceptionState  -->  Dashboard (HTTP + SSE, hotel LAN)
+                                                                        |
+                                                              guest zone occupancy
+                                                                        v
+                                                               Visit state machine  <-- Clock (timers)
+                                                                        |
+                                                                    Commands
+                                                                        v
+                                               Notifier (Telegram sendMessage / editMessageText)
+                                                                        ^
+                                  Telegram getUpdates (button taps) --> Acknowledge input
 ```
+
+Later (PRD L2): a local classifier for each zone takes the place of the LLM. The LLM labels only the crops where the classifier is not sure.
 
 ## Planned layout
 
 ```
 src/
-  core/            pure logic, no I/O (visit state machine, multipart parser, reminder policy)
-  sources/         EventSource implementations (dahua/)
+  core/            pure logic, no I/O (zone geometry, motion gate, rate limit, occupancy, ReceptionState, visit machine, reminder policy)
+  frames/          FrameSource implementations (dahua/: snapshot client, Digest auth) and image operations (decode, crop)
+  label/           Labeler implementations (gemini/) and the label store
   notify/          Telegram client and notifier
   config/          settings schema (Effect Schema) and loader
-  main.ts          Layers and the program
   web/             dashboard HTTP server (state API, SSE, static page)
-  probe.ts         setup tool: print camera events
+  main.ts          Layers and the program
+  probe.ts         setup tool: take one frame, write the zone crops, label them once
 test/              Vitest tests and fixtures, fakes
 docs/              PRD, ADRs, this file, deploy notes
 ```
 
 ## Main types (planned)
 
-- `CameraEvent { code, action: "Start" | "Stop" | "Pulse", index, data?, at }`
-- `EventSource` service: `events: Stream<CameraEvent, EventSourceError>`
+- `Frame { jpeg: Uint8Array, at }`
+- `FrameSource` service: `capture: Effect<Frame, FrameSourceError>`
+- `Zone` = `guest` | `staff`; `ZoneShape` = rectangle or polygon in relative coordinates (0 to 1)
+- `ZoneCrop { zone, jpeg, thumbnail, at }`
+- `ZoneLabel { zone, persons, confidence, model, at }`
+- `Labeler` service: `label(crops): Effect<ZoneLabel[], LabelerError>`
+- `LabelStore` service: `save(crops, labels)`
+- `Occupancy { guest: boolean, staff: boolean }`
+- `ReceptionState` = `EMPTY` | `STAFF_ONLY` | `GUEST_WAITING` | `SERVING`
 - `VisitState`: `Idle` | `Present { since }` | `Waiting { visitId, startedAt, messageId?, reminders, acknowledged }` | `Leaving { ... emptySince }`
 - `Command`: `SendWaitMessage` | `SendReminder` | `EditMessage` | `StopReminders`
-- `Zone` = `guest` | `staff`; `Occupancy { guest: boolean, staff: boolean }`
-- `ReceptionState` = `EMPTY` | `STAFF_ONLY` | `GUEST_WAITING` | `SERVING`
 - `Notifier` service: `send`, `edit`, `answerCallback`
 - `Updates` service: `Stream<ButtonTap, TelegramError>`
 
 ## Settings
 
-All settings use the prefix `AI_RECEPTION_`. See `config.example.env` (added in the config issue). Real values go only in a local `.env` file on the deploy host.
+All settings use the prefix `AI_RECEPTION_`. See `config.example.env` (added in the config issue). Real values (addresses, passwords, keys, zone shapes) go only in a local `.env` file on the deploy host.
 
 ## Where it runs
 
-A Docker container in a small LXC or VM on the hotel Proxmox host, on the same LAN as the camera. No inbound port is needed.
+A Docker container in a small LXC or VM on the hotel Proxmox host, on the same LAN as the NVR. It needs outbound HTTPS to the Telegram and Gemini APIs. No inbound port is needed (the dashboard is LAN only). The label store is a volume on the host.
