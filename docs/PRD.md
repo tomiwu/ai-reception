@@ -1,6 +1,6 @@
 # PRD: ai-reception
 
-Status: accepted for the demo (2026-11-29). Changed 2026-11-29: software detection with LLM labels (ADR 0003). Owner: Tomasz Wu. Owner bot: Recepcja Detektor (Grok Bot).
+Status: accepted for the demo (2026-11-29). Changed 2026-11-29: software detection with LLM labels (ADR 0003). Changed 2026-11-29 21:33: Windows bar app in Rust and alert feedback (ADR 0004, R21–R27). Owner: Tomasz Wu. Owner bot: Recepcja Detektor (Grok Bot).
 Language: English, ASD-STE100 Simplified Technical English.
 
 ## 1. Problem
@@ -15,6 +15,7 @@ A small service sends a Telegram message to the owner when a person waits in the
 
 - **Owner** (Tomasz): gets the Telegram message and taps "I am coming". For the demo, he is the only receiver.
 - **Staff** (later): a Telegram group for reception staff.
+- **Bar staff**: a staff member at the bar. The bar app on the bar PC shows the alert, the camera view and plays a beep. They press "I am coming", "Not important" or "False alert" (R21–R25).
 
 ## 4. Scope
 
@@ -42,6 +43,13 @@ A small service sends a Telegram message to the owner when a person waits in the
 | R18 | Label store: for every frame, the service writes the full frame, each zone crop (JPEG) and one JSON line (time, zones, persons, confidence, model, reused or not) to `AI_RECEPTION_DATA_DIR`. Retention: crops and labels after `LABEL_STORE_DAYS` (default 30), frames after `FRAME_STORE_DAYS` (default 7), oldest data first when the folder is larger than `DATA_MAX_GB`. A setting can keep only labelled frames or switch the store off. A write error is logged and does not stop the service. |
 | R19 | Human review in Telegram: the service sends some frames or crops (low confidence first, then a small sample; at most `REVIEW_MAX_PER_HOUR`) with the LLM label and the buttons "Correct" / "Wrong". On "Wrong", Tomasz picks the right label. The wait alert also has "Correct alert" / "False alert". The answers are human labels in the label store. A human label overrides the LLM label. |
 | R20 | Data set tools: export a train / val / test split (by time blocks) with a manifest, and an evaluation script that compares a local model with the human labels (ground truth) and the LLM labels. |
+| R21 | Client API on the dashboard port for the bar app (`docs/client-api.md`): `GET /api/v1/events` (SSE: `state`, `alert`, `alert-end`), `GET /api/v1/snapshot.jpg` (latest frame from memory), `POST /api/v1/alerts/{alertId}/feedback`. A bearer token (`AI_RECEPTION_CLIENT_TOKEN`) protects all of it. Without the token setting, the API is off. |
+| R22 | Bar app (Windows, Rust, ADR 0004): starts with Windows (current user), runs in the tray, keeps one SSE connection to the service and reconnects with backoff (1 s to 30 s). A service restart does not lose a current alert (first `state` event). The tray icon shows the connection status. |
+| R23 | Bar app alert window: on `alert`, the window opens, comes to the front and stays always-on-top while it alerts. It shows the latest frame (new frame every `snapshotSeconds`, default 1.5 s), the wait time and the buttons "I am coming", "Not important", "False alert". A loud beep plays every 2 s until a button press or `alert-end`. Volume and beep interval come from the app config. |
+| R24 | Explicit feedback: each button press (bar app or Telegram) is one feedback record in the label store: `{ alertId, frameIds, action, source: "human_explicit", channel: "bar_app" \| "telegram", by, at }`. "I am coming" (from any channel) stops the reminders and edits the Telegram message. "False alert" also writes the human label `guest: 0` for the alert frames. |
+| R25 | Implicit feedback: a pure outcome rule after each alert. When the staff zone gets occupied (or the state is `SERVING`) within `OUTCOME_WINDOW_SECONDS` (default 300) after the alert: outcome `useful` and a weak label `guest: 1` (`source: "human_implicit"`) for the alert frames. When the guest zone gets empty with no staff in that time: outcome `missed` (no zone label). The time from the alert to the staff arrival is stored. |
+| R26 | Label sources: every label in the label store and in the data set export has `source`: `human_explicit` \| `human_implicit` \| `llm`. Order for the merged label: `human_explicit` over `human_implicit` over `llm`. The evaluation uses only `human_explicit` as ground truth by default. |
+| R27 | The bar app installer: an NSIS installer for the current user (no admin rights), with a Start menu entry and the autostart. CI builds it on `windows-latest` and keeps it as an artifact. |
 
 ### 4.2 Out of scope (demo)
 
@@ -52,6 +60,7 @@ A small service sends a Telegram message to the owner when a person waits in the
 - Quiet hours. The service is active 24 hours.
 - Privacy controls (GDPR, DPIA, signs). This is a demo for the owner only. Zone crops go to the Gemini API and to the local label store (R12, R18).
 - A bell or chime output.
+- A bar app for macOS or Linux, and a mobile app. The bar app is for Windows only (ADR 0004).
 - Kubernetes.
 
 ### 4.3 Later (issues with priority low)
@@ -63,6 +72,8 @@ A small service sends a Telegram message to the owner when a person waits in the
 - L5 Other frame sources: an RTSP frame reader (Scrypted rebroadcast or the NVR). The NVR `VideoMotion` event as a hint for the motion gate.
 - L6 Staff Telegram group.
 - L7 A dashboard review page for stored frames and labels (after the Telegram review).
+- L8 Live video stream in the bar app (now: the latest frame every 1.5 s).
+- L9 Learn from the bar app feedback: use the explicit and implicit feedback in the data set and to tune `WAIT_SECONDS` and the alert rule.
 
 ## 5. Decisions (veto allowed)
 
@@ -77,7 +88,7 @@ A small service sends a Telegram message to the owner when a person waits in the
 | D7 | Notification | Telegram Bot API, only to Tomasz's chat id. New bot from BotFather (not the family automations bot). | Telegram allows one `getUpdates` reader per bot. |
 | D8 | Repeat rule | One message at wait start. Reminder every 60 s while waiting, maximum 5. "I am coming" stops reminders. | Grill answer R6. |
 | D9 | Quiet hours | None. Active 24 hours. | Tomasz: no quiet hours. |
-| D10 | Privacy | Not covered for the demo. Zone crops go to the Gemini API. The label store keeps frames and crops on the deploy host only. Review photos go to Tomasz's Telegram chat only. Snapshot in the Telegram message is off by default (later issue). | Tomasz: demo only, privacy later. |
+| D10 | Privacy | Not covered for the demo. Zone crops go to the Gemini API. The label store keeps frames and crops on the deploy host only. Review photos go to Tomasz's Telegram chat only. The bar app shows the latest frame on the bar PC (LAN, in memory only; ADR 0004). Snapshot in the Telegram message is off by default (later issue). | Tomasz: demo only, privacy later. |
 | D11 | Where it runs | A new small container on the hotel Proxmox host. Docker image plus compose. Kubernetes is optional and later. | Grill answer R3. |
 | D12 (PS1) | Repository name | `tomiwu/ai-reception` | Tomasz: "AI reception", the project can grow. |
 | D13 (PS2) | Visibility | Public, MIT licence. No IP addresses, passwords, names or hotel data in the repo. Real values go in a local `.env` file only. | Tomasz: "it can be public". |
@@ -91,6 +102,10 @@ A small service sends a Telegram message to the owner when a person waits in the
 | D21 | Dashboard and reception state | `ReceptionState` = `EMPTY` \| `STAFF_ONLY` \| `GUEST_WAITING` \| `SERVING`, computed from zone occupancy (pure function). The service serves a dashboard page on the LAN with live state (SSE), wait time and recent events. Plain HTML, CSS and a small script from the service; no front-end framework. | Tomasz, 2026-11-29 18:54. |
 | D22 | Order of work | First goal: the Telegram demo alert. Path: frame source, zone crops, Gemini labeler, motion gate and rate limit, occupancy, visit machine, Telegram, main wiring, Docker (issues with `priority: high`). After that: label store and Telegram review (also `priority: high`), then data set tools, `SERVING` rule, dashboard. | Tomasz: first see the alert in Telegram. |
 | D23 | Vision LLM | Google Gemini, Flash Lite class (default `gemini-flash-lite-latest`, setting `AI_RECEPTION_GEMINI_MODEL`). Key from Google AI Studio, only on the deploy host. | Cheap and good at a yes or no question on an image. Checked 2026-11-29: correct labels on a test frame (0 guests, 1 staff member), about 1,200 input tokens for a full frame. |
+| D24 | Second alert channel | A Windows bar app for the bar staff (R21–R23, R27). Telegram stays the first channel. | Tomasz, 2026-11-29 21:33. |
+| D25 | Bar app stack | Rust (ADR 0004): `eframe`/`egui` (glow), `tray-icon`, `auto-launch`, `rodio`, `ureq`, NSIS installer. In this repo: Cargo workspace, `apps/bar-app-core` (logic, tested on Linux) and `apps/bar-app` (Windows binary). The same Sandcastle loop writes it. | Tomasz, 2026-11-29 21:34: Rust. egui: small memory on an old bar PC, one binary, cross build from Linux. |
+| D26 | Bar app to service | Client API over the hotel LAN (R21): SSE for alerts and state, HTTP POST for feedback, a shared bearer token. LAN only, no TLS for the demo. | Simple. The service already has an HTTP server (R16). |
+| D27 | Feedback for training | Explicit feedback (button presses) and implicit feedback (staff comes or not after the alert) are labels with a `source` field (R24–R26). | Tomasz, 2026-11-29 21:33: learn from the bar staff answers. |
 
 ### Open items
 
@@ -99,6 +114,7 @@ A small service sends a Telegram message to the owner when a person waits in the
 - O2 Dahua user for the service (view and event rights only). Tomasz gives it in a masked field.
 - O3 Telegram bot token and chat id. Tomasz makes the bot with BotFather.
 - O4 Free memory and CPU on the Proxmox host for the new container.
+- O6 Bar PC: Windows version, GPU driver (OpenGL 2), does it reach the service on the LAN, sound output and volume.
 
 ## 6. Non-functional requirements
 
@@ -132,6 +148,7 @@ A small service sends a Telegram message to the owner when a person waits in the
 - Dahua HTTP API: the public API document of the device maker.
 - Telegram Bot API: free, under Telegram terms.
 - Gemini API: paid for each call, under the Google API terms.
+- Bar app: Rust crates under MIT or Apache-2.0. NSIS is under the zlib licence.
 - Personal data: the demo sends zone crops to the Gemini API and keeps them in the label store on the deploy host. Before real use with guests: CCTV signs, a DPIA, and a check of the LLM data terms (later).
 
 ## 10. Test decisions
@@ -150,3 +167,6 @@ A small service sends a Telegram message to the owner when a person waits in the
 | T10 | A test asserts that the logger never writes a configured secret value. |
 | T11 | `ReceptionState` has a table test for all four occupancy combinations. The dashboard HTTP endpoints (`/api/state`, `/events`, `/`, `/healthz`) are tested against the real server on port 0 with a fake state service. |
 | T12 | Motion gate, rate limit and debounce are pure and have table tests with `TestClock` time. A test checks that no LLM call happens when the frames do not change. |
+| T13 | Client API: tested against the real server on port 0: 401 without the token, 404 when the API is off, SSE `state` at connect then `alert` and `alert-end`, snapshot `503` without a new frame, feedback `204` / `400` / `409` and no duplicate. The example JSON files in `test/fixtures/client-api/` are used by the TypeScript and the Rust tests (contract test). |
+| T14 | The outcome rule (R25) is a pure function with table tests and `TestClock` time: useful, missed, explicit before implicit, window end. |
+| T15 | Bar app: `bar-app-core` has unit tests on Linux (`cargo test`): SSE parser, app alert state machine, backoff, config parser, and the HTTP client against a fake service on a local port (`std::net::TcpListener`). The GUI, the tray and the sound have no CI test; they are checked in the manual test on the bar PC. CI also builds the Windows binary and the installer. |

@@ -26,6 +26,17 @@
 | Active learning | Choose the frames for human review where the labels are least sure (low confidence, or the LLM and the local model do not agree). |
 | Data set export | A copy of the label store as a train / val / test split with a manifest, for training and evaluation. |
 | Local classifier | Later: a small image model for each zone, trained on the label store. It runs on the CPU or a small GPU. The LLM then labels only the frames where it is not sure. |
+| Bar app | A small Windows desktop app (Rust, egui) for the staff at the bar. It runs in the tray, starts with Windows, and on an alert comes to the front, shows the latest frame and beeps (ADR 0004). |
+| Client API | The HTTP API of the service for the bar app: SSE events, the latest frame, feedback. Protected with a bearer token. See `docs/client-api.md`. |
+| Client token | The shared secret `AI_RECEPTION_CLIENT_TOKEN`. The bar app sends it as `Authorization: Bearer`. |
+| Alert | One wait alert of a visit (the `alertId` is the visit id). Telegram and the bar app show the same alert. |
+| Feedback | The answer to an alert. One record in the label store with an action, a source and a channel. |
+| Explicit feedback | A button press: "I am coming", "Not important", "False alert" (bar app) or the Telegram buttons. Source `human_explicit`. |
+| Implicit feedback | An outcome that the service sees after an alert: a staff member comes within `OUTCOME_WINDOW_SECONDS` (`useful`), or the guest leaves and nobody came (`missed`). Source `human_implicit`. A weak label. |
+| Label source | The origin of a label: `human_explicit`, `human_implicit` or `llm`. The merged label takes them in this order. |
+| Channel | Where a feedback came from: `telegram`, `bar_app` or `dashboard`. |
+| Cargo workspace | The Rust part of the repo: `Cargo.toml` at the root with `apps/bar-app-core` (logic) and `apps/bar-app` (Windows binary). |
+| Cross build | The loop image builds the Windows binary on Linux with the `x86_64-pc-windows-gnu` target and mingw-w64. |
 | Vision LLM | A large language model that reads images. Here: Google Gemini, Flash Lite class. |
 | Digest authentication | The HTTP login method of Dahua devices (RFC 7616). |
 | snapshot.cgi | Dahua HTTP API: `GET /cgi-bin/snapshot.cgi?channel=<n>` gives one JPEG of the channel. |
@@ -33,6 +44,6 @@
 | Lite camera | A Dahua camera line with plain motion detection only. It has no stay rule and no person class. The reception camera is one. |
 | Edge detection | Person detection that the camera does itself. The reception camera cannot do it (ADR 0003). |
 | Scrypted | A home video platform on the hotel LAN. It gives live view and rebroadcast. Not used by the demo. |
-| Sandcastle loop | The coding loop on the box. The Cursor CLI (Composer) writes code in a Podman container, Claude Code reviews it, one PR per issue. |
+| Sandcastle loop | The coding loop on the box. The Cursor CLI (Composer) writes code in a Podman container, Claude Code reviews it, one PR per issue. It writes the TypeScript service and the Rust bar app. |
 | Layer | An Effect value that builds a service (for example the Telegram client) and its resources. |
 | TestClock | The Effect test clock. Tests move time forward without a real wait. |

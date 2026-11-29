@@ -20,13 +20,17 @@ Status: demo in development. See [docs/PRD.md](docs/PRD.md).
 - [ADR 0001: own service, not a Scrypted plugin](docs/adr/0001-own-service-not-scrypted-plugin.md)
 - [ADR 0002: edge events from the Dahua camera](docs/adr/0002-edge-events-from-dahua.md) (superseded)
 - [ADR 0003: software detection with LLM labels](docs/adr/0003-software-detection-with-llm-labels.md)
+- [ADR 0004: bar app for Windows in Rust](docs/adr/0004-bar-app-rust-egui.md)
+- [Client API](docs/client-api.md) (for the bar app)
 - [Rules for code agents](CLAUDE.md)
 
 The service also serves a small dashboard on the hotel LAN: the live reception state (EMPTY, STAFF_ONLY, GUEST_WAITING, SERVING), the wait time and recent events.
 
+The bar app (planned) is a small Windows app for the bar staff. It runs in the tray, comes to the front with the latest camera frame and a beep when a guest waits, and sends the staff answer back as a training label.
+
 ## Stack
 
-Node 24, TypeScript 7, Effect 4, Vitest 5, Biome 2. Runs in a Docker container.
+Service: Node 24, TypeScript 7, Effect 4, Vitest 5, Biome 2. Runs in a Docker container. Bar app: Rust, egui (ADR 0004).
 
 ## Licence
 
