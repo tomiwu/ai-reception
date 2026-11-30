@@ -131,6 +131,21 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(512)),
   ),
+  geminiApiKey: secret("geminiApiKey"),
+  geminiModel: Schema.NonEmptyString.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("gemini-flash-lite-latest")),
+  ),
+  geminiBaseUrl: httpUrl.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(
+      Effect.succeed(new URL("https://generativelanguage.googleapis.com")),
+    ),
+  ),
+  llmTimeoutSeconds: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(15)),
+  ),
 };
 
 export const SettingsSchema = Schema.Struct(settingsShape);
@@ -156,6 +171,10 @@ const fieldSuffix = {
   guestZone: "GUEST_ZONE",
   staffZone: "STAFF_ZONE",
   cropMaxSide: "CROP_MAX_SIDE",
+  geminiApiKey: "GEMINI_API_KEY",
+  geminiModel: "GEMINI_MODEL",
+  geminiBaseUrl: "GEMINI_BASE_URL",
+  llmTimeoutSeconds: "LLM_TIMEOUT_SECONDS",
 } as const satisfies Record<keyof typeof settingsShape, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));

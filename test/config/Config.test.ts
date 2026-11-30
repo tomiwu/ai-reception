@@ -15,10 +15,12 @@ const validEnv = {
   [`${PREFIX}_TELEGRAM_BOT_TOKEN`]: "123456:example-token",
   [`${PREFIX}_TELEGRAM_CHAT_ID`]: "111111111",
   [`${PREFIX}_GUEST_ZONE`]: "rect:0.30,0.55,0.45,0.45",
+  [`${PREFIX}_GEMINI_API_KEY`]: "example-gemini-key",
 } as const;
 
 const secretPassword = "example-password";
 const secretToken = "123456:example-token";
+const secretGeminiKey = "example-gemini-key";
 
 const withEnv = <A, E, R>(
   env: { readonly [key: string]: string },
@@ -49,6 +51,7 @@ const withEnv = <A, E, R>(
 const expectNoSecret = (text: string): void => {
   expect(text).not.toContain(secretPassword);
   expect(text).not.toContain(secretToken);
+  expect(text).not.toContain(secretGeminiKey);
 };
 
 describe("loadSettings", () => {
@@ -78,6 +81,9 @@ describe("loadSettings", () => {
           });
           expect(settings.staffZone).toBeUndefined();
           expect(settings.cropMaxSide).toBe(512);
+          expect(settings.geminiModel).toBe("gemini-flash-lite-latest");
+          expect(settings.geminiBaseUrl?.href).toBe("https://generativelanguage.googleapis.com/");
+          expect(settings.llmTimeoutSeconds).toBe(15);
         }),
       ),
     ),
@@ -98,6 +104,9 @@ describe("loadSettings", () => {
       [`${PREFIX}_TZ`]: "UTC",
       [`${PREFIX}_HTTP_PORT`]: "65535",
       [`${PREFIX}_LOG_LEVEL`]: "warning",
+      [`${PREFIX}_GEMINI_MODEL`]: "gemini-test-model",
+      [`${PREFIX}_GEMINI_BASE_URL`]: "http://192.0.2.20/gemini",
+      [`${PREFIX}_LLM_TIMEOUT_SECONDS`]: "9",
     }).pipe(
       Effect.tap((settings) =>
         Effect.sync(() => {
@@ -113,6 +122,9 @@ describe("loadSettings", () => {
           expect(settings.tz).toBe("UTC");
           expect(settings.httpPort).toBe(65535);
           expect(settings.logLevel).toBe("warning");
+          expect(settings.geminiModel).toBe("gemini-test-model");
+          expect(settings.geminiBaseUrl?.href).toBe("http://192.0.2.20/gemini");
+          expect(settings.llmTimeoutSeconds).toBe(9);
         }),
       ),
     ),
@@ -131,6 +143,7 @@ describe("loadSettings", () => {
             `${PREFIX}_DAHUA_PASSWORD`,
             `${PREFIX}_DAHUA_URL`,
             `${PREFIX}_DAHUA_USER`,
+            `${PREFIX}_GEMINI_API_KEY`,
             `${PREFIX}_GUEST_ZONE`,
             `${PREFIX}_TELEGRAM_BOT_TOKEN`,
             `${PREFIX}_TELEGRAM_CHAT_ID`,
@@ -244,6 +257,27 @@ describe("loadSettings", () => {
     ),
   );
 
+  it.effect("rejects a gemini URL with a user and a zero timeout", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_GEMINI_BASE_URL`]: "http://user:example-gemini-key@192.0.2.20",
+      [`${PREFIX}_LLM_TIMEOUT_SECONDS`]: "0",
+    }).pipe(
+      Effect.flip,
+      Effect.tap((err) =>
+        Effect.sync(() => {
+          expect(ConfigError.is(err)).toBe(true);
+          if (!ConfigError.is(err)) {
+            return;
+          }
+          expect(err.keys).toEqual([`${PREFIX}_GEMINI_BASE_URL`, `${PREFIX}_LLM_TIMEOUT_SECONDS`]);
+          expectNoSecret(err.message);
+          expectNoSecret(JSON.stringify(err));
+        }),
+      ),
+    ),
+  );
+
   it.effect("reports a bad URL key", () =>
     loadSettings({
       ...validEnv,
@@ -321,8 +355,10 @@ describe("loadSettings", () => {
         Effect.sync(() => {
           expect(Redacted.isRedacted(settings.dahuaPassword)).toBe(true);
           expect(Redacted.isRedacted(settings.telegramBotToken)).toBe(true);
+          expect(Redacted.isRedacted(settings.geminiApiKey)).toBe(true);
           expect(Redacted.value(settings.dahuaPassword)).toBe(secretPassword);
           expect(Redacted.value(settings.telegramBotToken)).toBe(secretToken);
+          expect(Redacted.value(settings.geminiApiKey)).toBe(secretGeminiKey);
           expect(String(settings.dahuaPassword)).not.toContain(secretPassword);
           expect(String(settings.telegramBotToken)).not.toContain(secretToken);
           expectNoSecret(String(settings));
