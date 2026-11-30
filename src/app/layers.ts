@@ -5,6 +5,7 @@ import { makeDahuaSnapshotSource } from "../frames/dahua/DahuaSnapshotSource.ts"
 import { LatestFrameLive } from "../frames/LatestFrame.ts";
 import { ImageOpsLive } from "../frames/ImageOps.ts";
 import { GatedLabelerLive } from "../label/GatedLabeler.ts";
+import { LabelStoreLive } from "../label/LabelStore.ts";
 import { GeminiLabelerLive } from "../label/gemini/GeminiLabeler.ts";
 import type { Labeler } from "../label/Labeler.ts";
 import { type LlmUsage, LlmUsageLive } from "../label/LlmUsage.ts";
@@ -43,6 +44,7 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
   const frameSourceLayer = makeDahuaSnapshotSource();
   return Layer.mergeAll(
     ImageOpsLive,
+    LabelStoreLive,
     LatestFrameLive,
     ReceptionStateLive,
     frameSourceLayer,

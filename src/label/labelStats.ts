@@ -1,0 +1,79 @@
+import { pathToFileURL } from "node:url";
+import { Console, Effect } from "effect";
+import { SettingsConfig } from "../config/Config.ts";
+import type { HumanStoredLabel } from "../core/labelMerge.ts";
+import { runEntry } from "../entry.ts";
+import { type LabelStoreFrameRecord, readLabelDirectory } from "./LabelStore.ts";
+
+const personsBucket = (count: number): string => (count >= 2 ? "2+" : String(count));
+
+const countLabels = (
+  frames: ReadonlyArray<LabelStoreFrameRecord>,
+): ReadonlyArray<readonly [string, number]> => {
+  const counts = new Map<string, number>();
+  for (const row of frames) {
+    for (const label of row.labels) {
+      const key = `${label.zone}:persons=${personsBucket(label.persons)}:reused=${label.reused}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  return [...counts.entries()].sort(([left], [right]) => left.localeCompare(right));
+};
+
+const cropCount = (frames: ReadonlyArray<LabelStoreFrameRecord>, zone: "guest" | "staff"): number =>
+  frames.filter((row) => row.crops[zone] !== undefined).length;
+
+const verdictCounts = (
+  human: ReadonlyArray<HumanStoredLabel>,
+): { correct: number; wrong: number } => {
+  let correct = 0;
+  let wrong = 0;
+  for (const label of human) {
+    if (label.verdict === "correct") {
+      correct += 1;
+    } else {
+      wrong += 1;
+    }
+  }
+  return { correct, wrong };
+};
+
+export const printLabelStats = Effect.gen(function* () {
+  const settings = yield* SettingsConfig;
+  const dataDir = settings.dataDir ?? "./data";
+  const days = yield* readLabelDirectory(dataDir);
+  let totalBytes = 0;
+  const lines: Array<string> = [];
+
+  for (const day of days) {
+    totalBytes += day.bytes;
+    if (day.frames === undefined || day.human === undefined) {
+      lines.push(`day ${day.day} unreadable`);
+      lines.push(`  size_bytes ${day.bytes}`);
+      continue;
+    }
+    const verdicts = verdictCounts(day.human);
+    lines.push(`day ${day.day}`);
+    lines.push(`  frames ${day.frames.length}`);
+    lines.push(`  crops guest ${cropCount(day.frames, "guest")}`);
+    lines.push(`  crops staff ${cropCount(day.frames, "staff")}`);
+    lines.push(`  human correct ${verdicts.correct} wrong ${verdicts.wrong}`);
+    lines.push(`  size_bytes ${day.bytes}`);
+    for (const [key, count] of countLabels(day.frames)) {
+      lines.push(`  label ${key} count ${count}`);
+    }
+  }
+  lines.push(`total_size_bytes ${totalBytes}`);
+  yield* Console.log(lines.join("\n"));
+}).pipe(
+  Effect.catchTag("LabelStoreWriteError", (error) =>
+    Console.error(`label stats failed: ${error.reason}`),
+  ),
+);
+
+const isDirectRun =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isDirectRun) {
+  runEntry(printLabelStats);
+}

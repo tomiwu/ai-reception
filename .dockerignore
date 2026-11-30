@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+.git/
+.env
+.env.*
+data/
+/data
+probe-out/
+.sandcastle/
+.cursor/
+.claude/

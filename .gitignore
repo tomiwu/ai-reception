@@ -1,6 +1,8 @@
 node_modules/
 dist/
 probe-out/
+/data
+data/
 coverage/
 *.tsbuildinfo
 .env
