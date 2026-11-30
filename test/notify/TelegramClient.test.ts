@@ -16,10 +16,7 @@ const testSettings: Settings = {
   dahuaUrl: new URL("http://192.0.2.10/"),
   dahuaUser: "service",
   dahuaPassword: Redacted.make("example-password"),
-  dahuaCodes:
-    "StayDetection,WanderDetection,QueueStayDetection,CrossRegionDetection,SmartMotionHuman",
-  dahuaChannel: 0,
-  detectionMode: "edge",
+  dahuaChannel: 1,
   waitSeconds: 10,
   emptySeconds: 15,
   reminderSeconds: 60,

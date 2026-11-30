@@ -2,17 +2,12 @@ import { Context, Data, Effect, Layer, Schema, SchemaIssue, SchemaTransformation
 
 export const PREFIX = "AI_RECEPTION" as const;
 
-const defaultDahuaCodes =
-  "StayDetection,WanderDetection,QueueStayDetection,CrossRegionDetection,SmartMotionHuman";
-
 const integerFrom = (pattern: RegExp) =>
   Schema.String.check(Schema.isPattern(pattern)).pipe(
     Schema.decodeTo(Schema.Int, SchemaTransformation.numberFromString),
   );
 
 const positiveInt = integerFrom(/^[1-9]\d*$/);
-
-const nonNegativeInt = integerFrom(/^(?:0|[1-9]\d*)$/);
 
 const anyInt = integerFrom(/^(?:0|-?[1-9]\d*)$/);
 
@@ -27,8 +22,6 @@ const httpUrl = Schema.URLFromString.pipe(
     { message: "Expected an http or https URL" },
   ),
 );
-
-const detectionMode = Schema.Literals(["edge", "fallback"]);
 
 const logLevel = Schema.Literals(["debug", "info", "warning", "error"]);
 
@@ -51,17 +44,17 @@ const settingsShape = {
   dahuaUrl: httpUrl,
   dahuaUser: Schema.NonEmptyString,
   dahuaPassword: secret("dahuaPassword"),
-  dahuaCodes: Schema.NonEmptyString.pipe(
+  dahuaChannel: positiveInt.pipe(
     Schema.optional,
-    Schema.withDecodingDefaultType(Effect.succeed(defaultDahuaCodes)),
+    Schema.withDecodingDefaultType(Effect.succeed(1)),
   ),
-  dahuaChannel: nonNegativeInt.pipe(
+  frameSeconds: positiveInt.pipe(
     Schema.optional,
-    Schema.withDecodingDefaultType(Effect.succeed(0)),
+    Schema.withDecodingDefaultType(Effect.succeed(2)),
   ),
-  detectionMode: detectionMode.pipe(
+  snapshotTimeoutSeconds: positiveInt.pipe(
     Schema.optional,
-    Schema.withDecodingDefaultType(Effect.succeed("edge")),
+    Schema.withDecodingDefaultType(Effect.succeed(5)),
   ),
   waitSeconds: positiveInt.pipe(
     Schema.optional,
@@ -97,9 +90,9 @@ const fieldSuffix = {
   dahuaUrl: "DAHUA_URL",
   dahuaUser: "DAHUA_USER",
   dahuaPassword: "DAHUA_PASSWORD",
-  dahuaCodes: "DAHUA_CODES",
   dahuaChannel: "DAHUA_CHANNEL",
-  detectionMode: "DETECTION_MODE",
+  frameSeconds: "FRAME_SECONDS",
+  snapshotTimeoutSeconds: "SNAPSHOT_TIMEOUT_SECONDS",
   waitSeconds: "WAIT_SECONDS",
   emptySeconds: "EMPTY_SECONDS",
   reminderSeconds: "REMINDER_SECONDS",
