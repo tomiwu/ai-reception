@@ -2,6 +2,8 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Redacted } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import { FrameSourceTest } from "../../src/frames/FrameSourceTest.ts";
+import { LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { Notifier, NotifierLive } from "../../src/notify/Notifier.ts";
 import { makeTelegramClientLayer } from "../../src/notify/TelegramClient.ts";
 import { NotifierTestLive, NotifierTestRecorder } from "../../src/notify/NotifierTest.ts";
@@ -30,7 +32,15 @@ const testSettings: Settings = {
   motionThreshold: 6,
   maxLabelAgeSeconds: 60,
   llmMaxCallsPerMinute: 12,
+  telegramSnapshot: "off",
 };
+
+const tinyJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+
+const notifierSupportLayers = Layer.merge(
+  FrameSourceTest([{ jpeg: tinyJpeg, at: 0 }]),
+  LatestFrameLive,
+);
 
 const visit = { visitId: "visit-1", startedAtMillis: Date.UTC(2026, 10, 29, 11, 3, 5) };
 
@@ -52,6 +62,7 @@ describe("Notifier", () => {
           ),
         ),
         Layer.provide(settingsLayer),
+        Layer.provide(notifierSupportLayers),
       );
       yield* Effect.gen(function* () {
         const notifier = yield* Notifier;
@@ -78,16 +89,14 @@ describe("Notifier", () => {
 
   it.effect("NotifierTestLive records calls", () =>
     Effect.gen(function* () {
-      yield* Effect.gen(function* () {
-        const notifier = yield* Notifier;
-        const recorder = yield* NotifierTestRecorder;
-        yield* notifier.sendWait(visit);
-        yield* notifier.sendReminder(visit, 1, 70);
-        const calls = yield* recorder.calls;
-        expect(calls).toHaveLength(2);
-        expect(calls[0]?._tag).toBe("sendWait");
-        expect(calls[1]?._tag).toBe("sendReminder");
-      }).pipe(Effect.provide(NotifierTestLive));
-    }),
+      const notifier = yield* Notifier;
+      const recorder = yield* NotifierTestRecorder;
+      yield* notifier.sendWait(visit);
+      yield* notifier.sendReminder(visit, 1, 70);
+      const calls = yield* recorder.calls;
+      expect(calls).toHaveLength(2);
+      expect(calls[0]?._tag).toBe("sendWait");
+      expect(calls[1]?._tag).toBe("sendReminder");
+    }).pipe(Effect.provide(NotifierTestLive)),
   );
 });

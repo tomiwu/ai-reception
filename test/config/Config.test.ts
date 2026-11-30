@@ -95,6 +95,7 @@ describe("loadSettings", () => {
           expect(settings.labelStoreDays).toBe(30);
           expect(settings.frameStoreDays).toBe(7);
           expect(settings.dataMaxGb).toBe(20);
+          expect(settings.telegramSnapshot).toBe("off");
         }),
       ),
     ),

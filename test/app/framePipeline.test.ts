@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Effect, Layer, Logger, Redacted, Stream } from "effect";
+import { Effect, Layer, Logger, Option, Redacted, Ref, Stream } from "effect";
 import sharp from "sharp";
 import { runFramePipeline } from "../../src/app/framePipeline.ts";
 import {
@@ -7,6 +7,7 @@ import {
   ReceptionStateServiceLive,
 } from "../../src/app/ReceptionStateService.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import { LatestFrame, LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
 import { GatedLabelerLive } from "../../src/label/GatedLabeler.ts";
 import { LabelerTimeout } from "../../src/label/Labeler.ts";
@@ -45,6 +46,7 @@ describe("runFramePipeline", () => {
       const layers = Layer.mergeAll(
         ImageOpsLive,
         LabelStoreLive,
+        LatestFrameLive,
         GatedLabelerLive.pipe(
           Layer.provide(
             LabelerTest([
@@ -61,7 +63,9 @@ describe("runFramePipeline", () => {
 
       const snapshot = yield* Effect.gen(function* () {
         yield* runFramePipeline(Stream.fromIterable(frames));
-        return yield* (yield* ReceptionStateService).current;
+        const latest = yield* Ref.get(yield* LatestFrame);
+        const current = yield* (yield* ReceptionStateService).current;
+        return { latest, current };
       }).pipe(
         Effect.provide(layers),
         Effect.provide(Logger.layer([Logger.make((options) => logs.push(options.message))])),
@@ -72,10 +76,18 @@ describe("runFramePipeline", () => {
           JSON.stringify(message).includes('"event":"label_failed","error":"LabelerTimeout"'),
         ),
       );
-      assert.isTrue(snapshot.guest);
+      assert.isTrue(snapshot.current.guest);
       assert.deepStrictEqual(
-        snapshot.lastLabels.map((label) => label.at),
+        snapshot.current.lastLabels.map((label) => label.at),
         [2_000],
+      );
+      assert.strictEqual(
+        Option.isSome(snapshot.latest) ? snapshot.latest.value.at : undefined,
+        frames[1]?.at,
+      );
+      assert.strictEqual(
+        Option.isSome(snapshot.latest) ? snapshot.latest.value.jpeg : undefined,
+        frames[1]?.jpeg,
       );
     }),
   );

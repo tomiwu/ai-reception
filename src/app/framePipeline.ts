@@ -1,5 +1,6 @@
-import { Effect, Stream } from "effect";
+import { Effect, Option, Ref, Stream } from "effect";
 import { type Settings, SettingsConfig } from "../config/Config.ts";
+import { LatestFrame } from "../frames/LatestFrame.ts";
 import type { Zone, ZoneShape } from "../core/zones.ts";
 import type { Frame, FrameSourceError } from "../frames/FrameSource.ts";
 import { ImageOps } from "../frames/ImageOps.ts";
@@ -43,6 +44,7 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
     const labeler = yield* GatedLabeler;
     const reception = yield* ReceptionStateService;
     const labelStore = yield* LabelStore;
+    const latestFrame = yield* LatestFrame;
 
     const storeZones =
       settings.staffZone === undefined
@@ -51,6 +53,7 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
 
     const processFrame = (frame: Frame) =>
       Effect.gen(function* () {
+        yield* Ref.set(latestFrame, Option.some(frame));
         const crops = yield* cropZones(settings, frame);
         const outcome = yield* labeler.label(crops);
         const labels = outcome.labels;

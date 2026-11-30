@@ -61,7 +61,9 @@ const scriptedClient = (
   const index = { current: 0 };
   return {
     sendMessage: () => Effect.succeed({ messageId: 1 }),
+    sendPhoto: () => Effect.succeed({ messageId: 1 }),
     editMessageText: () => Effect.void,
+    editMessageCaption: () => Effect.void,
     answerCallbackQuery: answer,
     getUpdates: (input) =>
       Effect.gen(function* () {
@@ -228,7 +230,9 @@ describe("Updates", () => {
         const activeVisit = yield* Ref.make(Option.some("visit-1"));
         const client: TelegramClientService = {
           sendMessage: () => Effect.succeed({ messageId: 1 }),
+          sendPhoto: () => Effect.succeed({ messageId: 1 }),
           editMessageText: () => Effect.void,
+          editMessageCaption: () => Effect.void,
           answerCallbackQuery: () => Effect.void,
           getUpdates: () =>
             Effect.gen(function* () {

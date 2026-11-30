@@ -2,6 +2,7 @@ import { Effect, Layer, Option, Ref } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { SettingsConfig } from "../config/Config.ts";
 import { makeDahuaSnapshotSource } from "../frames/dahua/DahuaSnapshotSource.ts";
+import { LatestFrameLive } from "../frames/LatestFrame.ts";
 import { ImageOpsLive } from "../frames/ImageOps.ts";
 import { GatedLabelerLive } from "../label/GatedLabeler.ts";
 import { LabelStoreLive } from "../label/LabelStore.ts";
@@ -40,13 +41,15 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     ActiveVisitLive,
     makeTelegramClientLayer(options.telegramApiBase).pipe(Layer.provide(FetchHttpClient.layer)),
   );
+  const frameSourceLayer = makeDahuaSnapshotSource();
   return Layer.mergeAll(
     ImageOpsLive,
     LabelStoreLive,
+    LatestFrameLive,
     ReceptionStateLive,
-    makeDahuaSnapshotSource(),
+    frameSourceLayer,
     GatedLabelerLive.pipe(Layer.provide(options.labelerLayer ?? GeminiLabelerLive)),
-    NotifierLive,
+    NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),
     UpdatesLive,
   ).pipe(Layer.provideMerge(shared));
 };

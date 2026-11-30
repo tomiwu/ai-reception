@@ -83,7 +83,9 @@ const receptionLayer = (
 
 const blockingClient = (): TelegramClientService => ({
   sendMessage: () => Effect.succeed({ messageId: 1 }),
+  sendPhoto: () => Effect.succeed({ messageId: 1 }),
   editMessageText: () => Effect.void,
+  editMessageCaption: () => Effect.void,
   answerCallbackQuery: () => Effect.void,
   getUpdates: () => Effect.never,
 });
@@ -93,7 +95,9 @@ const queuedClient = (
   answers: Ref.Ref<ReadonlyArray<Record<string, unknown>>>,
 ): TelegramClientService => ({
   sendMessage: () => Effect.succeed({ messageId: 1 }),
+  sendPhoto: () => Effect.succeed({ messageId: 1 }),
   editMessageText: () => Effect.void,
+  editMessageCaption: () => Effect.void,
   answerCallbackQuery: (input) =>
     Ref.update(answers, (items) => [
       ...items,

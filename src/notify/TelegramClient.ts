@@ -127,9 +127,20 @@ export type SendMessageInput = {
   readonly replyMarkup?: Schema.Schema.Type<typeof InlineKeyboardMarkupSchema>;
 };
 
+export type SendPhotoInput = {
+  readonly caption: string;
+  readonly jpeg: Uint8Array;
+  readonly replyMarkup?: Schema.Schema.Type<typeof InlineKeyboardMarkupSchema>;
+};
+
 export type EditMessageTextInput = {
   readonly messageId: number;
   readonly text: string;
+};
+
+export type EditMessageCaptionInput = {
+  readonly messageId: number;
+  readonly caption: string;
 };
 
 export type AnswerCallbackQueryInput = {
@@ -188,7 +199,13 @@ export interface TelegramClientService {
   readonly sendMessage: (
     input: SendMessageInput,
   ) => Effect.Effect<{ readonly messageId: number }, TelegramError>;
+  readonly sendPhoto: (
+    input: SendPhotoInput,
+  ) => Effect.Effect<{ readonly messageId: number }, TelegramError>;
   readonly editMessageText: (input: EditMessageTextInput) => Effect.Effect<void, TelegramError>;
+  readonly editMessageCaption: (
+    input: EditMessageCaptionInput,
+  ) => Effect.Effect<void, TelegramError>;
   readonly answerCallbackQuery: (
     input: AnswerCallbackQueryInput,
   ) => Effect.Effect<void, TelegramError>;
@@ -240,25 +257,13 @@ const makeTelegramClient = (
       return new TelegramError({ method, status, description });
     };
 
-    const callMethod = <A>(
+    const callRequest = <A>(
       method: string,
-      body: unknown,
+      makeRequest: Effect.Effect<HttpClientRequest.HttpClientRequest, TelegramError>,
       decodeResult: (result: unknown) => Effect.Effect<A, Schema.SchemaError>,
     ): Effect.Effect<A, TelegramError> => {
       const runOnce = Effect.gen(function* () {
-        const request = yield* HttpClientRequest.bodyJson(
-          HttpClientRequest.acceptJson(HttpClientRequest.post(methodUrl(apiBase, token, method))),
-          body,
-        ).pipe(
-          Effect.mapError(
-            () =>
-              new TelegramError({
-                method,
-                status: 0,
-                description: "Invalid request body",
-              }),
-          ),
-        );
+        const request = yield* makeRequest;
 
         const response = yield* http.execute(request).pipe(
           Effect.withTracerEnabled(false),
@@ -318,6 +323,34 @@ const makeTelegramClient = (
       return runOnce.pipe(Effect.retry(retrySchedule), Effect.mapError(toPublicError));
     };
 
+    const callMethod = <A>(
+      method: string,
+      body: unknown,
+      decodeResult: (result: unknown) => Effect.Effect<A, Schema.SchemaError>,
+    ): Effect.Effect<A, TelegramError> =>
+      callRequest(
+        method,
+        HttpClientRequest.bodyJson(
+          HttpClientRequest.acceptJson(HttpClientRequest.post(methodUrl(apiBase, token, method))),
+          body,
+        ).pipe(
+          Effect.mapError(
+            () =>
+              new TelegramError({
+                method,
+                status: 0,
+                description: "Invalid request body",
+              }),
+          ),
+        ),
+        decodeResult,
+      );
+
+    const replyMarkupField = (
+      replyMarkup: Schema.Schema.Type<typeof InlineKeyboardMarkupSchema> | undefined,
+    ): Record<string, string> =>
+      replyMarkup === undefined ? {} : { reply_markup: JSON.stringify(replyMarkup) };
+
     return {
       sendMessage: (input) =>
         callMethod(
@@ -330,6 +363,23 @@ const makeTelegramClient = (
           Schema.decodeUnknownEffect(MessageSchema),
         ).pipe(Effect.map((message) => ({ messageId: message.message_id }))),
 
+      sendPhoto: (input) =>
+        callRequest(
+          "sendPhoto",
+          Effect.sync(() =>
+            HttpClientRequest.bodyFormDataRecord(
+              HttpClientRequest.post(methodUrl(apiBase, token, "sendPhoto")),
+              {
+                chat_id: String(chatId),
+                photo: new File([Buffer.from(input.jpeg)], "snapshot.jpg", { type: "image/jpeg" }),
+                caption: input.caption,
+                ...replyMarkupField(input.replyMarkup),
+              },
+            ),
+          ),
+          Schema.decodeUnknownEffect(MessageSchema),
+        ).pipe(Effect.map((message) => ({ messageId: message.message_id }))),
+
       editMessageText: (input) =>
         callMethod(
           "editMessageText",
@@ -337,6 +387,17 @@ const makeTelegramClient = (
             chat_id: chatId,
             message_id: input.messageId,
             text: input.text,
+          },
+          Schema.decodeUnknownEffect(MessageSchema),
+        ).pipe(Effect.asVoid),
+
+      editMessageCaption: (input) =>
+        callMethod(
+          "editMessageCaption",
+          {
+            chat_id: chatId,
+            message_id: input.messageId,
+            caption: input.caption,
           },
           Schema.decodeUnknownEffect(MessageSchema),
         ).pipe(Effect.asVoid),
