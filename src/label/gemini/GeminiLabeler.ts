@@ -1,8 +1,8 @@
 import { Buffer } from "node:buffer";
 import { Cause, Clock, Duration, Effect, Layer, Redacted, Schedule, Schema } from "effect";
-import { SettingsConfig } from "../../config/Config.js";
-import type { Zone } from "../../core/zones.js";
-import type { ZoneCrop } from "../../frames/ImageOps.js";
+import { SettingsConfig } from "../../config/Config.ts";
+import type { Zone } from "../../core/zones.ts";
+import type { ZoneCrop } from "../../frames/ImageOps.ts";
 import {
   Labeler,
   LabelerBadResponse,
@@ -11,8 +11,8 @@ import {
   LabelerRateLimited,
   LabelerTimeout,
   type ZoneLabel,
-} from "../Labeler.js";
-import { LlmUsage } from "../LlmUsage.js";
+} from "../Labeler.ts";
+import { LlmUsage } from "../LlmUsage.ts";
 
 export const GEMINI_INSTRUCTION =
   "Count the persons in each zone image. A person behind a counter or at a desk counts for the staff zone. A person in front of the counter counts for the guest zone. Count only real persons, not pictures, reflections or mannequins. Give a confidence from 0 to 1.";

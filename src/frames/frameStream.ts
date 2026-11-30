@@ -1,5 +1,5 @@
 import { Duration, Effect, Ref, Schedule, Stream } from "effect";
-import { type Frame, FrameSource, type FrameSourceError } from "./FrameSource.js";
+import { type Frame, FrameSource, type FrameSourceError } from "./FrameSource.ts";
 
 export type FrameStreamStatus = {
   readonly status: "ok" | "failing";

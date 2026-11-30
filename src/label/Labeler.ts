@@ -1,5 +1,5 @@
 import { Context, Data, type Effect, Schema } from "effect";
-import type { ZoneCrop } from "../frames/ImageOps.js";
+import type { ZoneCrop } from "../frames/ImageOps.ts";
 
 export const ZoneLabelSchema = Schema.Struct({
   zone: Schema.Literals(["guest", "staff"] as const),

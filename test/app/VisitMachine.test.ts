@@ -1,8 +1,8 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Duration, Effect, Fiber, Option, Queue, type Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
-import { commandStream, runVisitMachine } from "../../src/app/VisitMachine.js";
-import type { Command, VisitSettings } from "../../src/core/visit.js";
+import { commandStream, runVisitMachine } from "../../src/app/VisitMachine.ts";
+import type { Command, VisitSettings } from "../../src/core/visit.ts";
 
 const settings: VisitSettings = {
   waitMs: 10_000,

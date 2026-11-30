@@ -5,7 +5,7 @@ import {
   parseZoneShape,
   polygonMask,
   type ZoneShape,
-} from "../../src/core/zones.js";
+} from "../../src/core/zones.ts";
 
 describe("parseZoneShape", () => {
   it("parses a valid rectangle", () => {

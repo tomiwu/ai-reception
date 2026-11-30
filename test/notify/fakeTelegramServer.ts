@@ -16,7 +16,8 @@ export type FakeTelegramServer = {
   readonly requests: ReadonlyArray<RecordedRequest>;
   readonly close: () => Promise<void>;
   readonly setScripts: (scripts: ReadonlyArray<FakeTelegramScript>) => void;
-  readonly setIgnoreGetUpdatesScripts: (ignore: boolean) => void;
+  // Without a script, `getUpdates` gives the pushed updates, after a short wait when there are none.
+  readonly pushUpdate: (update: unknown) => void;
 };
 
 const readBody = (request: IncomingMessage): Promise<string> =>
@@ -36,7 +37,8 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
     const recorded: Array<RecordedRequest> = [];
     let scripts: ReadonlyArray<FakeTelegramScript> = [];
     let scriptIndex = 0;
-    let ignoreGetUpdatesScripts = false;
+    let pendingUpdates: Array<unknown> = [];
+    let nextMessageId = 1;
 
     const nextScript = (): FakeTelegramScript | undefined => {
       const script = scripts[scriptIndex];
@@ -44,6 +46,22 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
         scriptIndex += 1;
       }
       return script;
+    };
+
+    const defaultResult = async (apiMethod: string): Promise<unknown> => {
+      if (apiMethod === "sendMessage" || apiMethod === "editMessageText") {
+        nextMessageId += 1;
+        return { message_id: nextMessageId - 1 };
+      }
+      if (apiMethod !== "getUpdates") {
+        return true;
+      }
+      if (pendingUpdates.length === 0) {
+        await new Promise((done) => setTimeout(done, 20));
+      }
+      const updates = pendingUpdates;
+      pendingUpdates = [];
+      return updates;
     };
 
     const server: Server = createServer((request: IncomingMessage, response: ServerResponse) => {
@@ -56,14 +74,11 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
           url,
           body,
         });
-        const script =
-          apiMethod === "getUpdates" && ignoreGetUpdatesScripts ? undefined : nextScript();
+        const script = nextScript();
         if (script === undefined) {
           response.statusCode = 200;
           response.setHeader("content-type", "application/json");
-          const fallback =
-            apiMethod === "getUpdates" ? { ok: true, result: [] } : { ok: true, result: true };
-          response.end(JSON.stringify(fallback));
+          response.end(JSON.stringify({ ok: true, result: await defaultResult(apiMethod) }));
           return;
         }
         if (script.kind === "close") {
@@ -101,8 +116,8 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
           scripts = next;
           scriptIndex = 0;
         },
-        setIgnoreGetUpdatesScripts: (ignore) => {
-          ignoreGetUpdatesScripts = ignore;
+        pushUpdate: (update) => {
+          pendingUpdates.push(update);
         },
       });
     });

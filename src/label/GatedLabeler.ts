@@ -1,9 +1,9 @@
 import { Clock, Context, Effect, Layer, Ref, Semaphore } from "effect";
-import { SettingsConfig } from "../config/Config.js";
-import { decide, emptyGateState, type GateState, remember } from "../core/motionGate.js";
-import { emptyRateLimitState, type RateLimitState, tryTake } from "../core/rateLimit.js";
-import type { ZoneCrop } from "../frames/ImageOps.js";
-import { Labeler, type LabelerError, LabelerRateLimited, type ZoneLabel } from "./Labeler.js";
+import { SettingsConfig } from "../config/Config.ts";
+import { decide, emptyGateState, type GateState, remember } from "../core/motionGate.ts";
+import { emptyRateLimitState, type RateLimitState, tryTake } from "../core/rateLimit.ts";
+import type { ZoneCrop } from "../frames/ImageOps.ts";
+import { Labeler, type LabelerError, LabelerRateLimited, type ZoneLabel } from "./Labeler.ts";
 
 export type GatedZoneLabel = ZoneLabel & { readonly reused: boolean };
 

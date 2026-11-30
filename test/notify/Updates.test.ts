@@ -1,14 +1,14 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Deferred, Effect, Fiber, Layer, Logger, Option, Ref, type Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
-import { type Settings, SettingsConfig } from "../../src/config/Config.js";
+import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import {
   TelegramClient,
   TelegramError,
   type TelegramClientService,
   type TelegramUpdate,
-} from "../../src/notify/TelegramClient.js";
-import { ActiveVisit, Updates, UpdatesLive } from "../../src/notify/Updates.js";
+} from "../../src/notify/TelegramClient.ts";
+import { ActiveVisit, Updates, UpdatesLive } from "../../src/notify/Updates.ts";
 
 const callbackUpdate = (
   updateId: number,

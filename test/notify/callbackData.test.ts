@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseAckVisitId } from "../../src/notify/callbackData.js";
+import { parseAckVisitId } from "../../src/notify/callbackData.ts";
 
 describe("parseAckVisitId", () => {
   it("parses ack prefix", () => {

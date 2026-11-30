@@ -6,9 +6,9 @@ import {
   ReceptionStateServiceLive,
   type ZoneChangeEvent,
   type ZoneOccupancySnapshot,
-} from "../../src/app/ReceptionStateService.js";
-import type { Zone } from "../../src/core/zones.js";
-import type { ZoneLabel } from "../../src/label/Labeler.js";
+} from "../../src/app/ReceptionStateService.ts";
+import type { Zone } from "../../src/core/zones.ts";
+import type { ZoneLabel } from "../../src/label/Labeler.ts";
 
 const label = (zone: Zone, persons: number, at: number, confidence = 0.9): ZoneLabel => ({
   zone,

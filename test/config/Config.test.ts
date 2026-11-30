@@ -6,7 +6,7 @@ import {
   loadSettings,
   PREFIX,
   SettingsConfig,
-} from "../../src/config/Config.js";
+} from "../../src/config/Config.ts";
 
 const validEnv = {
   [`${PREFIX}_DAHUA_URL`]: "http://192.0.2.10",

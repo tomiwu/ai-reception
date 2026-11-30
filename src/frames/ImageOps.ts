@@ -6,7 +6,7 @@ import {
   polygonMask,
   type Zone,
   type ZoneShape,
-} from "../core/zones.js";
+} from "../core/zones.ts";
 
 const JPEG_QUALITY = 85;
 const THUMB_SIZE = 32;

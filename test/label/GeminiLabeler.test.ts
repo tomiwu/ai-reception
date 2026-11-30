@@ -1,13 +1,13 @@
 import { assert, describe, expect, it } from "@effect/vitest";
 import { Clock, Effect, Fiber, Layer, Logger, Redacted, References } from "effect";
 import { TestClock } from "effect/testing";
-import { type Settings, SettingsConfig } from "../../src/config/Config.js";
-import type { ZoneCrop } from "../../src/frames/ImageOps.js";
-import { GEMINI_INSTRUCTION, makeGeminiLabeler } from "../../src/label/gemini/GeminiLabeler.js";
-import { Labeler, LabelerRateLimited } from "../../src/label/Labeler.js";
-import { LlmUsageLive } from "../../src/label/LlmUsage.js";
-import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.js";
-import { type FakeGeminiServer, startFakeGeminiServer } from "./fakeGeminiServer.js";
+import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import type { ZoneCrop } from "../../src/frames/ImageOps.ts";
+import { GEMINI_INSTRUCTION, makeGeminiLabeler } from "../../src/label/gemini/GeminiLabeler.ts";
+import { Labeler, LabelerRateLimited } from "../../src/label/Labeler.ts";
+import { LlmUsageLive } from "../../src/label/LlmUsage.ts";
+import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
+import { type FakeGeminiServer, startFakeGeminiServer } from "./fakeGeminiServer.ts";
 
 const secretKey = "example-gemini-key";
 const model = "gemini-flash-lite-latest";

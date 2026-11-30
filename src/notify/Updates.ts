@@ -1,12 +1,12 @@
 import { Context, Duration, Effect, Layer, Option, Queue, Ref, Stream } from "effect";
-import { SettingsConfig } from "../config/Config.js";
-import { parseAckVisitId } from "./callbackData.js";
+import { SettingsConfig } from "../config/Config.ts";
+import { parseAckVisitId } from "./callbackData.ts";
 import {
   TelegramClient,
   type TelegramClientService,
   type TelegramError,
   type TelegramUpdate,
-} from "./TelegramClient.js";
+} from "./TelegramClient.ts";
 
 const endedVisitText = "This visit has ended." as const;
 const pollRetryDelay = Duration.seconds(1);

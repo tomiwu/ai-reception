@@ -1,5 +1,5 @@
 import { Effect, Layer, Ref } from "effect";
-import { type Frame, FrameSource, type FrameSourceError } from "./FrameSource.js";
+import { type Frame, FrameSource, type FrameSourceError } from "./FrameSource.ts";
 
 export type FrameScript = Frame | FrameSourceError;
 

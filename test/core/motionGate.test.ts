@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ZoneCrop } from "../../src/frames/ImageOps.js";
+import type { ZoneCrop } from "../../src/frames/ImageOps.ts";
 import {
   decide,
   emptyGateState,
@@ -7,7 +7,7 @@ import {
   type GateState,
   type MotionGateSettings,
   thumbnailDifference,
-} from "../../src/core/motionGate.js";
+} from "../../src/core/motionGate.ts";
 
 const settings: MotionGateSettings = {
   motionThreshold: 6,

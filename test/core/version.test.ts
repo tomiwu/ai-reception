@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { serviceInfo } from "../../src/core/version.js";
+import { serviceInfo } from "../../src/core/version.ts";
 
 describe("serviceInfo", () => {
   it.effect("exposes the service name and version", () =>

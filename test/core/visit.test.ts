@@ -5,7 +5,7 @@ import {
   type VisitInput,
   type VisitSettings,
   type VisitState,
-} from "../../src/core/visit.js";
+} from "../../src/core/visit.ts";
 
 const settings: VisitSettings = {
   waitMs: 10_000,

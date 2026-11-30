@@ -1,11 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Redacted } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { type Settings, SettingsConfig } from "../../src/config/Config.js";
-import { Notifier, NotifierLive } from "../../src/notify/Notifier.js";
-import { makeTelegramClientLayer } from "../../src/notify/TelegramClient.js";
-import { NotifierTestLive, NotifierTestRecorder } from "../../src/notify/NotifierTest.js";
-import { startFakeTelegramServer } from "./fakeTelegramServer.js";
+import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import { Notifier, NotifierLive } from "../../src/notify/Notifier.ts";
+import { makeTelegramClientLayer } from "../../src/notify/TelegramClient.ts";
+import { NotifierTestLive, NotifierTestRecorder } from "../../src/notify/NotifierTest.ts";
+import { startFakeTelegramServer } from "./fakeTelegramServer.ts";
 
 const testSettings: Settings = {
   dahuaUrl: new URL("http://192.0.2.10/"),

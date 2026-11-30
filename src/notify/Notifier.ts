@@ -1,13 +1,13 @@
 import { Context, Effect, Layer, Ref } from "effect";
-import { SettingsConfig } from "../config/Config.js";
+import { SettingsConfig } from "../config/Config.ts";
 import {
   ackCallbackData,
   editMessageText,
   reminderMessageText,
   waitMessageText,
-} from "./messages.js";
-import { TelegramClient, type TelegramError } from "./TelegramClient.js";
-import type { NotifierEditKind, Visit } from "./Visit.js";
+} from "./messages.ts";
+import { TelegramClient, type TelegramError } from "./TelegramClient.ts";
+import type { NotifierEditKind, Visit } from "./Visit.ts";
 
 export interface NotifierService {
   readonly sendWait: (visit: Visit) => Effect.Effect<void, TelegramError>;

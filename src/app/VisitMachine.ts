@@ -7,7 +7,7 @@ import {
   type VisitInput,
   type VisitSettings,
   type VisitState,
-} from "../core/visit.js";
+} from "../core/visit.ts";
 
 export type AcknowledgeEvent = {
   readonly visitId: string;
@@ -35,7 +35,7 @@ const acknowledgeInput = (event: AcknowledgeEvent): VisitInput => ({
 export const runVisitMachine = (
   options: VisitMachineOptions,
   commandQueue: Queue.Enqueue<Command>,
-): Effect.Effect<void, never, Clock.Clock> =>
+): Effect.Effect<void> =>
   Effect.gen(function* () {
     const stateRef = yield* Ref.make<VisitState>({ _tag: "Idle" });
     const wakeups = yield* Queue.unbounded<void>();
