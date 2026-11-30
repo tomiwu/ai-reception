@@ -12,27 +12,27 @@ import {
   Stream,
 } from "effect";
 import { TestClock } from "effect/testing";
-import { runReception } from "../../src/app/reception.js";
-import { type Settings, SettingsConfig } from "../../src/config/Config.js";
-import type { VisitSettings } from "../../src/core/visit.js";
-import { Notifier, type NotifierService } from "../../src/notify/Notifier.js";
+import { runReception } from "../../src/app/reception.ts";
+import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import type { VisitSettings } from "../../src/core/visit.ts";
+import { Notifier, type NotifierService } from "../../src/notify/Notifier.ts";
 import {
   NotifierTestLive,
   NotifierTestRecorder,
   type RecordedNotifierCall,
-} from "../../src/notify/NotifierTest.js";
+} from "../../src/notify/NotifierTest.ts";
 import {
   TelegramClient,
   TelegramError,
   type TelegramClientService,
   type TelegramUpdate,
-} from "../../src/notify/TelegramClient.js";
-import { ActiveVisit, UpdatesLive } from "../../src/notify/Updates.js";
+} from "../../src/notify/TelegramClient.ts";
+import { ActiveVisit, UpdatesLive } from "../../src/notify/Updates.ts";
 
 const settings: VisitSettings = {
-  waitSeconds: 10_000,
-  emptySeconds: 15_000,
-  reminderSeconds: 60_000,
+  waitMs: 10_000,
+  emptyMs: 15_000,
+  reminderMs: 60_000,
   maxReminders: 5,
 };
 

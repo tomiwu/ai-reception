@@ -1,6 +1,6 @@
 import { Context, Effect, Layer, Ref } from "effect";
-import { Notifier, type NotifierService } from "./Notifier.js";
-import type { NotifierEditKind, Visit } from "./Visit.js";
+import { Notifier, type NotifierService } from "./Notifier.ts";
+import type { NotifierEditKind, Visit } from "./Visit.ts";
 
 export type RecordedNotifierCall =
   | { readonly _tag: "sendWait"; readonly visit: Visit }

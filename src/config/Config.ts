@@ -8,7 +8,7 @@ import {
   SchemaIssue,
   SchemaTransformation,
 } from "effect";
-import { encodeZoneShape, parseZoneShape, type ZoneShape } from "../core/zones.js";
+import { encodeZoneShape, parseZoneShape, type ZoneShape } from "../core/zones.ts";
 
 export const PREFIX = "AI_RECEPTION" as const;
 
@@ -103,7 +103,7 @@ const settingsShape = {
   ),
   snapshotTimeoutSeconds: positiveInt.pipe(
     Schema.optional,
-    Schema.withDecodingDefaultType(Effect.succeed(5)),
+    Schema.withDecodingDefaultType(Effect.succeed(10)),
   ),
   waitSeconds: positiveInt.pipe(
     Schema.optional,

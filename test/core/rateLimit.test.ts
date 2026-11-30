@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { emptyRateLimitState, tryTake } from "../../src/core/rateLimit.js";
+import { emptyRateLimitState, tryTake } from "../../src/core/rateLimit.ts";
 
 describe("rate limit sliding window", () => {
   it("allows calls under the limit", () => {

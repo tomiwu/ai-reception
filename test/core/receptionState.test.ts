@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { receptionStateOf, type ReceptionState } from "../../src/core/receptionState.js";
+import { receptionStateOf, type ReceptionState } from "../../src/core/receptionState.ts";
 
 const cases: ReadonlyArray<{
   readonly guest: boolean;

@@ -4,7 +4,7 @@ import {
   observe,
   type OccupancySettings,
   type ZoneLabelObservation,
-} from "../../src/core/occupancy.js";
+} from "../../src/core/occupancy.ts";
 
 const settings: OccupancySettings = {
   occupiedFrames: 2,

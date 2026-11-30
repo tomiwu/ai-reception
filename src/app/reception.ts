@@ -1,10 +1,10 @@
 import { Clock, Effect, Option, Queue, Ref, Stream } from "effect";
-import type { Command, Occupancy, VisitSettings } from "../core/visit.js";
-import { Notifier } from "../notify/Notifier.js";
-import type { TelegramError } from "../notify/TelegramClient.js";
-import { ActiveVisit, Updates } from "../notify/Updates.js";
-import type { NotifierEditKind } from "../notify/Visit.js";
-import { commandStream, runVisitMachine } from "./VisitMachine.js";
+import type { Command, Occupancy, VisitSettings } from "../core/visit.ts";
+import { Notifier } from "../notify/Notifier.ts";
+import type { TelegramError } from "../notify/TelegramClient.ts";
+import { ActiveVisit, Updates } from "../notify/Updates.ts";
+import type { NotifierEditKind } from "../notify/Visit.ts";
+import { commandStream, runVisitMachine } from "./VisitMachine.ts";
 
 export type ReceptionOptions = {
   readonly settings: VisitSettings;
@@ -73,7 +73,7 @@ const handleCommand = (
 
 export const runReception = (
   options: ReceptionOptions,
-): Effect.Effect<void, never, Notifier | Updates | Clock.Clock | ActiveVisit> =>
+): Effect.Effect<void, never, Notifier | Updates | ActiveVisit> =>
   Effect.gen(function* () {
     const commandQueue = yield* Queue.bounded<Command>(64);
     const updates = yield* Updates;

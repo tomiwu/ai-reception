@@ -1,4 +1,4 @@
-import type { Zone } from "./zones.js";
+import type { Zone } from "./zones.ts";
 
 export type MotionCrop = {
   readonly zone: Zone;

@@ -1,0 +1,50 @@
+import { Effect, Layer, Option, Ref } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { SettingsConfig } from "../config/Config.ts";
+import { makeDahuaSnapshotSource } from "../frames/dahua/DahuaSnapshotSource.ts";
+import { ImageOpsLive } from "../frames/ImageOps.ts";
+import { GatedLabelerLive } from "../label/GatedLabeler.ts";
+import { GeminiLabelerLive } from "../label/gemini/GeminiLabeler.ts";
+import type { Labeler } from "../label/Labeler.ts";
+import { type LlmUsage, LlmUsageLive } from "../label/LlmUsage.ts";
+import { NotifierLive } from "../notify/Notifier.ts";
+import { makeTelegramClientLayer } from "../notify/TelegramClient.ts";
+import { ActiveVisit, UpdatesLive } from "../notify/Updates.ts";
+import { ReceptionStateServiceLive } from "./ReceptionStateService.ts";
+
+const ActiveVisitLive = Layer.effect(ActiveVisit, Ref.make(Option.none<string>()));
+
+const ReceptionStateLive = Layer.unwrap(
+  Effect.map(SettingsConfig, (settings) =>
+    ReceptionStateServiceLive({
+      occupancy: {
+        occupiedFrames: settings.occupiedFrames ?? 2,
+        emptyFrames: settings.emptyFrames ?? 2,
+        minConfidence: settings.minConfidence ?? 0.5,
+      },
+      hasStaffZone: settings.staffZone !== undefined,
+    }),
+  ),
+);
+
+export type ServiceLayerOptions = {
+  readonly telegramApiBase?: string;
+  readonly labelerLayer?: Layer.Layer<Labeler, never, LlmUsage | SettingsConfig>;
+};
+
+// All service Layers. They need only `SettingsConfig`.
+export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
+  const shared = Layer.mergeAll(
+    LlmUsageLive,
+    ActiveVisitLive,
+    makeTelegramClientLayer(options.telegramApiBase).pipe(Layer.provide(FetchHttpClient.layer)),
+  );
+  return Layer.mergeAll(
+    ImageOpsLive,
+    ReceptionStateLive,
+    makeDahuaSnapshotSource(),
+    GatedLabelerLive.pipe(Layer.provide(options.labelerLayer ?? GeminiLabelerLive)),
+    NotifierLive,
+    UpdatesLive,
+  ).pipe(Layer.provideMerge(shared));
+};

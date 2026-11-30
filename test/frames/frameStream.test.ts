@@ -1,9 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber, Queue, Ref, Stream } from "effect";
 import { TestClock, TestConsole } from "effect/testing";
-import { type Frame, HttpStatus, Timeout } from "../../src/frames/FrameSource.js";
-import { FrameSourceTest } from "../../src/frames/FrameSourceTest.js";
-import { makeFrameStream } from "../../src/frames/frameStream.js";
+import { type Frame, HttpStatus, Timeout } from "../../src/frames/FrameSource.ts";
+import { FrameSourceTest } from "../../src/frames/FrameSourceTest.ts";
+import { makeFrameStream } from "../../src/frames/frameStream.ts";
 
 const tinyJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
 const secretPassword = "example-password";

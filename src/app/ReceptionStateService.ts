@@ -6,10 +6,10 @@ import {
   type OccupancySettings,
   observe,
   type ZoneTrack,
-} from "../core/occupancy.js";
-import { type ReceptionState, receptionStateOf } from "../core/receptionState.js";
-import type { Zone } from "../core/zones.js";
-import type { ZoneLabel } from "../label/Labeler.js";
+} from "../core/occupancy.ts";
+import { type ReceptionState, receptionStateOf } from "../core/receptionState.ts";
+import type { Zone } from "../core/zones.ts";
+import type { ZoneLabel } from "../label/Labeler.ts";
 
 const RING_SIZE = 50;
 

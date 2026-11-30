@@ -1,0 +1,79 @@
+import { assert, describe, it } from "@effect/vitest";
+import { Effect, Layer, Logger, Redacted, Stream } from "effect";
+import sharp from "sharp";
+import { runFramePipeline } from "../../src/app/framePipeline.ts";
+import {
+  ReceptionStateService,
+  ReceptionStateServiceLive,
+} from "../../src/app/ReceptionStateService.ts";
+import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
+import { GatedLabelerLive } from "../../src/label/GatedLabeler.ts";
+import { LabelerTimeout } from "../../src/label/Labeler.ts";
+import { LabelerTest } from "../../src/label/LabelerTest.ts";
+
+const settings: Settings = {
+  dahuaUrl: new URL("http://192.0.2.10/"),
+  dahuaUser: "service",
+  dahuaPassword: Redacted.make("example-password"),
+  telegramBotToken: Redacted.make("123456:example-token"),
+  telegramChatId: 111111111,
+  guestZone: { _tag: "Rect", x: 0, y: 0, w: 1, h: 1 },
+  geminiApiKey: Redacted.make("example-gemini-key"),
+};
+
+const grayJpeg = (fill: number) =>
+  Effect.promise(() =>
+    sharp({
+      create: { width: 40, height: 30, channels: 3, background: { r: fill, g: fill, b: fill } },
+    })
+      .jpeg()
+      .toBuffer()
+      .then((buffer) => new Uint8Array(buffer)),
+  );
+
+describe("runFramePipeline", () => {
+  it.effect("logs a label failure, goes on with the next frame, and uses the frame time", () =>
+    Effect.gen(function* () {
+      const logs: Array<unknown> = [];
+      const frames = [
+        { jpeg: yield* grayJpeg(200), at: 1_000 },
+        { jpeg: yield* grayJpeg(60), at: 2_000 },
+      ];
+      const layers = Layer.mergeAll(
+        ImageOpsLive,
+        GatedLabelerLive.pipe(
+          Layer.provide(
+            LabelerTest([
+              new LabelerTimeout({}),
+              [{ zone: "guest", persons: 1, confidence: 0.9, model: "test-model", at: 5 }],
+            ]),
+          ),
+        ),
+        ReceptionStateServiceLive({
+          occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
+          hasStaffZone: false,
+        }),
+      ).pipe(Layer.provideMerge(Layer.succeed(SettingsConfig, settings)));
+
+      const snapshot = yield* Effect.gen(function* () {
+        yield* runFramePipeline(Stream.fromIterable(frames));
+        return yield* (yield* ReceptionStateService).current;
+      }).pipe(
+        Effect.provide(layers),
+        Effect.provide(Logger.layer([Logger.make((options) => logs.push(options.message))])),
+      );
+
+      assert.isTrue(
+        logs.some((message) =>
+          JSON.stringify(message).includes('"event":"label_failed","error":"LabelerTimeout"'),
+        ),
+      );
+      assert.isTrue(snapshot.guest);
+      assert.deepStrictEqual(
+        snapshot.lastLabels.map((label) => label.at),
+        [2_000],
+      );
+    }),
+  );
+});

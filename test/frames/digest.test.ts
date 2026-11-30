@@ -3,7 +3,7 @@ import {
   buildAuthorization,
   parseWwwAuthenticate,
   randomCnonce,
-} from "../../src/frames/dahua/digest.js";
+} from "../../src/frames/dahua/digest.ts";
 
 const rfc2617Header =
   'Digest realm="testrealm@host.com", qop="auth,auth-int", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", opaque="5ccc069c403ebaf9f0171e9517f40e41"';

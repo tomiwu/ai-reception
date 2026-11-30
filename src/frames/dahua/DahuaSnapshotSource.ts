@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { Cause, Duration, Effect, Layer, Option, Redacted, Ref } from "effect";
-import { SettingsConfig } from "../../config/Config.js";
+import { SettingsConfig } from "../../config/Config.ts";
 import {
   type Frame,
   FrameSource,
@@ -10,13 +10,13 @@ import {
   NotAnImage,
   Timeout,
   Unauthorized,
-} from "../FrameSource.js";
+} from "../FrameSource.ts";
 import {
   buildAuthorization,
   type DigestChallenge,
   parseWwwAuthenticate,
   randomCnonce,
-} from "./digest.js";
+} from "./digest.ts";
 
 const jpegMarker = new Uint8Array([0xff, 0xd8]);
 
@@ -117,7 +117,7 @@ export const makeDahuaSnapshotSource = (fetchImpl: FetchLike = (url, init) => fe
           },
           catch: (error) => mapFetchError(error, password),
         }).pipe(
-          Effect.timeout(Duration.seconds(settings.snapshotTimeoutSeconds ?? 5)),
+          Effect.timeout(Duration.seconds(settings.snapshotTimeoutSeconds ?? 10)),
           Effect.mapError(
             (error): FrameSourceError => (Cause.isTimeoutError(error) ? new Timeout({}) : error),
           ),

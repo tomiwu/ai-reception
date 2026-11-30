@@ -1,11 +1,11 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Fiber, Layer, Logger, Redacted } from "effect";
 import { TestClock } from "effect/testing";
-import { type Settings, SettingsConfig } from "../../src/config/Config.js";
-import type { ZoneCrop } from "../../src/frames/ImageOps.js";
-import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.js";
-import { Labeler, LabelerBadResponse, type ZoneLabel } from "../../src/label/Labeler.js";
-import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.js";
+import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import type { ZoneCrop } from "../../src/frames/ImageOps.ts";
+import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
+import { Labeler, LabelerBadResponse, type ZoneLabel } from "../../src/label/Labeler.ts";
+import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
 
 const tinyJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
 

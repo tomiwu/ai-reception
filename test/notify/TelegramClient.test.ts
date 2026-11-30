@@ -2,13 +2,13 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Fiber, Layer, Redacted } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
-import { type Settings, SettingsConfig } from "../../src/config/Config.js";
+import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import {
   makeTelegramClientLayer,
   TelegramClient,
   TelegramError,
-} from "../../src/notify/TelegramClient.js";
-import { type FakeTelegramServer, startFakeTelegramServer } from "./fakeTelegramServer.js";
+} from "../../src/notify/TelegramClient.ts";
+import { type FakeTelegramServer, startFakeTelegramServer } from "./fakeTelegramServer.ts";
 
 const secretToken = "123456:example-token";
 

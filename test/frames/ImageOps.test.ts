@@ -1,8 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import sharp from "sharp";
-import { boundingBox, polygonMask, type ZoneShape } from "../../src/core/zones.js";
-import { ImageOps, ImageOpsLive } from "../../src/frames/ImageOps.js";
+import { boundingBox, polygonMask, type ZoneShape } from "../../src/core/zones.ts";
+import { ImageOps, ImageOpsLive } from "../../src/frames/ImageOps.ts";
 
 const makeTestJpeg = async (
   width: number,

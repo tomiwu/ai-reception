@@ -6,7 +6,7 @@ import {
   loadSettings,
   PREFIX,
   SettingsConfig,
-} from "../../src/config/Config.js";
+} from "../../src/config/Config.ts";
 
 const validEnv = {
   [`${PREFIX}_DAHUA_URL`]: "http://192.0.2.10",
@@ -63,7 +63,7 @@ describe("loadSettings", () => {
           expect(settings.dahuaUser).toBe("service");
           expect(settings.dahuaChannel).toBe(1);
           expect(settings.frameSeconds).toBe(2);
-          expect(settings.snapshotTimeoutSeconds).toBe(5);
+          expect(settings.snapshotTimeoutSeconds).toBe(10);
           expect(settings.waitSeconds).toBe(10);
           expect(settings.emptySeconds).toBe(15);
           expect(settings.reminderSeconds).toBe(60);

@@ -16,6 +16,8 @@ export type FakeTelegramServer = {
   readonly requests: ReadonlyArray<RecordedRequest>;
   readonly close: () => Promise<void>;
   readonly setScripts: (scripts: ReadonlyArray<FakeTelegramScript>) => void;
+  // Without a script, `getUpdates` gives the pushed updates, after a short wait when there are none.
+  readonly pushUpdate: (update: unknown) => void;
 };
 
 const readBody = (request: IncomingMessage): Promise<string> =>
@@ -35,6 +37,8 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
     const recorded: Array<RecordedRequest> = [];
     let scripts: ReadonlyArray<FakeTelegramScript> = [];
     let scriptIndex = 0;
+    let pendingUpdates: Array<unknown> = [];
+    let nextMessageId = 1;
 
     const nextScript = (): FakeTelegramScript | undefined => {
       const script = scripts[scriptIndex];
@@ -42,6 +46,22 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
         scriptIndex += 1;
       }
       return script;
+    };
+
+    const defaultResult = async (apiMethod: string): Promise<unknown> => {
+      if (apiMethod === "sendMessage" || apiMethod === "editMessageText") {
+        nextMessageId += 1;
+        return { message_id: nextMessageId - 1 };
+      }
+      if (apiMethod !== "getUpdates") {
+        return true;
+      }
+      if (pendingUpdates.length === 0) {
+        await new Promise((done) => setTimeout(done, 20));
+      }
+      const updates = pendingUpdates;
+      pendingUpdates = [];
+      return updates;
     };
 
     const server: Server = createServer((request: IncomingMessage, response: ServerResponse) => {
@@ -58,7 +78,7 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
         if (script === undefined) {
           response.statusCode = 200;
           response.setHeader("content-type", "application/json");
-          response.end(JSON.stringify({ ok: true, result: true }));
+          response.end(JSON.stringify({ ok: true, result: await defaultResult(apiMethod) }));
           return;
         }
         if (script.kind === "close") {
@@ -95,6 +115,9 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
         setScripts: (next) => {
           scripts = next;
           scriptIndex = 0;
+        },
+        pushUpdate: (update) => {
+          pendingUpdates.push(update);
         },
       });
     });

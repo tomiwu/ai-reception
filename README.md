@@ -43,3 +43,20 @@ All settings use the environment variable prefix `AI_RECEPTION_`. See [config.ex
 On the deploy host you can put settings in a local `.env` file and load it with your process manager or Docker Compose `env_file`. The service validates all settings at start. A bad value stops the service with a clear error. Secrets are not printed in errors or logs.
 
 The keys `AI_RECEPTION_DAHUA_CODES` and `AI_RECEPTION_DETECTION_MODE` come from ADR 0002 (Dahua events). The service does not use them with software detection (ADR 0003). Issue #28 removes them.
+
+## Setup: set the zones
+
+1. Copy [config.example.env](config.example.env) to a local `.env` on the host.
+2. Set the Dahua, Telegram and Gemini keys.
+3. Run `npm run probe` (optional output folder, default `./probe-out`). It writes `frame.jpg` and `crop-guest.jpg` / `crop-staff.jpg`.
+4. Adjust `AI_RECEPTION_GUEST_ZONE` and `AI_RECEPTION_STAFF_ZONE` in `.env` until the crops match the desk layout.
+5. Run `npm run probe -- --label` once to print one LLM label and token count. It sends no Telegram messages.
+
+## Run
+
+1. Copy [config.example.env](config.example.env) to `.env` and set every value.
+2. `npm ci`
+3. `npm run build`
+4. `npm start`
+
+For a live run from source without a build, see [docs/live.md](docs/live.md) and `npm run live`.

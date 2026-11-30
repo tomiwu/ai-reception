@@ -1,7 +1,7 @@
 import { Cause, Context, Data, Duration, Effect, Layer, Redacted, Schedule, Schema } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import { SettingsConfig } from "../config/Config.js";
+import { SettingsConfig } from "../config/Config.ts";
 
 const TELEGRAM_API_BASE = "https://api.telegram.org";
 const maxAttempts = 5;

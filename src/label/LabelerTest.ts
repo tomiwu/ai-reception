@@ -1,6 +1,6 @@
 import { Context, Effect, Layer, Ref } from "effect";
-import type { ZoneCrop } from "../frames/ImageOps.js";
-import { Labeler, type LabelerError, type ZoneLabel } from "./Labeler.js";
+import type { ZoneCrop } from "../frames/ImageOps.ts";
+import { Labeler, type LabelerError, type ZoneLabel } from "./Labeler.ts";
 
 export type LabelScriptEntry = ReadonlyArray<ZoneLabel> | LabelerError;
 

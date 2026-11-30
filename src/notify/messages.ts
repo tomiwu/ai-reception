@@ -1,4 +1,4 @@
-import type { NotifierEditKind } from "./Visit.js";
+import type { NotifierEditKind } from "./Visit.ts";
 
 export const formatClockTime = (instantMillis: number, timeZone: string): string =>
   new Intl.DateTimeFormat("en-GB", {

@@ -3,7 +3,7 @@ import {
   buildAuthorization,
   type DigestChallenge,
   parseWwwAuthenticate,
-} from "../../src/frames/dahua/digest.js";
+} from "../../src/frames/dahua/digest.ts";
 
 export type FakeDahuaOptions = {
   readonly password: string;
@@ -70,6 +70,8 @@ const authorize = (
 
 export type FakeDahua = {
   readonly baseUrl: string;
+  // Changes the image that the next snapshots give.
+  readonly setJpeg: (jpeg: Uint8Array) => void;
   readonly requests: Array<RecordedRequest>;
   readonly close: () => Promise<void>;
 };
@@ -92,6 +94,7 @@ export const startFakeDahua = (options: FakeDahuaOptions): Promise<FakeDahua> =>
     let nonce = nonceA;
     let failuresLeft = options.authorizedFailures ?? 0;
     let successes = 0;
+    let jpeg = options.jpeg;
     const requests: Array<RecordedRequest> = [];
 
     const challengeNow = (): DigestChallenge => (nonce === nonceA ? challengeA : challengeB);
@@ -142,7 +145,7 @@ export const startFakeDahua = (options: FakeDahuaOptions): Promise<FakeDahua> =>
           return;
         }
         res.writeHead(200, { "Content-Type": "image/jpeg" });
-        res.end(options.body ?? options.jpeg);
+        res.end(options.body ?? jpeg);
         successes += 1;
         if (options.rotateNonceAfterSuccess === true && successes === 1) {
           nonce = nonceB;
@@ -165,6 +168,9 @@ export const startFakeDahua = (options: FakeDahuaOptions): Promise<FakeDahua> =>
       resolve({
         baseUrl: `http://127.0.0.1:${address.port}`,
         requests,
+        setJpeg: (next) => {
+          jpeg = next;
+        },
         close: () =>
           new Promise((closeResolve, closeReject) => {
             server.closeAllConnections();

@@ -5,7 +5,7 @@ import {
   formatWaitedDuration,
   reminderMessageText,
   waitMessageText,
-} from "../../src/notify/messages.js";
+} from "../../src/notify/messages.ts";
 
 describe("notify messages", () => {
   it("formats wait and reminder text", () => {

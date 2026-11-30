@@ -1,8 +1,8 @@
 import { Buffer } from "node:buffer";
 import { Cause, Clock, Duration, Effect, Layer, Redacted, Schedule, Schema } from "effect";
-import { SettingsConfig } from "../../config/Config.js";
-import type { Zone } from "../../core/zones.js";
-import type { ZoneCrop } from "../../frames/ImageOps.js";
+import { SettingsConfig } from "../../config/Config.ts";
+import type { Zone } from "../../core/zones.ts";
+import type { ZoneCrop } from "../../frames/ImageOps.ts";
 import {
   Labeler,
   LabelerBadResponse,
@@ -11,7 +11,8 @@ import {
   LabelerRateLimited,
   LabelerTimeout,
   type ZoneLabel,
-} from "../Labeler.js";
+} from "../Labeler.ts";
+import { LlmUsage } from "../LlmUsage.ts";
 
 export const GEMINI_INSTRUCTION =
   "Count the persons in each zone image. A person behind a counter or at a desk counts for the staff zone. A person in front of the counter counts for the guest zone. Count only real persons, not pictures, reflections or mannequins. Give a confidence from 0 to 1.";
@@ -195,6 +196,7 @@ export const makeGeminiLabeler = (fetchImpl: FetchLike = (url, init) => fetch(ur
     Labeler,
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
+      const usage = yield* LlmUsage;
       const apiKey = Redacted.value(settings.geminiApiKey);
       const model = settings.geminiModel ?? "gemini-flash-lite-latest";
       const baseUrl =
@@ -263,12 +265,15 @@ export const makeGeminiLabeler = (fetchImpl: FetchLike = (url, init) => fetch(ur
           );
           const labels = yield* labelsFor(crops, zonesJson.zones, model, startedAt);
           const finishedAt = yield* Clock.currentTimeMillis;
+          const promptTokens = parsed.usageMetadata?.promptTokenCount ?? 0;
+          const candidateTokens = parsed.usageMetadata?.candidatesTokenCount ?? 0;
+          yield* usage.record({ promptTokens, candidateTokens });
           yield* Effect.logDebug({
             event: "gemini_label",
             model,
             zones: orderedZones(crops.map((crop) => crop.zone)),
-            promptTokenCount: parsed.usageMetadata?.promptTokenCount,
-            candidatesTokenCount: parsed.usageMetadata?.candidatesTokenCount,
+            promptTokenCount: promptTokens,
+            candidatesTokenCount: candidateTokens,
             durationMs: finishedAt - startedAt,
           });
           return labels;
