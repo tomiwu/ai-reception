@@ -58,7 +58,8 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
         apiMethod === "sendMessage" ||
         apiMethod === "sendPhoto" ||
         apiMethod === "editMessageText" ||
-        apiMethod === "editMessageCaption"
+        apiMethod === "editMessageCaption" ||
+        apiMethod === "editMessageReplyMarkup"
       ) {
         nextMessageId += 1;
         return { message_id: nextMessageId - 1 };

@@ -14,6 +14,7 @@ import { makeDahuaSnapshotSource } from "../../src/frames/dahua/DahuaSnapshotSou
 import { LatestFrame, LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import type { FrameSource } from "../../src/frames/FrameSource.ts";
 import { Notifier, NotifierLive } from "../../src/notify/Notifier.ts";
+import { ReviewNoop } from "../../src/notify/Review.ts";
 import { makeTelegramClientLayer } from "../../src/notify/TelegramClient.ts";
 import { startFakeDahua } from "../frames/fakeDahuaServer.ts";
 import {
@@ -100,6 +101,7 @@ const notifierLayer = (
     Layer.provide(settingsLayer),
     Layer.provide(frames),
     Layer.provide(latest),
+    Layer.provide(ReviewNoop),
   );
 };
 

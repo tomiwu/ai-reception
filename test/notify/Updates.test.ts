@@ -8,6 +8,7 @@ import {
   type TelegramClientService,
   type TelegramUpdate,
 } from "../../src/notify/TelegramClient.ts";
+import { ReviewNoop } from "../../src/notify/Review.ts";
 import { ActiveVisit, Updates, UpdatesLive } from "../../src/notify/Updates.ts";
 
 const callbackUpdate = (
@@ -64,6 +65,7 @@ const scriptedClient = (
     sendPhoto: () => Effect.succeed({ messageId: 1 }),
     editMessageText: () => Effect.void,
     editMessageCaption: () => Effect.void,
+    editMessageReplyMarkup: () => Effect.void,
     answerCallbackQuery: answer,
     getUpdates: (input) =>
       Effect.gen(function* () {
@@ -84,6 +86,7 @@ const updatesLayer = (client: TelegramClientService, activeVisit: Ref.Ref<Option
     Layer.provide(Layer.succeed(TelegramClient, client)),
     Layer.provide(Layer.succeed(SettingsConfig, testSettings)),
     Layer.provide(Layer.succeed(ActiveVisit, activeVisit)),
+    Layer.provide(ReviewNoop),
   );
 
 describe("Updates", () => {
@@ -233,6 +236,7 @@ describe("Updates", () => {
           sendPhoto: () => Effect.succeed({ messageId: 1 }),
           editMessageText: () => Effect.void,
           editMessageCaption: () => Effect.void,
+          editMessageReplyMarkup: () => Effect.void,
           answerCallbackQuery: () => Effect.void,
           getUpdates: () =>
             Effect.gen(function* () {

@@ -6,6 +6,7 @@ import type { Frame, FrameSourceError } from "../frames/FrameSource.ts";
 import { ImageOps } from "../frames/ImageOps.ts";
 import { GatedLabeler } from "../label/GatedLabeler.ts";
 import { LabelStore } from "../label/LabelStore.ts";
+import { Review } from "../notify/Review.ts";
 import { ReceptionStateService } from "./ReceptionStateService.ts";
 
 const zoneShapes = (
@@ -44,6 +45,7 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
     const labeler = yield* GatedLabeler;
     const reception = yield* ReceptionStateService;
     const labelStore = yield* LabelStore;
+    const review = yield* Review;
     const latestFrame = yield* LatestFrame;
 
     const storeZones =
@@ -66,6 +68,14 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
         });
         // The gated labeler can give old labels again. The frame time moves the debounce on.
         yield* reception.observe(labels.map((label) => ({ ...label, at: frame.at })));
+        const snap = yield* reception.current;
+        const change = snap.recentChanges.find((event) => event.at === frame.at);
+        yield* review.consider({
+          frame,
+          crops,
+          labels,
+          ...(change === undefined ? {} : { zoneChange: change.zone }),
+        });
       }).pipe(
         Effect.catchTag("ImageDecodeError", (error) =>
           Effect.logWarning({ event: "zone_crop_failed", reason: error.reason }),

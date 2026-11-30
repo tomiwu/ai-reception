@@ -41,6 +41,12 @@ const logLevel = Schema.Literals(["debug", "info", "warning", "error"]);
 
 const telegramSnapshot = Schema.Literals(["off", "on"]);
 
+const telegramReview = Schema.Literals(["off", "on"]);
+
+const finite01 = Schema.FiniteFromString.pipe(
+  Schema.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+);
+
 const secret = (label: string) => Schema.RedactedFromValue(Schema.NonEmptyString, { label });
 
 const isTimeZone = (value: string): value is string => {
@@ -197,6 +203,22 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed("off" as const)),
   ),
+  telegramReview: telegramReview.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("off" as const)),
+  ),
+  reviewMaxPerHour: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(6)),
+  ),
+  reviewLowConfidence: finite01.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(0.7)),
+  ),
+  reviewSamplePerDay: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(4)),
+  ),
 };
 
 export const SettingsSchema = Schema.Struct(settingsShape);
@@ -238,6 +260,10 @@ const fieldSuffix = {
   frameStoreDays: "FRAME_STORE_DAYS",
   dataMaxGb: "DATA_MAX_GB",
   telegramSnapshot: "SNAPSHOT",
+  telegramReview: "TELEGRAM_REVIEW",
+  reviewMaxPerHour: "REVIEW_MAX_PER_HOUR",
+  reviewLowConfidence: "REVIEW_LOW_CONFIDENCE",
+  reviewSamplePerDay: "REVIEW_SAMPLE_PER_DAY",
 } as const satisfies Record<Exclude<keyof typeof settingsShape, "dataMaxBytes">, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));

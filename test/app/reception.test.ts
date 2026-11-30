@@ -27,6 +27,7 @@ import {
   type TelegramClientService,
   type TelegramUpdate,
 } from "../../src/notify/TelegramClient.ts";
+import { ReviewNoop } from "../../src/notify/Review.ts";
 import { ActiveVisit, UpdatesLive } from "../../src/notify/Updates.ts";
 
 const settings: VisitSettings = {
@@ -73,6 +74,7 @@ const updatesLayer = (activeVisit: Ref.Ref<Option.Option<string>>, client: Teleg
       Layer.provide(Layer.succeed(TelegramClient, client)),
       Layer.provide(Layer.succeed(SettingsConfig, chatSettings)),
       Layer.provide(Layer.succeed(ActiveVisit, activeVisit)),
+      Layer.provide(ReviewNoop),
     ),
   );
 
@@ -86,6 +88,7 @@ const blockingClient = (): TelegramClientService => ({
   sendPhoto: () => Effect.succeed({ messageId: 1 }),
   editMessageText: () => Effect.void,
   editMessageCaption: () => Effect.void,
+  editMessageReplyMarkup: () => Effect.void,
   answerCallbackQuery: () => Effect.void,
   getUpdates: () => Effect.never,
 });
@@ -98,6 +101,7 @@ const queuedClient = (
   sendPhoto: () => Effect.succeed({ messageId: 1 }),
   editMessageText: () => Effect.void,
   editMessageCaption: () => Effect.void,
+  editMessageReplyMarkup: () => Effect.void,
   answerCallbackQuery: (input) =>
     Ref.update(answers, (items) => [
       ...items,

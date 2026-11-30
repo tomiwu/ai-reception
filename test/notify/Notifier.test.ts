@@ -5,6 +5,7 @@ import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import { FrameSourceTest } from "../../src/frames/FrameSourceTest.ts";
 import { LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { Notifier, NotifierLive } from "../../src/notify/Notifier.ts";
+import { ReviewNoop } from "../../src/notify/Review.ts";
 import { makeTelegramClientLayer } from "../../src/notify/TelegramClient.ts";
 import { NotifierTestLive, NotifierTestRecorder } from "../../src/notify/NotifierTest.ts";
 import { startFakeTelegramServer } from "./fakeTelegramServer.ts";
@@ -63,6 +64,7 @@ describe("Notifier", () => {
         ),
         Layer.provide(settingsLayer),
         Layer.provide(notifierSupportLayers),
+        Layer.provide(ReviewNoop),
       );
       yield* Effect.gen(function* () {
         const notifier = yield* Notifier;

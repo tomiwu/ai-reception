@@ -10,6 +10,7 @@ import { GeminiLabelerLive } from "../label/gemini/GeminiLabeler.ts";
 import type { Labeler } from "../label/Labeler.ts";
 import { type LlmUsage, LlmUsageLive } from "../label/LlmUsage.ts";
 import { NotifierLive } from "../notify/Notifier.ts";
+import { ReviewLive } from "../notify/Review.ts";
 import { makeTelegramClientLayer } from "../notify/TelegramClient.ts";
 import { ActiveVisit, UpdatesLive } from "../notify/Updates.ts";
 import { ReceptionStateServiceLive } from "./ReceptionStateService.ts";
@@ -42,6 +43,7 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     makeTelegramClientLayer(options.telegramApiBase).pipe(Layer.provide(FetchHttpClient.layer)),
   );
   const frameSourceLayer = makeDahuaSnapshotSource();
+  const reviewLayer = ReviewLive;
   return Layer.mergeAll(
     ImageOpsLive,
     LabelStoreLive,
@@ -49,7 +51,8 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     ReceptionStateLive,
     frameSourceLayer,
     GatedLabelerLive.pipe(Layer.provide(options.labelerLayer ?? GeminiLabelerLive)),
+    reviewLayer,
     NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),
-    UpdatesLive,
+    UpdatesLive.pipe(Layer.provide(reviewLayer)),
   ).pipe(Layer.provideMerge(shared));
 };
