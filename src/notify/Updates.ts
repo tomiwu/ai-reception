@@ -1,6 +1,8 @@
 import { Context, Duration, Effect, Layer, Option, Queue, Ref, Stream } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
 import { parseAckVisitId } from "./callbackData.ts";
+import { isReviewCallback } from "./reviewCallbackData.ts";
+import { Review, type ReviewService } from "./Review.ts";
 import {
   TelegramClient,
   type TelegramClientService,
@@ -31,29 +33,6 @@ export class Updates extends Context.Service<Updates, UpdatesService>()("Updates
 const logTelegramFailure = (error: TelegramError) =>
   Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`);
 
-type ParsedTap = {
-  readonly callbackQueryId: string;
-  readonly visitId: string;
-  readonly from: string;
-};
-
-const parsedTap = (update: TelegramUpdate, chatId: number): ParsedTap | undefined => {
-  const query = update.callbackQuery;
-  if (query === undefined || query.chatId !== chatId) {
-    return undefined;
-  }
-  const visitId = parseAckVisitId(query.data);
-  const from = query.fromName;
-  if (visitId === undefined || from === undefined) {
-    return undefined;
-  }
-  return {
-    callbackQueryId: query.id,
-    visitId,
-    from,
-  };
-};
-
 const answerTap = (client: TelegramClientService, callbackQueryId: string, text?: string) =>
   client
     .answerCallbackQuery({
@@ -62,24 +41,36 @@ const answerTap = (client: TelegramClientService, callbackQueryId: string, text?
     })
     .pipe(Effect.catchTag("TelegramError", logTelegramFailure));
 
+// Taps from other chats are ignored (R9).
 const handleUpdate = (
   update: TelegramUpdate,
   chatId: number,
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
+  review: ReviewService,
 ): Effect.Effect<ButtonTap | undefined> =>
   Effect.gen(function* () {
-    const tap = parsedTap(update, chatId);
-    if (tap === undefined) {
+    const query = update.callbackQuery;
+    if (query === undefined || query.chatId !== chatId) {
+      return undefined;
+    }
+    if (isReviewCallback(query.data)) {
+      yield* answerTap(client, query.id);
+      yield* review.handleCallback(query);
+      return undefined;
+    }
+    const visitId = parseAckVisitId(query.data);
+    const from = query.fromName;
+    if (visitId === undefined || from === undefined) {
       return undefined;
     }
     const active = yield* Ref.get(activeVisit);
-    if (Option.isNone(active) || active.value !== tap.visitId) {
-      yield* answerTap(client, tap.callbackQueryId, endedVisitText);
+    if (Option.isNone(active) || active.value !== visitId) {
+      yield* answerTap(client, query.id, endedVisitText);
       return undefined;
     }
-    yield* answerTap(client, tap.callbackQueryId);
-    return { visitId: tap.visitId, from: tap.from };
+    yield* answerTap(client, query.id);
+    return { visitId, from };
   });
 
 const pollLoop = (
@@ -88,6 +79,7 @@ const pollLoop = (
   chatId: number,
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
+  review: ReviewService,
 ): Effect.Effect<never, never, never> =>
   Effect.forever(
     Effect.gen(function* () {
@@ -104,7 +96,7 @@ const pollLoop = (
         );
       for (const update of updates) {
         yield* Ref.set(offsetRef, update.updateId + 1);
-        const tap = yield* handleUpdate(update, chatId, activeVisit, client);
+        const tap = yield* handleUpdate(update, chatId, activeVisit, client, review);
         if (tap !== undefined) {
           yield* Queue.offer(out, tap);
         }
@@ -115,16 +107,17 @@ const pollLoop = (
 export const UpdatesLive: Layer.Layer<
   Updates,
   never,
-  TelegramClient | SettingsConfig | ActiveVisit
+  TelegramClient | SettingsConfig | ActiveVisit | Review
 > = Layer.effect(
   Updates,
   Effect.gen(function* () {
     const client = yield* TelegramClient;
     const settings = yield* SettingsConfig;
     const activeVisit = yield* ActiveVisit;
+    const review = yield* Review;
     const offsetRef = yield* Ref.make<number | undefined>(undefined);
     const out = yield* Queue.unbounded<ButtonTap>();
-    const run = pollLoop(offsetRef, out, settings.telegramChatId, activeVisit, client);
+    const run = pollLoop(offsetRef, out, settings.telegramChatId, activeVisit, client, review);
 
     return {
       taps: Stream.fromQueue(out),

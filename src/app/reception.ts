@@ -1,6 +1,7 @@
 import { Clock, Effect, Option, Queue, Ref, Stream } from "effect";
 import type { Command, Occupancy, VisitSettings } from "../core/visit.ts";
 import { Notifier } from "../notify/Notifier.ts";
+import { Review } from "../notify/Review.ts";
 import type { TelegramError } from "../notify/TelegramClient.ts";
 import { ActiveVisit, Updates } from "../notify/Updates.ts";
 import type { NotifierEditKind } from "../notify/Visit.ts";
@@ -24,9 +25,11 @@ const handleCommand = (
   command: Command,
   startedAtRef: Ref.Ref<Map<string, number>>,
   activeVisit: Ref.Ref<Option.Option<string>>,
+  waitMs: number,
 ) =>
   Effect.gen(function* () {
     const notifier = yield* Notifier;
+    const review = yield* Review;
     const now = yield* Clock.currentTimeMillis;
 
     if (command._tag === "SendWaitMessage") {
@@ -34,6 +37,9 @@ const handleCommand = (
         new Map(items).set(command.visitId, command.startedAt),
       );
       yield* Ref.set(activeVisit, Option.some(command.visitId));
+      // The wait starts `waitMs` after the frame where the guest zone became occupied.
+      // The alert feedback buttons label that frame.
+      yield* review.registerAlertFrame(command.visitId, String(command.startedAt - waitMs));
       yield* runNotify(
         notifier.sendWait({
           visitId: command.visitId,
@@ -73,7 +79,7 @@ const handleCommand = (
 
 export const runReception = (
   options: ReceptionOptions,
-): Effect.Effect<void, never, Notifier | Updates | ActiveVisit> =>
+): Effect.Effect<void, never, ActiveVisit | Notifier | Review | Updates> =>
   Effect.gen(function* () {
     const commandQueue = yield* Queue.bounded<Command>(64);
     const updates = yield* Updates;
@@ -82,7 +88,9 @@ export const runReception = (
 
     yield* updates.run.pipe(Effect.forkChild);
     yield* commandStream(commandQueue).pipe(
-      Stream.runForEach((command) => handleCommand(command, startedAtRef, activeVisit)),
+      Stream.runForEach((command) =>
+        handleCommand(command, startedAtRef, activeVisit, options.settings.waitMs),
+      ),
       Effect.forkChild,
     );
 

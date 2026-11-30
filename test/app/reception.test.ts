@@ -27,6 +27,7 @@ import {
   type TelegramClientService,
   type TelegramUpdate,
 } from "../../src/notify/TelegramClient.ts";
+import { Review, ReviewNoop } from "../../src/notify/Review.ts";
 import { ActiveVisit, UpdatesLive } from "../../src/notify/Updates.ts";
 
 const settings: VisitSettings = {
@@ -66,13 +67,19 @@ const callbackUpdate = (
   },
 });
 
-const updatesLayer = (activeVisit: Ref.Ref<Option.Option<string>>, client: TelegramClientService) =>
+const updatesLayer = (
+  activeVisit: Ref.Ref<Option.Option<string>>,
+  client: TelegramClientService,
+  review: Layer.Layer<Review> = ReviewNoop,
+) =>
   Layer.mergeAll(
     Layer.succeed(ActiveVisit, activeVisit),
+    review,
     UpdatesLive.pipe(
       Layer.provide(Layer.succeed(TelegramClient, client)),
       Layer.provide(Layer.succeed(SettingsConfig, chatSettings)),
       Layer.provide(Layer.succeed(ActiveVisit, activeVisit)),
+      Layer.provide(review),
     ),
   );
 
@@ -86,6 +93,7 @@ const blockingClient = (): TelegramClientService => ({
   sendPhoto: () => Effect.succeed({ messageId: 1 }),
   editMessageText: () => Effect.void,
   editMessageCaption: () => Effect.void,
+  editMessageReplyMarkup: () => Effect.void,
   answerCallbackQuery: () => Effect.void,
   getUpdates: () => Effect.never,
 });
@@ -98,6 +106,7 @@ const queuedClient = (
   sendPhoto: () => Effect.succeed({ messageId: 1 }),
   editMessageText: () => Effect.void,
   editMessageCaption: () => Effect.void,
+  editMessageReplyMarkup: () => Effect.void,
   answerCallbackQuery: (input) =>
     Ref.update(answers, (items) => [
       ...items,
@@ -123,6 +132,32 @@ const guestAt = (leaveAt: number) =>
   );
 
 describe("reception", () => {
+  it.effect("registers the frame where the guest zone became occupied for the alert buttons", () =>
+    Effect.gen(function* () {
+      const activeVisit = yield* Ref.make(Option.none<string>());
+      const registered = yield* Ref.make<ReadonlyArray<readonly [string, string]>>([]);
+      const review = Layer.succeed(Review, {
+        consider: () => Effect.void,
+        registerAlertFrame: (visitId, frameId) =>
+          Ref.update(registered, (items) => [...items, [visitId, frameId] as const]),
+        handleCallback: () => Effect.void,
+      });
+      const fiber = yield* runReception({
+        settings,
+        occupancy: Stream.fromIterable([{ guest: true, at: 4_000 }]),
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(NotifierTestLive, updatesLayer(activeVisit, blockingClient(), review)),
+        ),
+        Effect.forkDetach,
+      );
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust(15_000);
+      assert.deepStrictEqual(yield* Ref.get(registered), [["visit-14000", "4000"]]);
+      yield* Fiber.interrupt(fiber);
+    }),
+  );
+
   it.effect(
     "sends one wait message and a reminder every 60 s up to 5",
     () =>

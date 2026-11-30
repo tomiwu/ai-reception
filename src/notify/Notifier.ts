@@ -8,6 +8,7 @@ import {
   reminderMessageText,
   waitMessageText,
 } from "./messages.ts";
+import { alertCorrectData, alertFalseData } from "./reviewCallbackData.ts";
 import { TelegramClient, type TelegramError } from "./TelegramClient.ts";
 import type { NotifierEditKind, Visit } from "./Visit.ts";
 
@@ -28,8 +29,14 @@ export interface NotifierService {
 
 export class Notifier extends Context.Service<Notifier, NotifierService>()("Notifier") {}
 
-const comingMarkup = (visitId: string) => ({
-  inline_keyboard: [[{ text: "I am coming", callback_data: ackCallbackData(visitId) }]],
+const waitMarkup = (visitId: string) => ({
+  inline_keyboard: [
+    [{ text: "I am coming", callback_data: ackCallbackData(visitId) }],
+    [
+      { text: "Correct alert", callback_data: alertCorrectData(visitId) },
+      { text: "False alert", callback_data: alertFalseData(visitId) },
+    ],
+  ],
 });
 
 export const NotifierLive: Layer.Layer<
@@ -72,7 +79,7 @@ export const NotifierLive: Layer.Layer<
       Effect.gen(function* () {
         const { messageId } = yield* client.sendMessage({
           text,
-          replyMarkup: comingMarkup(visit.visitId),
+          replyMarkup: waitMarkup(visit.visitId),
         });
         yield* storeMessage(visit.visitId, messageId, false);
       });
@@ -99,7 +106,7 @@ export const NotifierLive: Layer.Layer<
             .sendPhoto({
               caption: text,
               jpeg: frame.value.jpeg,
-              replyMarkup: comingMarkup(visit.visitId),
+              replyMarkup: waitMarkup(visit.visitId),
             })
             .pipe(Effect.exit);
           if (Exit.isFailure(sent)) {
@@ -113,7 +120,7 @@ export const NotifierLive: Layer.Layer<
         client
           .sendMessage({
             text: reminderMessageText(reminderIndex, maxReminders, waitedSeconds),
-            replyMarkup: comingMarkup(visit.visitId),
+            replyMarkup: waitMarkup(visit.visitId),
           })
           .pipe(Effect.asVoid),
 

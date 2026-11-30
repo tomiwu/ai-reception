@@ -21,7 +21,9 @@ const positiveInt = integerFrom(/^[1-9]\d*$/);
 
 const anyInt = integerFrom(/^(?:0|-?[1-9]\d*)$/);
 
-const motionThreshold = integerFrom(/^(?:0|[1-9]\d*)$/).pipe(
+const nonNegativeInt = integerFrom(/^(?:0|[1-9]\d*)$/);
+
+const motionThreshold = nonNegativeInt.pipe(
   Schema.check(Schema.isBetween({ minimum: 0, maximum: 255 })),
 );
 
@@ -39,7 +41,11 @@ const httpUrl = Schema.URLFromString.pipe(
 
 const logLevel = Schema.Literals(["debug", "info", "warning", "error"]);
 
-const telegramSnapshot = Schema.Literals(["off", "on"]);
+const onOff = Schema.Literals(["off", "on"]);
+
+const confidence = Schema.FiniteFromString.pipe(
+  Schema.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+);
 
 const secret = (label: string) => Schema.RedactedFromValue(Schema.NonEmptyString, { label });
 
@@ -169,8 +175,7 @@ const settingsShape = {
     Schema.withDecodingDefaultType(Effect.succeed(2)),
   ),
   emptyFrames: positiveInt.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed(2))),
-  minConfidence: Schema.FiniteFromString.pipe(
-    Schema.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  minConfidence: confidence.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(0.5)),
   ),
@@ -193,9 +198,25 @@ const settingsShape = {
   dataMaxGb: positiveInt.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed(20))),
   // Tests may set this directly. It is not loaded from the environment.
   dataMaxBytes: positiveInt.pipe(Schema.optional),
-  telegramSnapshot: telegramSnapshot.pipe(
+  telegramSnapshot: onOff.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed("off" as const)),
+  ),
+  telegramReview: onOff.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("off" as const)),
+  ),
+  reviewMaxPerHour: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(6)),
+  ),
+  reviewLowConfidence: confidence.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(0.7)),
+  ),
+  reviewSamplePerDay: nonNegativeInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(4)),
   ),
 };
 
@@ -238,6 +259,10 @@ const fieldSuffix = {
   frameStoreDays: "FRAME_STORE_DAYS",
   dataMaxGb: "DATA_MAX_GB",
   telegramSnapshot: "SNAPSHOT",
+  telegramReview: "TELEGRAM_REVIEW",
+  reviewMaxPerHour: "REVIEW_MAX_PER_HOUR",
+  reviewLowConfidence: "REVIEW_LOW_CONFIDENCE",
+  reviewSamplePerDay: "REVIEW_SAMPLE_PER_DAY",
 } as const satisfies Record<Exclude<keyof typeof settingsShape, "dataMaxBytes">, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));
