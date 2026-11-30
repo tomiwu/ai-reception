@@ -1,7 +1,19 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Duration, Effect, Fiber, Layer, Option, Ref, type Scope, Stream } from "effect";
+import {
+  Duration,
+  Effect,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Queue,
+  Ref,
+  type Scope,
+  Stream,
+} from "effect";
 import { TestClock } from "effect/testing";
 import { runReception } from "../../src/app/reception.js";
+import { type Settings, SettingsConfig } from "../../src/config/Config.js";
 import type { VisitSettings } from "../../src/core/visit.js";
 import { Notifier, type NotifierService } from "../../src/notify/Notifier.js";
 import {
@@ -9,9 +21,13 @@ import {
   NotifierTestRecorder,
   type RecordedNotifierCall,
 } from "../../src/notify/NotifierTest.js";
-import { TelegramError } from "../../src/notify/TelegramClient.js";
-import { ActiveVisit } from "../../src/notify/Updates.js";
-import { UpdatesTestLive, UpdatesTestScript } from "../../src/notify/UpdatesTest.js";
+import {
+  TelegramClient,
+  TelegramError,
+  type TelegramClientService,
+  type TelegramUpdate,
+} from "../../src/notify/TelegramClient.js";
+import { ActiveVisit, UpdatesLive } from "../../src/notify/Updates.js";
 
 const settings: VisitSettings = {
   waitSeconds: 10_000,
@@ -20,22 +36,79 @@ const settings: VisitSettings = {
   maxReminders: 5,
 };
 
-const receptionLayers = (
-  activeVisit: Ref.Ref<Option.Option<string>>,
-  notifier: Layer.Layer<Notifier>,
-) => Layer.mergeAll(notifier, UpdatesTestLive, Layer.succeed(ActiveVisit, activeVisit));
+const chatSettings = {
+  telegramChatId: 111111111,
+} as Settings;
 
-const waitOccupancy = () =>
-  Stream.concat(
-    Stream.fromIterable([{ guest: true, at: 0 }]),
-    Stream.fromEffect(
-      Effect.sleep(Duration.millis(320_000)).pipe(
-        Effect.map(() => ({ guest: false, at: 320_000 })),
-      ),
+const textOf = (message: unknown): string => {
+  if (typeof message === "string") {
+    return message;
+  }
+  if (Array.isArray(message)) {
+    return message.map(String).join(" ");
+  }
+  return String(message);
+};
+
+const callbackUpdate = (
+  updateId: number,
+  chatId: number,
+  data: string,
+  fromName = "Owner",
+): TelegramUpdate => ({
+  updateId,
+  callbackQuery: {
+    id: `cq-${updateId}`,
+    data,
+    chatId,
+    messageId: 1,
+    fromName,
+  },
+});
+
+const updatesLayer = (activeVisit: Ref.Ref<Option.Option<string>>, client: TelegramClientService) =>
+  Layer.mergeAll(
+    Layer.succeed(ActiveVisit, activeVisit),
+    UpdatesLive.pipe(
+      Layer.provide(Layer.succeed(TelegramClient, client)),
+      Layer.provide(Layer.succeed(SettingsConfig, chatSettings)),
+      Layer.provide(Layer.succeed(ActiveVisit, activeVisit)),
     ),
   );
 
-const leaveOccupancy = (leaveAt: number) =>
+const receptionLayer = (
+  activeVisit: Ref.Ref<Option.Option<string>>,
+  client: TelegramClientService,
+) => Layer.mergeAll(NotifierTestLive, updatesLayer(activeVisit, client));
+
+const blockingClient = (): TelegramClientService => ({
+  sendMessage: () => Effect.succeed({ messageId: 1 }),
+  editMessageText: () => Effect.void,
+  answerCallbackQuery: () => Effect.void,
+  getUpdates: () => Effect.never,
+});
+
+const queuedClient = (
+  batches: Queue.Dequeue<ReadonlyArray<TelegramUpdate>>,
+  answers: Ref.Ref<ReadonlyArray<Record<string, unknown>>>,
+): TelegramClientService => ({
+  sendMessage: () => Effect.succeed({ messageId: 1 }),
+  editMessageText: () => Effect.void,
+  answerCallbackQuery: (input) =>
+    Ref.update(answers, (items) => [
+      ...items,
+      {
+        callback_query_id: input.callbackQueryId,
+        ...(input.text === undefined ? {} : { text: input.text }),
+      },
+    ]).pipe(Effect.asVoid),
+  getUpdates: () => Queue.take(batches),
+});
+
+const reminderSeconds = (calls: ReadonlyArray<RecordedNotifierCall>): Array<number> =>
+  calls.flatMap((call) => (call._tag === "sendReminder" ? [call.waitedSeconds] : []));
+
+const guestAt = (leaveAt: number) =>
   Stream.concat(
     Stream.fromIterable([{ guest: true, at: 0 }]),
     Stream.fromEffect(
@@ -47,60 +120,110 @@ const leaveOccupancy = (leaveAt: number) =>
 
 describe("reception", () => {
   it.effect(
-    "sends wait, reminders, coming edit, and left edit",
+    "sends one wait message and a reminder every 60 s up to 5",
     () =>
       Effect.gen(function* () {
         const activeVisit = yield* Ref.make(Option.none<string>());
-        const layers = receptionLayers(activeVisit, NotifierTestLive);
-
         const fiber = yield* Effect.gen(function* () {
           const recorder = yield* NotifierTestRecorder;
-          const fiber = yield* runReception({ settings, occupancy: waitOccupancy() }).pipe(
-            Effect.forkDetach,
-          );
+          const fiber = yield* runReception({
+            settings,
+            occupancy: Stream.fromIterable([{ guest: true, at: 0 }]),
+          }).pipe(Effect.forkDetach);
 
           yield* Effect.yieldNow;
           yield* TestClock.adjust(10_000);
           let calls = yield* recorder.calls;
-          assert.strictEqual(calls.filter((c) => c._tag === "sendWait").length, 1);
+          assert.strictEqual(calls.filter((call) => call._tag === "sendWait").length, 1);
 
-          yield* TestClock.adjust(300_000);
-          calls = yield* recorder.calls;
-          assert.strictEqual(calls.filter((c) => c._tag === "sendReminder").length, 5);
-
-          yield* Effect.gen(function* () {
-            const script = yield* UpdatesTestScript;
-            yield* script.pushTap({ visitId: "visit-10000", from: "Owner" });
-          });
-
-          yield* TestClock.adjust(5_000);
-          calls = yield* recorder.calls;
-          assert.strictEqual(calls.filter((c) => c._tag === "sendReminder").length, 5);
-          const coming = calls.find((c) => c._tag === "edit" && c.kind._tag === "Coming");
-          assert(coming !== undefined);
-          if (coming?._tag === "edit" && coming.kind._tag === "Coming") {
-            assert.strictEqual(coming.kind.name, "Owner");
+          const expected: Array<number> = [];
+          for (const seconds of [60, 120, 180, 240, 300]) {
+            yield* TestClock.adjust(60_000);
+            expected.push(seconds);
+            calls = yield* recorder.calls;
+            assert.deepStrictEqual(reminderSeconds(calls), expected);
           }
 
-          yield* TestClock.adjust(50_000);
+          yield* TestClock.adjust(60_000);
           calls = yield* recorder.calls;
-          const left = calls.find((c) => c._tag === "edit" && c.kind._tag === "GuestLeft");
-          assert(left !== undefined);
-
+          assert.deepStrictEqual(reminderSeconds(calls), expected);
           return fiber;
-        }).pipe(Effect.provide(layers));
+        }).pipe(Effect.provide(receptionLayer(activeVisit, blockingClient())));
 
         yield* Fiber.interrupt(fiber);
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
 
   it.effect(
-    "keeps occupancy when a telegram reminder fails once",
+    "a tap stops reminders and visit end edits the message",
+    () =>
+      Effect.gen(function* () {
+        const activeVisit = yield* Ref.make(Option.none<string>());
+        const batches = yield* Queue.unbounded<ReadonlyArray<TelegramUpdate>>();
+        const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
+        const fiber = yield* Effect.gen(function* () {
+          const recorder = yield* NotifierTestRecorder;
+          const fiber = yield* runReception({
+            settings,
+            occupancy: guestAt(200_000),
+          }).pipe(Effect.forkDetach);
+
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(10_000);
+          yield* TestClock.adjust(60_000);
+
+          yield* Queue.offer(batches, [
+            callbackUpdate(1, 222222222, "ack:visit-10000", "Other"),
+            callbackUpdate(2, chatSettings.telegramChatId, "nope"),
+            callbackUpdate(3, chatSettings.telegramChatId, "ack:visit-10000"),
+          ]);
+          yield* TestClock.adjust(120_000);
+
+          let calls = yield* recorder.calls;
+          assert.deepStrictEqual(reminderSeconds(calls), [60]);
+          const coming = calls.find((call) => call._tag === "edit" && call.kind._tag === "Coming");
+          assert(coming !== undefined);
+          if (coming?._tag === "edit" && coming.kind._tag === "Coming") {
+            assert.strictEqual(coming.kind.name, "Owner");
+          }
+          let answered = yield* Ref.get(answers);
+          assert.strictEqual(answered.length, 1);
+          assert.strictEqual(answered[0]?.callback_query_id, "cq-3");
+          assert.strictEqual(answered[0]?.text, undefined);
+
+          yield* TestClock.adjust(30_000);
+          calls = yield* recorder.calls;
+          const left = calls.find((call) => call._tag === "edit" && call.kind._tag === "GuestLeft");
+          assert(left !== undefined);
+          assert.deepStrictEqual(reminderSeconds(calls), [60]);
+
+          yield* Queue.offer(batches, [
+            callbackUpdate(4, chatSettings.telegramChatId, "ack:visit-10000"),
+          ]);
+          yield* TestClock.adjust(1_000);
+          answered = yield* Ref.get(answers);
+          assert.strictEqual(answered.length, 2);
+          assert.strictEqual(answered[1]?.text, "This visit has ended.");
+          calls = yield* recorder.calls;
+          assert.strictEqual(
+            calls.filter((call) => call._tag === "edit" && call.kind._tag === "Coming").length,
+            1,
+          );
+          return fiber;
+        }).pipe(Effect.provide(receptionLayer(activeVisit, queuedClient(batches, answers))));
+
+        yield* Fiber.interrupt(fiber);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "keeps later reminders and occupancy when one telegram call fails",
     () =>
       Effect.gen(function* () {
         const activeVisit = yield* Ref.make(Option.none<string>());
         const calls = yield* Ref.make<ReadonlyArray<RecordedNotifierCall>>([]);
-        let failReminder = true;
+        const failOnce = yield* Ref.make(true);
+        const logs: Array<string> = [];
 
         const flaky: NotifierService = {
           sendWait: (visit) =>
@@ -108,24 +231,22 @@ describe("reception", () => {
               Effect.asVoid,
             ),
           sendReminder: (visit, reminderIndex, waitedSeconds) =>
-            failReminder
-              ? Effect.fail(
+            Effect.gen(function* () {
+              const fail = yield* Ref.getAndSet(failOnce, false);
+              if (fail) {
+                return yield* Effect.fail(
                   new TelegramError({
                     method: "editMessageText",
                     status: 500,
                     description: "Temporary error",
                   }),
-                ).pipe(
-                  Effect.tap(() =>
-                    Effect.sync(() => {
-                      failReminder = false;
-                    }),
-                  ),
-                )
-              : Ref.update(calls, (items) => [
-                  ...items,
-                  { _tag: "sendReminder", visit, reminderIndex, waitedSeconds } as const,
-                ]).pipe(Effect.asVoid),
+                );
+              }
+              yield* Ref.update(calls, (items) => [
+                ...items,
+                { _tag: "sendReminder", visit, reminderIndex, waitedSeconds } as const,
+              ]);
+            }),
           edit: (visit, kind) =>
             Ref.update(calls, (items) => [...items, { _tag: "edit", visit, kind } as const]).pipe(
               Effect.asVoid,
@@ -135,7 +256,7 @@ describe("reception", () => {
         const fiber = yield* Effect.gen(function* () {
           const fiber = yield* runReception({
             settings,
-            occupancy: leaveOccupancy(250_000),
+            occupancy: guestAt(200_000),
           }).pipe(Effect.forkDetach);
 
           yield* Effect.yieldNow;
@@ -144,17 +265,35 @@ describe("reception", () => {
           yield* TestClock.adjust(60_000);
 
           let seen = yield* Ref.get(calls);
-          assert(seen.some((c) => c._tag === "sendWait"));
+          assert(seen.some((call) => call._tag === "sendWait"));
+          assert.deepStrictEqual(reminderSeconds(seen), [120]);
 
-          yield* TestClock.adjust(200_000);
+          yield* TestClock.adjust(90_000);
           seen = yield* Ref.get(calls);
-          const left = seen.find((c) => c._tag === "edit" && c.kind._tag === "GuestLeft");
+          const left = seen.find((call) => call._tag === "edit" && call.kind._tag === "GuestLeft");
           assert(left !== undefined);
-
           return fiber;
-        }).pipe(Effect.provide(receptionLayers(activeVisit, Layer.succeed(Notifier, flaky))));
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(Notifier, flaky),
+              updatesLayer(activeVisit, blockingClient()),
+            ),
+          ),
+          Effect.provide(
+            Logger.layer([
+              Logger.make<unknown, void>((options) => {
+                logs.push(textOf(options.message));
+              }),
+            ]),
+          ),
+        );
 
         yield* Fiber.interrupt(fiber);
+        assert.strictEqual(
+          logs.some((line) => line.includes("editMessageText") && line.includes("Temporary error")),
+          true,
+        );
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
 });

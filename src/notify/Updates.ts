@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Option, Queue, Ref, Stream } from "effect";
+import { Context, Duration, Effect, Layer, Option, Queue, Ref, Stream } from "effect";
 import { SettingsConfig } from "../config/Config.js";
 import { parseAckVisitId } from "./callbackData.js";
 import {
@@ -9,6 +9,8 @@ import {
 } from "./TelegramClient.js";
 
 const endedVisitText = "This visit has ended." as const;
+const pollRetryDelay = Duration.seconds(1);
+const noUpdates: ReadonlyArray<TelegramUpdate> = [];
 
 export type ButtonTap = {
   readonly visitId: string;
@@ -26,50 +28,57 @@ export interface UpdatesService {
 
 export class Updates extends Context.Service<Updates, UpdatesService>()("Updates") {}
 
-const tapFromUpdate = (
-  update: TelegramUpdate,
-  chatId: number,
-):
-  | { readonly callbackQueryId: string; readonly visitId: string; readonly from: string }
-  | undefined => {
+const logTelegramFailure = (error: TelegramError) =>
+  Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`);
+
+type ParsedTap = {
+  readonly callbackQueryId: string;
+  readonly visitId: string;
+  readonly from: string;
+};
+
+const parsedTap = (update: TelegramUpdate, chatId: number): ParsedTap | undefined => {
   const query = update.callbackQuery;
-  if (query === undefined) {
-    return undefined;
-  }
-  if (query.chatId !== chatId) {
+  if (query === undefined || query.chatId !== chatId) {
     return undefined;
   }
   const visitId = parseAckVisitId(query.data);
-  if (visitId === undefined) {
-    return undefined;
-  }
   const from = query.fromName;
-  if (from === undefined) {
+  if (visitId === undefined || from === undefined) {
     return undefined;
   }
-  return { callbackQueryId: query.id, visitId, from };
+  return {
+    callbackQueryId: query.id,
+    visitId,
+    from,
+  };
 };
+
+const answerTap = (client: TelegramClientService, callbackQueryId: string, text?: string) =>
+  client
+    .answerCallbackQuery({
+      callbackQueryId,
+      ...(text === undefined ? {} : { text }),
+    })
+    .pipe(Effect.catchTag("TelegramError", logTelegramFailure));
 
 const handleUpdate = (
   update: TelegramUpdate,
   chatId: number,
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
-): Effect.Effect<ButtonTap | undefined, TelegramError> =>
+): Effect.Effect<ButtonTap | undefined> =>
   Effect.gen(function* () {
-    const tap = tapFromUpdate(update, chatId);
+    const tap = parsedTap(update, chatId);
     if (tap === undefined) {
       return undefined;
     }
     const active = yield* Ref.get(activeVisit);
     if (Option.isNone(active) || active.value !== tap.visitId) {
-      yield* client.answerCallbackQuery({
-        callbackQueryId: tap.callbackQueryId,
-        text: endedVisitText,
-      });
+      yield* answerTap(client, tap.callbackQueryId, endedVisitText);
       return undefined;
     }
-    yield* client.answerCallbackQuery({ callbackQueryId: tap.callbackQueryId });
+    yield* answerTap(client, tap.callbackQueryId);
     return { visitId: tap.visitId, from: tap.from };
   });
 
@@ -85,12 +94,17 @@ const pollLoop = (
       const offset = yield* Ref.get(offsetRef);
       const updates = yield* client
         .getUpdates(offset === undefined ? {} : { offset })
-        .pipe(Effect.catchTag("TelegramError", () => Effect.succeed([] as const)));
+        .pipe(
+          Effect.catchTag("TelegramError", (error) =>
+            logTelegramFailure(error).pipe(
+              Effect.andThen(Effect.sleep(pollRetryDelay)),
+              Effect.as(noUpdates),
+            ),
+          ),
+        );
       for (const update of updates) {
         yield* Ref.set(offsetRef, update.updateId + 1);
-        const tap = yield* handleUpdate(update, chatId, activeVisit, client).pipe(
-          Effect.catchTag("TelegramError", () => Effect.succeed(undefined)),
-        );
+        const tap = yield* handleUpdate(update, chatId, activeVisit, client);
         if (tap !== undefined) {
           yield* Queue.offer(out, tap);
         }
