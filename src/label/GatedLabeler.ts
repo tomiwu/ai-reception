@@ -65,10 +65,11 @@ export const makeGatedLabeler = () =>
       const reuseOrFail = (
         fresh: ReadonlyArray<ZoneLabel> | undefined,
         error: LabelerError,
+        reason: GateDecisionReason,
       ): Effect.Effect<GatedLabelOutcome, LabelerError> =>
         fresh === undefined
           ? Effect.fail(error)
-          : Effect.succeed({ labels: withReused(fresh, true), gate: { reason: "unchanged" } });
+          : Effect.succeed({ labels: withReused(fresh, true), gate: { reason } });
 
       const label = (
         crops: ReadonlyArray<ZoneCrop>,
@@ -94,7 +95,7 @@ export const makeGatedLabeler = () =>
                 yield* Effect.logWarning({ event: "label_rate_limited" });
                 yield* Ref.set(stateRef, { ...state, lastRateLimitWarnAt: now });
               }
-              return yield* reuseOrFail(fresh, new LabelerRateLimited({}));
+              return yield* reuseOrFail(fresh, new LabelerRateLimited({}), decision.reason);
             }
 
             yield* Ref.set(stateRef, { ...state, rateLimit: take.state });
@@ -110,7 +111,7 @@ export const makeGatedLabeler = () =>
                 labels: withReused(labels, false),
                 gate: { reason: decision.reason },
               })),
-              Effect.catch((error) => reuseOrFail(fresh, error)),
+              Effect.catch((error) => reuseOrFail(fresh, error, decision.reason)),
             );
           }),
         );

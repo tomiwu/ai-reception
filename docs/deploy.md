@@ -12,4 +12,4 @@ At `AI_RECEPTION_FRAME_SECONDS=2` and `AI_RECEPTION_LABEL_STORE=all`, one day ke
 
 ## Retention
 
-`AI_RECEPTION_LABEL_STORE_DAYS`, `AI_RECEPTION_FRAME_STORE_DAYS` and `AI_RECEPTION_DATA_MAX_GB` control automatic cleanup. Human labels keep frames and crops longer (see PRD R18).
+`AI_RECEPTION_LABEL_STORE_DAYS`, `AI_RECEPTION_FRAME_STORE_DAYS` and `AI_RECEPTION_DATA_MAX_GB` control automatic cleanup. A human label keeps that frame and its crops until `AI_RECEPTION_LABEL_STORE_DAYS`.

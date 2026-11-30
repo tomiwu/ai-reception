@@ -118,6 +118,7 @@ describe("GatedLabeler", () => {
         yield* TestClock.adjust(1_000);
         const result = yield* labeler.label([crop("guest", thumb(index * 5))]);
         expect(result.labels[0]?.reused).toBe(index >= 12);
+        expect(result.gate.reason).toBe(index === 0 ? "first" : "changed");
       }
       expect(yield* recorder.callCount).toBe(12);
 
@@ -139,11 +140,13 @@ describe("GatedLabeler", () => {
       const labeler = yield* GatedLabeler;
       const first = yield* labeler.label([crop("guest", thumb(1))]);
       expect(first.labels[0]?.reused).toBe(false);
+      expect(first.gate.reason).toBe("first");
 
       yield* TestClock.adjust(1_000);
       const changed = yield* labeler.label([crop("guest", thumb(50))]);
       expect(changed.labels[0]?.reused).toBe(true);
       expect(changed.labels[0]?.persons).toBe(1);
+      expect(changed.gate.reason).toBe("changed");
 
       yield* TestClock.adjust(61_000);
       const failed = yield* labeler.label([crop("guest", thumb(80))]).pipe(Effect.flip);

@@ -1,30 +1,35 @@
+import { Schema } from "effect";
 import type { Zone } from "./zones.ts";
 
-export type LabelSource = "human_explicit" | "human_implicit" | "llm";
+const ZoneName = Schema.Literals(["guest", "staff"] as const);
 
-export type HumanLabelSource = "human_explicit" | "human_implicit";
+const finite = Schema.Finite;
 
-export type HumanLabelChannel = "telegram" | "bar_app" | "dashboard" | "service";
+export const LlmStoredLabelSchema = Schema.Struct({
+  zone: ZoneName,
+  persons: finite,
+  confidence: finite,
+  model: Schema.String,
+  reused: Schema.Boolean,
+  at: finite,
+});
 
-export type LlmStoredLabel = {
-  readonly zone: Zone;
-  readonly persons: number;
-  readonly confidence: number;
-  readonly model: string;
-  readonly reused: boolean;
-  readonly at: number;
-};
+export type LlmStoredLabel = Schema.Schema.Type<typeof LlmStoredLabelSchema>;
 
-export type HumanStoredLabel = {
-  readonly frameId: string;
-  readonly zone: Zone;
-  readonly verdict: "correct" | "wrong";
-  readonly persons: number;
-  readonly by: string;
-  readonly source: HumanLabelSource;
-  readonly channel: HumanLabelChannel;
-  readonly at: number;
-};
+export const HumanStoredLabelSchema = Schema.Struct({
+  frameId: Schema.String,
+  zone: ZoneName,
+  verdict: Schema.Literals(["correct", "wrong"] as const),
+  persons: finite,
+  by: Schema.String,
+  source: Schema.Literals(["human_explicit", "human_implicit"] as const),
+  channel: Schema.Literals(["telegram", "bar_app", "dashboard", "service"] as const),
+  at: finite,
+});
+
+export type HumanStoredLabel = Schema.Schema.Type<typeof HumanStoredLabelSchema>;
+
+export type LabelSource = HumanStoredLabel["source"] | "llm";
 
 export type MergedZoneLabel = {
   readonly zone: Zone;
@@ -36,18 +41,16 @@ export type MergedZoneLabel = {
   readonly labelSource: LabelSource;
 };
 
-const humanPriority = (source: HumanLabelSource): number => (source === "human_explicit" ? 0 : 1);
+const humanRank = (source: HumanStoredLabel["source"]): number =>
+  source === "human_explicit" ? 0 : 1;
 
 const pickHuman = (
   zone: Zone,
   labels: ReadonlyArray<HumanStoredLabel>,
 ): HumanStoredLabel | undefined => {
-  const zoneLabels = labels.filter((label) => label.zone === zone);
-  if (zoneLabels.length === 0) {
-    return undefined;
-  }
-  return zoneLabels.slice().sort((left, right) => {
-    const rank = humanPriority(left.source) - humanPriority(right.source);
+  const matches = labels.filter((label) => label.zone === zone);
+  return matches.slice().sort((left, right) => {
+    const rank = humanRank(left.source) - humanRank(right.source);
     if (rank !== 0) {
       return rank;
     }
@@ -55,6 +58,27 @@ const pickHuman = (
   })[0];
 };
 
+const fromHuman = (label: HumanStoredLabel): MergedZoneLabel => ({
+  zone: label.zone,
+  persons: label.persons,
+  confidence: undefined,
+  model: undefined,
+  reused: undefined,
+  at: label.at,
+  labelSource: label.source,
+});
+
+const fromLlm = (label: LlmStoredLabel): MergedZoneLabel => ({
+  zone: label.zone,
+  persons: label.persons,
+  confidence: label.confidence,
+  model: label.model,
+  reused: label.reused,
+  at: label.at,
+  labelSource: "llm",
+});
+
+// human_explicit, then human_implicit, then llm. Newest time wins inside one source.
 export const mergeZoneLabels = (
   llm: ReadonlyArray<LlmStoredLabel>,
   human: ReadonlyArray<HumanStoredLabel>,
@@ -66,39 +90,17 @@ export const mergeZoneLabels = (
   for (const label of human) {
     zones.add(label.zone);
   }
-  return [...zones].map((zone) => {
+  const merged: Array<MergedZoneLabel> = [];
+  for (const zone of zones) {
     const humanPick = pickHuman(zone, human);
     if (humanPick !== undefined) {
-      return {
-        zone,
-        persons: humanPick.persons,
-        confidence: undefined,
-        model: undefined,
-        reused: undefined,
-        at: humanPick.at,
-        labelSource: humanPick.source,
-      };
+      merged.push(fromHuman(humanPick));
+      continue;
     }
     const llmPick = llm.find((label) => label.zone === zone);
-    if (llmPick === undefined) {
-      return {
-        zone,
-        persons: 0,
-        confidence: 0,
-        model: "unknown",
-        reused: false,
-        at: 0,
-        labelSource: "llm" as const,
-      };
+    if (llmPick !== undefined) {
+      merged.push(fromLlm(llmPick));
     }
-    return {
-      zone,
-      persons: llmPick.persons,
-      confidence: llmPick.confidence,
-      model: llmPick.model,
-      reused: llmPick.reused,
-      at: llmPick.at,
-      labelSource: "llm" as const,
-    };
-  });
+  }
+  return merged;
 };
