@@ -1,5 +1,10 @@
 export type Zone = "guest" | "staff";
 
+export type Point = {
+  readonly x: number;
+  readonly y: number;
+};
+
 export type Rect = {
   readonly _tag: "Rect";
   readonly x: number;
@@ -10,7 +15,7 @@ export type Rect = {
 
 export type Polygon = {
   readonly _tag: "Polygon";
-  readonly points: ReadonlyArray<{ readonly x: number; readonly y: number }>;
+  readonly points: ReadonlyArray<Point>;
 };
 
 export type ZoneShape = Rect | Polygon;
@@ -31,165 +36,151 @@ export type PixelBox = {
   readonly height: number;
 };
 
+const DECIMAL = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
 const inUnit = (value: number): boolean => value >= 0 && value <= 1;
 
-const parseNumbers = (text: string, count: number): ReadonlyArray<number> | undefined => {
-  if (text === "") {
+const fail = (message: string): ParseZoneShapeResult => ({
+  _tag: "Err",
+  error: { _tag: "ParseZoneShapeError", message },
+});
+
+const ok = (shape: ZoneShape): ParseZoneShapeResult => ({ _tag: "Ok", shape });
+
+const parseDecimal = (text: string): number | undefined => {
+  const trimmed = text.trim();
+  if (!DECIMAL.test(trimmed)) {
     return undefined;
   }
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : undefined;
+};
+
+function parseList(text: string, count: 2): readonly [number, number] | undefined;
+function parseList(text: string, count: 4): readonly [number, number, number, number] | undefined;
+function parseList(text: string, count: number): ReadonlyArray<number> | undefined {
   const parts = text.split(",");
   if (parts.length !== count) {
     return undefined;
   }
-  const out: number[] = [];
+  const values: number[] = [];
   for (const part of parts) {
-    const trimmed = part.trim();
-    const value = Number(trimmed);
-    if (trimmed === "" || !Number.isFinite(value)) {
+    const value = parseDecimal(part);
+    if (value === undefined) {
       return undefined;
     }
-    out.push(value);
+    values.push(value);
   }
-  return out;
-};
+  return values;
+}
 
-const polygonArea = (points: ReadonlyArray<{ readonly x: number; readonly y: number }>): number => {
+const polygonArea = (points: ReadonlyArray<Point>): number => {
   let sum = 0;
-  const n = points.length;
-  for (let i = 0; i < n; i++) {
-    const a = points[i];
-    const b = points[(i + 1) % n];
-    if (a === undefined || b === undefined) {
-      continue;
-    }
-    sum += a.x * b.y - b.x * a.y;
+  const count = points.length;
+  for (let i = 0; i < count; i++) {
+    const start = points[i] ?? { x: 0, y: 0 };
+    const end = points[(i + 1) % count] ?? { x: 0, y: 0 };
+    sum += start.x * end.y - end.x * start.y;
   }
   return Math.abs(sum) / 2;
+};
+
+const parseRect = (body: string): ParseZoneShapeResult => {
+  const nums = parseList(body, 4);
+  if (nums === undefined) {
+    return fail("Rectangle needs four numbers: x,y,w,h");
+  }
+  const [x, y, w, h] = nums;
+  if (![x, y, w, h].every(inUnit) || w <= 0 || h <= 0) {
+    return fail("Rectangle values must be in 0..1 with width and height above 0");
+  }
+  return ok({ _tag: "Rect", x, y, w, h });
+};
+
+const parsePolygon = (body: string): ParseZoneShapeResult => {
+  const texts = body.split(";").map((part) => part.trim());
+  if (texts.length < 3) {
+    return fail("Polygon needs at least three points");
+  }
+  const points: Point[] = [];
+  for (const text of texts) {
+    const pair = parseList(text, 2);
+    if (pair === undefined) {
+      return fail("Each polygon point needs two numbers: x,y");
+    }
+    const [x, y] = pair;
+    if (!inUnit(x) || !inUnit(y)) {
+      return fail("Polygon point values must be in 0..1");
+    }
+    points.push({ x, y });
+  }
+  if (polygonArea(points) <= 1e-12) {
+    return fail("Polygon is degenerate");
+  }
+  return ok({ _tag: "Polygon", points });
 };
 
 export const parseZoneShape = (text: string): ParseZoneShapeResult => {
   const trimmed = text.trim();
   if (trimmed === "") {
-    return {
-      _tag: "Err",
-      error: { _tag: "ParseZoneShapeError", message: "Zone shape is empty" },
-    };
+    return fail("Zone shape is empty");
   }
-
   if (trimmed.startsWith("rect:")) {
-    const body = trimmed.slice("rect:".length);
-    const nums = parseNumbers(body, 4);
-    if (nums === undefined) {
-      return {
-        _tag: "Err",
-        error: { _tag: "ParseZoneShapeError", message: "Rectangle needs four numbers: x,y,w,h" },
-      };
-    }
-    const x = nums[0];
-    const y = nums[1];
-    const w = nums[2];
-    const h = nums[3];
-    if (x === undefined || y === undefined || w === undefined || h === undefined) {
-      return {
-        _tag: "Err",
-        error: { _tag: "ParseZoneShapeError", message: "Rectangle needs four numbers: x,y,w,h" },
-      };
-    }
-    if (![x, y, w, h].every(inUnit) || w <= 0 || h <= 0) {
-      return {
-        _tag: "Err",
-        error: {
-          _tag: "ParseZoneShapeError",
-          message: "Rectangle values must be in 0..1 with width and height above 0",
-        },
-      };
-    }
-    return { _tag: "Ok", shape: { _tag: "Rect", x, y, w, h } };
+    return parseRect(trimmed.slice("rect:".length));
   }
-
   if (trimmed.startsWith("poly:")) {
-    const body = trimmed.slice("poly:".length);
-    const pointTexts = body
-      .split(";")
-      .map((part) => part.trim())
-      .filter((part) => part !== "");
-    if (pointTexts.length < 3) {
-      return {
-        _tag: "Err",
-        error: { _tag: "ParseZoneShapeError", message: "Polygon needs at least three points" },
-      };
-    }
-    const points: Array<{ x: number; y: number }> = [];
-    for (const pointText of pointTexts) {
-      const pair = parseNumbers(pointText, 2);
-      if (pair === undefined) {
-        return {
-          _tag: "Err",
-          error: {
-            _tag: "ParseZoneShapeError",
-            message: "Each polygon point needs two numbers: x,y",
-          },
-        };
-      }
-      const px = pair[0];
-      const py = pair[1];
-      if (px === undefined || py === undefined || !inUnit(px) || !inUnit(py)) {
-        return {
-          _tag: "Err",
-          error: {
-            _tag: "ParseZoneShapeError",
-            message: "Polygon point values must be in 0..1",
-          },
-        };
-      }
-      points.push({ x: px, y: py });
-    }
-    if (polygonArea(points) <= 1e-12) {
-      return {
-        _tag: "Err",
-        error: { _tag: "ParseZoneShapeError", message: "Polygon is degenerate" },
-      };
-    }
-    return { _tag: "Ok", shape: { _tag: "Polygon", points } };
+    return parsePolygon(trimmed.slice("poly:".length));
   }
-
-  return {
-    _tag: "Err",
-    error: { _tag: "ParseZoneShapeError", message: "Zone shape must start with rect: or poly:" },
-  };
+  return fail("Zone shape must start with rect: or poly:");
 };
 
 export const encodeZoneShape = (shape: ZoneShape): string => {
   if (shape._tag === "Rect") {
     return `rect:${shape.x},${shape.y},${shape.w},${shape.h}`;
   }
-  const parts = shape.points.map((p) => `${p.x},${p.y}`);
-  return `poly:${parts.join(";")}`;
+  return `poly:${shape.points.map((point) => `${point.x},${point.y}`).join(";")}`;
 };
 
-const clampInt = (value: number, min: number, max: number): number => {
-  const rounded = Math.round(value);
-  if (rounded < min) {
+const clamp = (value: number, min: number, max: number): number => {
+  if (value < min) {
     return min;
   }
-  if (rounded > max) {
+  if (value > max) {
     return max;
   }
-  return rounded;
+  return value;
 };
 
-const clampBox = (box: PixelBox, imageWidth: number, imageHeight: number): PixelBox => {
-  const left = clampInt(box.left, 0, Math.max(0, imageWidth - 1));
-  const top = clampInt(box.top, 0, Math.max(0, imageHeight - 1));
-  let width = Math.max(1, Math.round(box.width));
-  let height = Math.max(1, Math.round(box.height));
-  if (left + width > imageWidth) {
-    width = Math.max(1, imageWidth - left);
+const roundedEdge = (value: number, limit: number): number =>
+  clamp(Math.round(value), 0, Math.max(0, limit));
+
+const pixelSpan = (
+  startRaw: number,
+  endRaw: number,
+  limit: number,
+): { readonly start: number; readonly size: number } => {
+  let start = roundedEdge(startRaw, limit);
+  let end = roundedEdge(endRaw, limit);
+  if (end <= start) {
+    if (start >= limit) {
+      start = limit > 0 ? limit - 1 : 0;
+    }
+    end = limit > 0 ? Math.min(limit, start + 1) : start;
   }
-  if (top + height > imageHeight) {
-    height = Math.max(1, imageHeight - top);
-  }
-  return { left, top, width, height };
+  return { start, size: end - start };
+};
+
+const boxFromEdges = (
+  leftRaw: number,
+  topRaw: number,
+  rightRaw: number,
+  bottomRaw: number,
+  imageWidth: number,
+  imageHeight: number,
+): PixelBox => {
+  const x = pixelSpan(leftRaw, rightRaw, imageWidth);
+  const y = pixelSpan(topRaw, bottomRaw, imageHeight);
+  return { left: x.start, top: y.start, width: x.size, height: y.size };
 };
 
 export const boundingBox = (
@@ -198,57 +189,54 @@ export const boundingBox = (
   imageHeight: number,
 ): PixelBox => {
   if (shape._tag === "Rect") {
-    const raw: PixelBox = {
-      left: shape.x * imageWidth,
-      top: shape.y * imageHeight,
-      width: shape.w * imageWidth,
-      height: shape.h * imageHeight,
-    };
-    return clampBox(raw, imageWidth, imageHeight);
+    return boxFromEdges(
+      shape.x * imageWidth,
+      shape.y * imageHeight,
+      (shape.x + shape.w) * imageWidth,
+      (shape.y + shape.h) * imageHeight,
+      imageWidth,
+      imageHeight,
+    );
   }
-
-  let minX = 1;
-  let minY = 1;
-  let maxX = 0;
-  let maxY = 0;
-  for (const p of shape.points) {
-    minX = Math.min(minX, p.x);
-    minY = Math.min(minY, p.y);
-    maxX = Math.max(maxX, p.x);
-    maxY = Math.max(maxY, p.y);
+  const first = shape.points[0] ?? { x: 0, y: 0 };
+  let minX = first.x;
+  let minY = first.y;
+  let maxX = first.x;
+  let maxY = first.y;
+  for (const point of shape.points) {
+    minX = Math.min(minX, point.x);
+    minY = Math.min(minY, point.y);
+    maxX = Math.max(maxX, point.x);
+    maxY = Math.max(maxY, point.y);
   }
-  const raw: PixelBox = {
-    left: minX * imageWidth,
-    top: minY * imageHeight,
-    width: (maxX - minX) * imageWidth,
-    height: (maxY - minY) * imageHeight,
-  };
-  return clampBox(raw, imageWidth, imageHeight);
+  return boxFromEdges(
+    minX * imageWidth,
+    minY * imageHeight,
+    maxX * imageWidth,
+    maxY * imageHeight,
+    imageWidth,
+    imageHeight,
+  );
 };
 
-const pointInPolygonEvenOdd = (
-  x: number,
-  y: number,
-  points: ReadonlyArray<{ readonly x: number; readonly y: number }>,
-): boolean => {
+const pointInPolygonEvenOdd = (x: number, y: number, points: ReadonlyArray<Point>): boolean => {
   let inside = false;
-  const n = points.length;
-  for (let i = 0, j = n - 1; i < n; j = i, i++) {
-    const pi = points[i];
-    const pj = points[j];
-    if (pi === undefined || pj === undefined) {
-      continue;
-    }
-    const intersects =
-      pi.y > y !== pj.y > y && x < ((pj.x - pi.x) * (y - pi.y)) / (pj.y - pi.y) + pi.x;
-    if (intersects) {
+  const count = points.length;
+  for (let i = 0, j = count - 1; i < count; j = i, i++) {
+    const current = points[i] ?? { x: 0, y: 0 };
+    const previous = points[j] ?? { x: 0, y: 0 };
+    const crosses = current.y > y !== previous.y > y;
+    if (
+      crosses &&
+      x < ((previous.x - current.x) * (y - current.y)) / (previous.y - current.y) + current.x
+    ) {
       inside = !inside;
     }
   }
   return inside;
 };
 
-const relativePointInShape = (shape: ZoneShape, x: number, y: number): boolean => {
+const containsRelative = (shape: ZoneShape, x: number, y: number): boolean => {
   if (shape._tag === "Rect") {
     return x >= shape.x && x <= shape.x + shape.w && y >= shape.y && y <= shape.y + shape.h;
   }
@@ -264,12 +252,9 @@ export const polygonMask = (
   const mask = new Uint8Array(box.width * box.height);
   for (let row = 0; row < box.height; row++) {
     for (let col = 0; col < box.width; col++) {
-      const px = box.left + col + 0.5;
-      const py = box.top + row + 0.5;
-      const rx = px / imageWidth;
-      const ry = py / imageHeight;
-      const inside = relativePointInShape(shape, rx, ry);
-      if (inside) {
+      const x = (box.left + col + 0.5) / imageWidth;
+      const y = (box.top + row + 0.5) / imageHeight;
+      if (containsRelative(shape, x, y)) {
         mask[row * box.width + col] = 1;
       }
     }

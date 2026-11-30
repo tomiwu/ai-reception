@@ -64,8 +64,17 @@ describe("ImageOps", () => {
         expect(crop.zone).toBe("guest");
         expect(crop.width).toBe(40);
         expect(crop.height).toBe(40);
+        expect(crop.at).toBe(1);
         expect(crop.thumbnail).toHaveLength(32 * 32);
-        expect(meanThumbnail(crop.thumbnail)).toBeLessThan(200);
+        const { data } = yield* Effect.promise(() =>
+          sharp(Buffer.from(crop.jpeg)).raw().toBuffer({ resolveWithObject: true }),
+        );
+        let sum = 0;
+        for (const value of data) {
+          sum += value;
+        }
+        expect(sum / data.length).toBeLessThan(30);
+        expect(meanThumbnail(crop.thumbnail)).toBeLessThan(30);
       }),
     ),
   );
@@ -77,7 +86,8 @@ describe("ImageOps", () => {
           makeTestJpeg(100, 100, (base) => {
             return base.replace(
               "</svg>",
-              '<rect x="70" y="70" width="20" height="20" fill="red"/></svg>',
+              '<rect x="16" y="6" width="16" height="10" fill="blue"/>' +
+                '<rect x="38" y="36" width="10" height="10" fill="red"/></svg>',
             );
           }),
         );
@@ -123,6 +133,36 @@ describe("ImageOps", () => {
         }
         expect(checked).toBeGreaterThan(0);
         expect(greyOutside / checked).toBeGreaterThan(0.75);
+        const sample = (col: number, row: number): readonly [number, number, number] => {
+          const offset = (row * info.width + col) * channels;
+          return [data[offset] ?? 0, data[offset + 1] ?? 0, data[offset + 2] ?? 0];
+        };
+        const inside = sample(24, 10);
+        const outside = sample(43, 41);
+        expect(inside[2]).toBeGreaterThan(200);
+        expect(inside[0]).toBeLessThan(40);
+        expect(Math.abs(outside[0] - 128)).toBeLessThanOrEqual(8);
+        expect(Math.abs(outside[1] - 128)).toBeLessThanOrEqual(8);
+        expect(Math.abs(outside[2] - 128)).toBeLessThanOrEqual(8);
+      }),
+    ),
+  );
+
+  it.effect("keeps both ends of a wide crop in the thumbnail", () =>
+    runWithOps(
+      Effect.gen(function* () {
+        const shape: ZoneShape = { _tag: "Rect", x: 0, y: 0, w: 1, h: 1 };
+        const ops = yield* ImageOps;
+        const white = yield* Effect.promise(() => makeTestJpeg(64, 32, (base) => base));
+        const marked = yield* Effect.promise(() =>
+          makeTestJpeg(64, 32, (base) =>
+            base.replace("</svg>", '<rect x="0" y="0" width="8" height="32" fill="black"/></svg>'),
+          ),
+        );
+        const plain = yield* ops.crop({ jpeg: white, zone: "guest", shape, at: 1, maxSide: 512 });
+        const dark = yield* ops.crop({ jpeg: marked, zone: "guest", shape, at: 1, maxSide: 512 });
+        expect(dark.thumbnail).toHaveLength(32 * 32);
+        expect(meanThumbnail(dark.thumbnail)).toBeLessThan(meanThumbnail(plain.thumbnail) - 10);
       }),
     ),
   );
@@ -140,7 +180,9 @@ describe("ImageOps", () => {
           at: 3,
           maxSide: 512,
         });
-        expect(Math.max(crop.width, crop.height)).toBeLessThanOrEqual(512);
+        expect(crop.width).toBe(512);
+        expect(crop.height).toBe(410);
+        expect(crop.zone).toBe("staff");
       }),
     ),
   );
@@ -151,6 +193,16 @@ describe("ImageOps", () => {
         const ops = yield* ImageOps;
         const err = yield* ops.decode(new Uint8Array([1, 2, 3])).pipe(Effect.flip);
         expect(err._tag).toBe("ImageDecodeError");
+        const cropErr = yield* ops
+          .crop({
+            jpeg: new Uint8Array([1, 2, 3]),
+            zone: "guest",
+            shape: { _tag: "Rect", x: 0, y: 0, w: 1, h: 1 },
+            at: 0,
+            maxSide: 512,
+          })
+          .pipe(Effect.flip);
+        expect(cropErr._tag).toBe("ImageDecodeError");
       }),
     ),
   );

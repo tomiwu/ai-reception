@@ -30,13 +30,15 @@ describe("parseZoneShape", () => {
   });
 
   it("round-trips through encode", () => {
-    const text = "rect:0.1,0.2,0.3,0.4";
-    const parsed = parseZoneShape(text);
-    expect(parsed._tag).toBe("Ok");
-    if (parsed._tag !== "Ok") {
-      return;
+    const samples = ["rect:0.1,0.2,0.3,0.4", "poly:0.1,0.2;0.4,0.2;0.2,0.5"];
+    for (const text of samples) {
+      const parsed = parseZoneShape(text);
+      expect(parsed._tag).toBe("Ok");
+      if (parsed._tag !== "Ok") {
+        return;
+      }
+      expect(encodeZoneShape(parsed.shape)).toBe(text);
     }
-    expect(encodeZoneShape(parsed.shape)).toBe(text);
   });
 
   const badCases: ReadonlyArray<{ readonly text: string; readonly hint: string }> = [
@@ -48,6 +50,9 @@ describe("parseZoneShape", () => {
     { text: "poly:0,0;1,0", hint: "two points" },
     { text: "poly:0,0;1,0;0,0", hint: "degenerate" },
     { text: "poly:0,0;1,1.1;0.5,0.5", hint: "y out of range" },
+    { text: "rect:0x1,0,0.5,0.5", hint: "hex number" },
+    { text: "poly:0,0;;1,0;0,1", hint: "empty point" },
+    { text: "poly:0,0;1,0;0,1;", hint: "trailing separator" },
   ];
 
   it.each(badCases)("rejects $hint", ({ text }) => {
@@ -75,6 +80,36 @@ describe("boundingBox", () => {
     expect(box.top + box.height).toBeLessThanOrEqual(100);
     expect(box.width).toBeGreaterThanOrEqual(1);
     expect(box.height).toBeGreaterThanOrEqual(1);
+  });
+
+  it("clamps a box that starts outside the image", () => {
+    const shape: ZoneShape = { _tag: "Rect", x: -0.2, y: -0.2, w: 0.4, h: 0.4 };
+    expect(boundingBox(shape, 10, 10)).toEqual({
+      left: 0,
+      top: 0,
+      width: 2,
+      height: 2,
+    });
+  });
+
+  it("keeps one pixel when the shape rounds onto the far edge", () => {
+    const shape: ZoneShape = { _tag: "Rect", x: 0.996, y: 0.996, w: 0.004, h: 0.004 };
+    expect(boundingBox(shape, 100, 100)).toEqual({
+      left: 99,
+      top: 99,
+      width: 1,
+      height: 1,
+    });
+  });
+
+  it("rounds both edges so the far pixel stays in the box", () => {
+    const shape: ZoneShape = { _tag: "Rect", x: 0.14, y: 0.14, w: 0.14, h: 0.14 };
+    expect(boundingBox(shape, 10, 10)).toEqual({
+      left: 1,
+      top: 1,
+      width: 2,
+      height: 2,
+    });
   });
 
   it("uses vertex bounds for a polygon", () => {
@@ -120,6 +155,31 @@ describe("polygonMask", () => {
         { col: 0, row: 0, inside: true },
         { col: 5, row: 5, inside: true },
       ],
+    },
+    {
+      shape: { _tag: "Rect", x: 0.2, y: 0.2, w: 0.6, h: 0.6 },
+      box: { left: 0, top: 0, width: 10, height: 10 },
+      checks: [
+        { col: 5, row: 5, inside: true },
+        { col: 0, row: 0, inside: false },
+      ],
+    },
+    {
+      shape: {
+        _tag: "Polygon",
+        points: [
+          { x: 0.2, y: 0.2 },
+          { x: 0.8, y: 0.2 },
+          { x: 0.8, y: 0.8 },
+          { x: 0.2, y: 0.8 },
+          { x: 0.2, y: 0.2 },
+          { x: 0.8, y: 0.2 },
+          { x: 0.8, y: 0.8 },
+          { x: 0.2, y: 0.8 },
+        ],
+      },
+      box: { left: 0, top: 0, width: 10, height: 10 },
+      checks: [{ col: 5, row: 5, inside: false }],
     },
     {
       shape: {

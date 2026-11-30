@@ -212,6 +212,38 @@ describe("loadSettings", () => {
     ),
   );
 
+  it.effect("reads an explicit crop max side", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_CROP_MAX_SIDE`]: "256",
+    }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.cropMaxSide).toBe(256);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("reports a bad staff zone and a bad crop max side", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_STAFF_ZONE`]: "poly:0,0;1,0",
+      [`${PREFIX}_CROP_MAX_SIDE`]: "0",
+    }).pipe(
+      Effect.flip,
+      Effect.tap((err) =>
+        Effect.sync(() => {
+          expect(ConfigError.is(err)).toBe(true);
+          if (!ConfigError.is(err)) {
+            return;
+          }
+          expect(err.keys).toEqual([`${PREFIX}_CROP_MAX_SIDE`, `${PREFIX}_STAFF_ZONE`]);
+        }),
+      ),
+    ),
+  );
+
   it.effect("reports a bad URL key", () =>
     loadSettings({
       ...validEnv,

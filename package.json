@@ -18,7 +18,7 @@
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run test:coverage && npm run build"
   },
   "dependencies": {
-    "sharp": "^0.35.6"
+    "sharp": "0.35.6"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
