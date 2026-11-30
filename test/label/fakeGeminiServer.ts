@@ -2,8 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 export type FakeGeminiScript =
   | { readonly kind: "json"; readonly status: number; readonly body: unknown }
-  | { readonly kind: "hang" }
-  | { readonly kind: "close" };
+  | { readonly kind: "hang" };
 
 export type RecordedGeminiRequest = {
   readonly method: string;
@@ -69,11 +68,6 @@ export const startFakeGeminiServer = (): Promise<FakeGeminiServer> =>
           response.end(JSON.stringify({ candidates: [] }));
           return;
         }
-        if (script.kind === "close") {
-          request.socket.on("error", () => undefined);
-          request.socket.destroy();
-          return;
-        }
         if (script.kind === "hang") {
           return;
         }
@@ -97,6 +91,7 @@ export const startFakeGeminiServer = (): Promise<FakeGeminiServer> =>
         },
         close: () =>
           new Promise((closeResolve, closeReject) => {
+            server.closeAllConnections();
             server.close((error) => {
               if (error === undefined) {
                 closeResolve();

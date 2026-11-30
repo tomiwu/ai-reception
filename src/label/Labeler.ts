@@ -1,5 +1,4 @@
 import { Context, Data, type Effect, Schema } from "effect";
-import type { Zone } from "../core/zones.js";
 import type { ZoneCrop } from "../frames/ImageOps.js";
 
 export const ZoneLabelSchema = Schema.Struct({
@@ -40,6 +39,3 @@ export class Labeler extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<ZoneLabel>, LabelerError>;
   }
 >()("Labeler") {}
-
-export const expectedZones = (crops: ReadonlyArray<ZoneCrop>): ReadonlyArray<Zone> =>
-  [...crops.map((crop) => crop.zone)].sort((left, right) => left.localeCompare(right));

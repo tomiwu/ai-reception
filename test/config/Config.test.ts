@@ -104,6 +104,9 @@ describe("loadSettings", () => {
       [`${PREFIX}_TZ`]: "UTC",
       [`${PREFIX}_HTTP_PORT`]: "65535",
       [`${PREFIX}_LOG_LEVEL`]: "warning",
+      [`${PREFIX}_GEMINI_MODEL`]: "gemini-test-model",
+      [`${PREFIX}_GEMINI_BASE_URL`]: "http://192.0.2.20/gemini",
+      [`${PREFIX}_LLM_TIMEOUT_SECONDS`]: "9",
     }).pipe(
       Effect.tap((settings) =>
         Effect.sync(() => {
@@ -119,6 +122,9 @@ describe("loadSettings", () => {
           expect(settings.tz).toBe("UTC");
           expect(settings.httpPort).toBe(65535);
           expect(settings.logLevel).toBe("warning");
+          expect(settings.geminiModel).toBe("gemini-test-model");
+          expect(settings.geminiBaseUrl?.href).toBe("http://192.0.2.20/gemini");
+          expect(settings.llmTimeoutSeconds).toBe(9);
         }),
       ),
     ),
@@ -246,6 +252,27 @@ describe("loadSettings", () => {
             return;
           }
           expect(err.keys).toEqual([`${PREFIX}_CROP_MAX_SIDE`, `${PREFIX}_STAFF_ZONE`]);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("rejects a gemini URL with a user and a zero timeout", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_GEMINI_BASE_URL`]: "http://user:example-gemini-key@192.0.2.20",
+      [`${PREFIX}_LLM_TIMEOUT_SECONDS`]: "0",
+    }).pipe(
+      Effect.flip,
+      Effect.tap((err) =>
+        Effect.sync(() => {
+          expect(ConfigError.is(err)).toBe(true);
+          if (!ConfigError.is(err)) {
+            return;
+          }
+          expect(err.keys).toEqual([`${PREFIX}_GEMINI_BASE_URL`, `${PREFIX}_LLM_TIMEOUT_SECONDS`]);
+          expectNoSecret(err.message);
+          expectNoSecret(JSON.stringify(err));
         }),
       ),
     ),
