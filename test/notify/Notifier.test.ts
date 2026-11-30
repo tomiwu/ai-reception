@@ -27,6 +27,9 @@ const testSettings: Settings = {
   geminiModel: "gemini-flash-lite-latest",
   geminiBaseUrl: new URL("https://generativelanguage.googleapis.com"),
   llmTimeoutSeconds: 15,
+  motionThreshold: 6,
+  maxLabelAgeSeconds: 60,
+  llmMaxCallsPerMinute: 12,
 };
 
 const visit = { visitId: "visit-1", startedAtMillis: Date.UTC(2026, 10, 29, 11, 3, 5) };

@@ -21,6 +21,12 @@ const positiveInt = integerFrom(/^[1-9]\d*$/);
 
 const anyInt = integerFrom(/^(?:0|-?[1-9]\d*)$/);
 
+const nonNegativeInt = integerFrom(/^(?:0|[1-9]\d*)$/);
+
+const motionThreshold = nonNegativeInt.pipe(
+  Schema.check(Schema.isBetween({ minimum: 0, maximum: 255 })),
+);
+
 const httpPort = positiveInt.pipe(Schema.check(Schema.isBetween({ minimum: 1, maximum: 65535 })));
 
 const httpUrl = Schema.URLFromString.pipe(
@@ -146,6 +152,18 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(15)),
   ),
+  motionThreshold: motionThreshold.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(6)),
+  ),
+  maxLabelAgeSeconds: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(60)),
+  ),
+  llmMaxCallsPerMinute: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(12)),
+  ),
 };
 
 export const SettingsSchema = Schema.Struct(settingsShape);
@@ -175,6 +193,9 @@ const fieldSuffix = {
   geminiModel: "GEMINI_MODEL",
   geminiBaseUrl: "GEMINI_BASE_URL",
   llmTimeoutSeconds: "LLM_TIMEOUT_SECONDS",
+  motionThreshold: "MOTION_THRESHOLD",
+  maxLabelAgeSeconds: "MAX_LABEL_AGE_SECONDS",
+  llmMaxCallsPerMinute: "LLM_MAX_CALLS_PER_MINUTE",
 } as const satisfies Record<keyof typeof settingsShape, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));

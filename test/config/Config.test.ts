@@ -84,6 +84,9 @@ describe("loadSettings", () => {
           expect(settings.geminiModel).toBe("gemini-flash-lite-latest");
           expect(settings.geminiBaseUrl?.href).toBe("https://generativelanguage.googleapis.com/");
           expect(settings.llmTimeoutSeconds).toBe(15);
+          expect(settings.motionThreshold).toBe(6);
+          expect(settings.maxLabelAgeSeconds).toBe(60);
+          expect(settings.llmMaxCallsPerMinute).toBe(12);
         }),
       ),
     ),

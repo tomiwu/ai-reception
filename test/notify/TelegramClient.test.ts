@@ -32,6 +32,9 @@ const testSettings: Settings = {
   geminiModel: "gemini-flash-lite-latest",
   geminiBaseUrl: new URL("https://generativelanguage.googleapis.com"),
   llmTimeoutSeconds: 15,
+  motionThreshold: 6,
+  maxLabelAgeSeconds: 60,
+  llmMaxCallsPerMinute: 12,
 };
 
 const expectNoToken = (text: string): void => {

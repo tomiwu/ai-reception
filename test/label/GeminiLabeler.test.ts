@@ -34,6 +34,9 @@ const baseSettings = (geminiBaseUrl: string, overrides: Partial<Settings> = {}):
   geminiModel: model,
   geminiBaseUrl: new URL(geminiBaseUrl),
   llmTimeoutSeconds: 5,
+  motionThreshold: 6,
+  maxLabelAgeSeconds: 60,
+  llmMaxCallsPerMinute: 12,
   ...overrides,
 });
 
