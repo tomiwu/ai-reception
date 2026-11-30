@@ -187,6 +187,7 @@ describe("TelegramClient", () => {
               data: "ack:visit-1",
               chatId: 111111111,
               messageId: 42,
+              fromName: "Owner",
             },
           },
           { updateId: 10 },

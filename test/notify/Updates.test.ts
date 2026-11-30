@@ -1,0 +1,281 @@
+import { assert, describe, it } from "@effect/vitest";
+import { Deferred, Effect, Fiber, Layer, Logger, Option, Ref, type Scope, Stream } from "effect";
+import { TestClock } from "effect/testing";
+import { type Settings, SettingsConfig } from "../../src/config/Config.js";
+import {
+  TelegramClient,
+  TelegramError,
+  type TelegramClientService,
+  type TelegramUpdate,
+} from "../../src/notify/TelegramClient.js";
+import { ActiveVisit, Updates, UpdatesLive } from "../../src/notify/Updates.js";
+
+const callbackUpdate = (
+  updateId: number,
+  chatId: number,
+  data: string,
+  fromName = "owner",
+): TelegramUpdate => ({
+  updateId,
+  callbackQuery: {
+    id: `cq-${updateId}`,
+    data,
+    chatId,
+    messageId: 1,
+    fromName,
+  },
+});
+
+const testSettings = {
+  telegramChatId: 111111111,
+} as Settings;
+
+const textOf = (message: unknown): string => {
+  if (typeof message === "string") {
+    return message;
+  }
+  if (Array.isArray(message)) {
+    return message.map(String).join(" ");
+  }
+  return String(message);
+};
+
+const recordAnswer =
+  (
+    answers: Ref.Ref<ReadonlyArray<Record<string, unknown>>>,
+  ): TelegramClientService["answerCallbackQuery"] =>
+  (input) =>
+    Ref.update(answers, (items) => [
+      ...items,
+      {
+        callback_query_id: input.callbackQueryId,
+        ...(input.text === undefined ? {} : { text: input.text }),
+      },
+    ]).pipe(Effect.asVoid);
+
+const scriptedClient = (
+  scripts: Ref.Ref<ReadonlyArray<ReadonlyArray<TelegramUpdate>>>,
+  onIdle: (offset: number | undefined) => Effect.Effect<void>,
+  answer: TelegramClientService["answerCallbackQuery"],
+): TelegramClientService => {
+  const index = { current: 0 };
+  return {
+    sendMessage: () => Effect.succeed({ messageId: 1 }),
+    editMessageText: () => Effect.void,
+    answerCallbackQuery: answer,
+    getUpdates: (input) =>
+      Effect.gen(function* () {
+        const list = yield* Ref.get(scripts);
+        const next = list[index.current];
+        index.current += 1;
+        if (next !== undefined) {
+          return next;
+        }
+        yield* onIdle(input.offset);
+        return yield* Effect.never;
+      }),
+  };
+};
+
+const updatesLayer = (client: TelegramClientService, activeVisit: Ref.Ref<Option.Option<string>>) =>
+  UpdatesLive.pipe(
+    Layer.provide(Layer.succeed(TelegramClient, client)),
+    Layer.provide(Layer.succeed(SettingsConfig, testSettings)),
+    Layer.provide(Layer.succeed(ActiveVisit, activeVisit)),
+  );
+
+describe("Updates", () => {
+  it.effect(
+    "emits a valid tap, ignores other chats and bad data, and keeps offset",
+    () =>
+      Effect.gen(function* () {
+        const scripts = yield* Ref.make<ReadonlyArray<ReadonlyArray<TelegramUpdate>>>([
+          [
+            callbackUpdate(1, 222222222, "ack:visit-1", "other"),
+            callbackUpdate(2, testSettings.telegramChatId, "bad"),
+            callbackUpdate(3, testSettings.telegramChatId, "ack:"),
+            callbackUpdate(4, testSettings.telegramChatId, "ack:visit-1"),
+          ],
+        ]);
+        const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
+        const idleOffset = yield* Deferred.make<number | undefined>();
+        const activeVisit = yield* Ref.make(Option.some("visit-1"));
+        const client = scriptedClient(
+          scripts,
+          (offset) => Deferred.succeed(idleOffset, offset).pipe(Effect.asVoid),
+          recordAnswer(answers),
+        );
+
+        const taps = yield* Effect.gen(function* () {
+          const updates = yield* Updates;
+          yield* updates.run.pipe(Effect.forkChild);
+          const collected = yield* updates.taps.pipe(
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          const offset = yield* Deferred.await(idleOffset);
+          assert.strictEqual(offset, 5);
+          return yield* Fiber.join(collected);
+        }).pipe(Effect.provide(updatesLayer(client, activeVisit)));
+
+        assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "owner" }]);
+        const answered = yield* Ref.get(answers);
+        assert.strictEqual(answered.length, 1);
+        assert.strictEqual(answered[0]?.callback_query_id, "cq-4");
+        assert.strictEqual(answered[0]?.text, undefined);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "answers ended text for a tap on another visit and does not emit it",
+    () =>
+      Effect.gen(function* () {
+        const scripts = yield* Ref.make<ReadonlyArray<ReadonlyArray<TelegramUpdate>>>([
+          [
+            callbackUpdate(1, testSettings.telegramChatId, "ack:visit-old"),
+            callbackUpdate(2, testSettings.telegramChatId, "ack:visit-unknown"),
+          ],
+        ]);
+        const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
+        const idleOffset = yield* Deferred.make<number | undefined>();
+        const seen = yield* Ref.make(0);
+        const activeVisit = yield* Ref.make(Option.some("visit-new"));
+        const client = scriptedClient(
+          scripts,
+          (offset) => Deferred.succeed(idleOffset, offset).pipe(Effect.asVoid),
+          recordAnswer(answers),
+        );
+
+        yield* Effect.gen(function* () {
+          const updates = yield* Updates;
+          yield* updates.taps.pipe(
+            Stream.runForEach(() => Ref.update(seen, (count) => count + 1)),
+            Effect.forkChild,
+          );
+          yield* updates.run.pipe(Effect.forkChild);
+          yield* Deferred.await(idleOffset);
+        }).pipe(Effect.provide(updatesLayer(client, activeVisit)));
+
+        const answered = yield* Ref.get(answers);
+        assert.strictEqual(answered.length, 2);
+        assert.strictEqual(answered[0]?.text, "This visit has ended.");
+        assert.strictEqual(answered[1]?.text, "This visit has ended.");
+        assert.strictEqual(yield* Ref.get(seen), 0);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "keeps a tap when answerCallbackQuery fails",
+    () =>
+      Effect.gen(function* () {
+        const scripts = yield* Ref.make<ReadonlyArray<ReadonlyArray<TelegramUpdate>>>([
+          [callbackUpdate(8, testSettings.telegramChatId, "ack:visit-1")],
+        ]);
+        const idleOffset = yield* Deferred.make<number | undefined>();
+        const activeVisit = yield* Ref.make(Option.some("visit-1"));
+        const logs: Array<string> = [];
+        const client = scriptedClient(
+          scripts,
+          (offset) => Deferred.succeed(idleOffset, offset).pipe(Effect.asVoid),
+          () =>
+            Effect.fail(
+              new TelegramError({
+                method: "answerCallbackQuery",
+                status: 500,
+                description: "Temporary error",
+              }),
+            ),
+        );
+
+        const taps = yield* Effect.gen(function* () {
+          const updates = yield* Updates;
+          yield* updates.run.pipe(Effect.forkChild);
+          const collected = yield* updates.taps.pipe(
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          yield* Deferred.await(idleOffset);
+          return yield* Fiber.join(collected);
+        }).pipe(
+          Effect.provide(updatesLayer(client, activeVisit)),
+          Effect.provide(
+            Logger.layer([
+              Logger.make<unknown, void>((options) => {
+                logs.push(textOf(options.message));
+              }),
+            ]),
+          ),
+        );
+
+        assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "owner" }]);
+        assert.strictEqual(
+          logs.some(
+            (line) => line.includes("answerCallbackQuery") && line.includes("Temporary error"),
+          ),
+          true,
+        );
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "logs a getUpdates failure and reads the next poll",
+    () =>
+      Effect.gen(function* () {
+        const calls = yield* Ref.make(0);
+        const logs: Array<string> = [];
+        const activeVisit = yield* Ref.make(Option.some("visit-1"));
+        const client: TelegramClientService = {
+          sendMessage: () => Effect.succeed({ messageId: 1 }),
+          editMessageText: () => Effect.void,
+          answerCallbackQuery: () => Effect.void,
+          getUpdates: () =>
+            Effect.gen(function* () {
+              const n = yield* Ref.updateAndGet(calls, (current) => current + 1);
+              if (n === 1) {
+                return yield* Effect.fail(
+                  new TelegramError({
+                    method: "getUpdates",
+                    status: 500,
+                    description: "Down",
+                  }),
+                );
+              }
+              if (n === 2) {
+                return [callbackUpdate(4, testSettings.telegramChatId, "ack:visit-1")];
+              }
+              return yield* Effect.never;
+            }),
+        };
+
+        const taps = yield* Effect.gen(function* () {
+          const updates = yield* Updates;
+          yield* updates.run.pipe(Effect.forkChild);
+          const collected = yield* updates.taps.pipe(
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(1_000);
+          return yield* Fiber.join(collected);
+        }).pipe(
+          Effect.provide(updatesLayer(client, activeVisit)),
+          Effect.provide(
+            Logger.layer([
+              Logger.make<unknown, void>((options) => {
+                logs.push(textOf(options.message));
+              }),
+            ]),
+          ),
+        );
+
+        assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "owner" }]);
+        assert.strictEqual(
+          logs.some((line) => line.includes("getUpdates") && line.includes("Down")),
+          true,
+        );
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+});
