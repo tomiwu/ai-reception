@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
+import { Option, Schema } from "effect";
 
 export type DigestChallenge = {
   readonly scheme: "Digest";
   readonly realm: string;
   readonly nonce: string;
   readonly opaque: string | undefined;
-  readonly qop: string | undefined;
+  readonly qop: "auth" | undefined;
   readonly algorithm: "MD5" | "SHA-256";
 };
 
@@ -19,103 +20,99 @@ export type DigestParams = {
   readonly cnonce: string;
 };
 
-const quotedValue = /(\w+)="([^"]*)"/g;
+const challengeFields = Schema.Struct({
+  realm: Schema.NonEmptyString,
+  nonce: Schema.NonEmptyString,
+  opaque: Schema.optionalKey(Schema.String),
+  qop: Schema.optionalKey(Schema.String),
+  algorithm: Schema.optionalKey(Schema.String),
+});
 
-const normalizeAlgorithm = (value: string | undefined): "MD5" | "SHA-256" => {
+const decodeChallengeFields = Schema.decodeUnknownOption(challengeFields);
+
+const paramPattern = /(\w+)=(?:"([^"]*)"|([^,\s]+))/g;
+
+const knownKeys = ["realm", "nonce", "opaque", "qop", "algorithm"] as const;
+
+const chooseQop = (value: string | undefined): DigestChallenge["qop"] => {
   if (value === undefined) {
-    return "MD5";
+    return undefined;
   }
-  const upper = value.toUpperCase();
-  if (upper === "SHA-256" || upper === "SHA256") {
-    return "SHA-256";
-  }
-  return "MD5";
+  const offersAuth = value.split(",").some((part) => part.trim().toLowerCase() === "auth");
+  return offersAuth ? "auth" : undefined;
 };
 
-const digestHash = (algorithm: DigestChallenge["algorithm"], input: string): string => {
-  if (algorithm === "SHA-256") {
-    return createHash("sha256").update(input).digest("hex");
-  }
-  return createHash("md5").update(input).digest("hex");
-};
+const normalizeAlgorithm = (value: string | undefined): DigestChallenge["algorithm"] =>
+  value !== undefined && value.toUpperCase().replaceAll("-", "") === "SHA256" ? "SHA-256" : "MD5";
+
+const hash = (algorithm: DigestChallenge["algorithm"], input: string): string =>
+  createHash(algorithm === "SHA-256" ? "sha256" : "md5")
+    .update(input)
+    .digest("hex");
+
+const ncHex = (nc: number): string => nc.toString(16).padStart(8, "0");
 
 export const parseWwwAuthenticate = (header: string): DigestChallenge | undefined => {
   const trimmed = header.trim();
   if (!trimmed.toLowerCase().startsWith("digest")) {
     return undefined;
   }
-  const params: Record<string, string> = {};
-  const body = trimmed.slice(trimmed.indexOf(" ") + 1);
-  for (const match of body.matchAll(quotedValue)) {
-    const key = match[1];
-    const value = match[2];
+  const params: { [key: string]: string } = {};
+  for (const match of trimmed.matchAll(paramPattern)) {
+    const key = match[1]?.toLowerCase();
+    const value = match[2] ?? match[3];
     if (key !== undefined && value !== undefined) {
       params[key] = value;
     }
   }
-  const bareQop = /(?:^|,)\s*qop=([^,\s]+)/i.exec(body);
-  if (bareQop?.[1] !== undefined && params.qop === undefined) {
-    params.qop = bareQop[1].replaceAll('"', "");
+  const picked: { [key: string]: string } = {};
+  for (const key of knownKeys) {
+    const value = params[key];
+    if (value !== undefined) {
+      picked[key] = value;
+    }
   }
-  const bareAlgorithm = /(?:^|,)\s*algorithm=([^,\s]+)/i.exec(body);
-  if (bareAlgorithm?.[1] !== undefined && params.algorithm === undefined) {
-    params.algorithm = bareAlgorithm[1].replaceAll('"', "");
-  }
-  const realm = params.realm;
-  const nonce = params.nonce;
-  if (realm === undefined || nonce === undefined) {
+  const decoded = decodeChallengeFields(picked);
+  if (Option.isNone(decoded)) {
     return undefined;
   }
   return {
     scheme: "Digest",
-    realm,
-    nonce,
-    opaque: params.opaque,
-    qop: params.qop,
-    algorithm: normalizeAlgorithm(params.algorithm),
+    realm: decoded.value.realm,
+    nonce: decoded.value.nonce,
+    opaque: decoded.value.opaque,
+    qop: chooseQop(decoded.value.qop),
+    algorithm: normalizeAlgorithm(decoded.value.algorithm),
   };
 };
 
-const ha1 = (params: DigestParams): string => {
-  const { challenge, username, password } = params;
-  return digestHash(challenge.algorithm, `${username}:${challenge.realm}:${password}`);
-};
-
-const ha2 = (params: DigestParams): string => {
-  const { challenge, method, uri } = params;
-  return digestHash(challenge.algorithm, `${method}:${uri}`);
-};
-
-const responseDigest = (params: DigestParams): string => {
-  const { challenge, nc, cnonce } = params;
-  const ncHex = nc.toString(16).padStart(8, "0");
-  if (challenge.qop === "auth" || challenge.qop === "auth-int") {
-    return digestHash(
-      challenge.algorithm,
-      `${ha1(params)}:${challenge.nonce}:${ncHex}:${cnonce}:${challenge.qop}:${ha2(params)}`,
-    );
-  }
-  return digestHash(challenge.algorithm, `${ha1(params)}:${challenge.nonce}:${ha2(params)}`);
-};
-
 export const buildAuthorization = (params: DigestParams): string => {
-  const { challenge, username, uri, nc, cnonce } = params;
-  const ncHex = nc.toString(16).padStart(8, "0");
+  const { challenge, username, password, method, uri, nc, cnonce } = params;
+  const count = ncHex(nc);
+  const ha1 = hash(challenge.algorithm, `${username}:${challenge.realm}:${password}`);
+  const ha2 = hash(challenge.algorithm, `${method}:${uri}`);
+  const response =
+    challenge.qop === undefined
+      ? hash(challenge.algorithm, `${ha1}:${challenge.nonce}:${ha2}`)
+      : hash(
+          challenge.algorithm,
+          `${ha1}:${challenge.nonce}:${count}:${cnonce}:${challenge.qop}:${ha2}`,
+        );
   const parts = [
     `Digest username="${username}"`,
     `realm="${challenge.realm}"`,
     `nonce="${challenge.nonce}"`,
     `uri="${uri}"`,
-    `response="${responseDigest(params)}"`,
   ];
-  if (challenge.opaque !== undefined) {
-    parts.push(`opaque="${challenge.opaque}"`);
-  }
-  if (challenge.qop !== undefined) {
-    parts.push(`qop=${challenge.qop}`, `nc=${ncHex}`, `cnonce="${cnonce}"`);
-  }
   if (challenge.algorithm !== "MD5") {
     parts.push(`algorithm=${challenge.algorithm}`);
+  }
+  if (challenge.qop !== undefined) {
+    parts.push(`qop=${challenge.qop}`, `nc=${count}`, `cnonce="${cnonce}"`);
+  }
+  parts.push(`response="${response}"`);
+  if (challenge.opaque !== undefined) {
+    parts.push(`opaque="${challenge.opaque}"`);
   }
   return parts.join(", ");
 };

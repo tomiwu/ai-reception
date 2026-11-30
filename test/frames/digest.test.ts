@@ -1,50 +1,112 @@
 import { describe, expect, it } from "@effect/vitest";
-import { buildAuthorization, parseWwwAuthenticate } from "../../src/frames/dahua/digest.js";
+import {
+  buildAuthorization,
+  parseWwwAuthenticate,
+  randomCnonce,
+} from "../../src/frames/dahua/digest.js";
 
-const rfc2617 = {
-  header:
-    'Digest realm="email@example.com", nonce="dcd98b7102dd2f0e8b11d0e6009150c841", opaque="5ccc069c403ebaf9f61e4095f83883e1", qop="auth"',
-  username: "Mufasa",
-  password: "Circle Of Life",
-  method: "GET",
-  uri: "/dir/index.html",
-  nc: 1,
-  cnonce: "0a4f113b",
-  expectedResponse: "afb0fef40a4af1183cdc70c0831d2e8e",
-} as const;
+const rfc2617Header =
+  'Digest realm="testrealm@host.com", qop="auth,auth-int", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", opaque="5ccc069c403ebaf9f0171e9517f40e41"';
+
+const rfc7616Header =
+  'Digest realm="http-auth@example.org", qop="auth, auth-int", algorithm=SHA-256, nonce="7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v", opaque="FQhe/qaU925kfnzjCev0ciny7QMkPqMAFRtzCUYo5tdS"';
 
 describe("digest", () => {
-  it("parses a Digest challenge", () => {
-    const challenge = parseWwwAuthenticate(rfc2617.header);
-    expect(challenge).toEqual({
+  it("parses the RFC 2617 challenge and selects qop=auth", () => {
+    expect(parseWwwAuthenticate(rfc2617Header)).toEqual({
       scheme: "Digest",
-      realm: "email@example.com",
-      nonce: "dcd98b7102dd2f0e8b11d0e6009150c841",
-      opaque: "5ccc069c403ebaf9f61e4095f83883e1",
+      realm: "testrealm@host.com",
+      nonce: "dcd98b7102dd2f0e8b11d0f600bfb0c093",
+      opaque: "5ccc069c403ebaf9f0171e9517f40e41",
       qop: "auth",
       algorithm: "MD5",
     });
   });
 
   it("builds the RFC 2617 Authorization response", () => {
-    const challenge = parseWwwAuthenticate(rfc2617.header);
+    const challenge = parseWwwAuthenticate(rfc2617Header);
+    expect(challenge).toBeDefined();
     if (challenge === undefined) {
-      throw new Error("expected challenge");
+      return;
     }
     const header = buildAuthorization({
       challenge,
-      username: rfc2617.username,
-      password: rfc2617.password,
-      method: rfc2617.method,
-      uri: rfc2617.uri,
-      nc: rfc2617.nc,
-      cnonce: rfc2617.cnonce,
+      username: "Mufasa",
+      password: "Circle Of Life",
+      method: "GET",
+      uri: "/dir/index.html",
+      nc: 1,
+      cnonce: "0a4f113b",
     });
-    expect(header).toContain(`response="${rfc2617.expectedResponse}"`);
     expect(header).toContain('username="Mufasa"');
+    expect(header).toContain('realm="testrealm@host.com"');
+    expect(header).toContain('nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093"');
+    expect(header).toContain('uri="/dir/index.html"');
+    expect(header).toContain("qop=auth,");
+    expect(header).not.toContain("auth-int");
     expect(header).toContain("nc=00000001");
     expect(header).toContain('cnonce="0a4f113b"');
-    const responseMatch = /response="([^"]+)"/.exec(header);
-    expect(responseMatch?.[1]).toBe(rfc2617.expectedResponse);
+    expect(header).toContain('response="6629fae49393a05397450978507c4ef1"');
+    expect(header).toContain('opaque="5ccc069c403ebaf9f0171e9517f40e41"');
+  });
+
+  it("builds the RFC 7616 SHA-256 Authorization response", () => {
+    const challenge = parseWwwAuthenticate(rfc7616Header);
+    expect(challenge).toEqual({
+      scheme: "Digest",
+      realm: "http-auth@example.org",
+      nonce: "7ypf/xlj9XXwfDPEoM4URrv/xwf94BcCAzFZH4GiTo0v",
+      opaque: "FQhe/qaU925kfnzjCev0ciny7QMkPqMAFRtzCUYo5tdS",
+      qop: "auth",
+      algorithm: "SHA-256",
+    });
+    if (challenge === undefined) {
+      return;
+    }
+    const header = buildAuthorization({
+      challenge,
+      username: "Mufasa",
+      password: "Circle of Life",
+      method: "GET",
+      uri: "/dir/index.html",
+      nc: 1,
+      cnonce: "f2/wE4q74E6zIJEtWaHKaf5wv/H5QzzpXusqGemxURZJ",
+    });
+    expect(header).toContain("algorithm=SHA-256");
+    expect(header).toContain("qop=auth,");
+    expect(header).toContain(
+      'response="753927fa0e85d155564e2e272a28d1802ca10daf4496794697cf8db5856cb6c1"',
+    );
+  });
+
+  it("builds a response when the challenge has no qop", () => {
+    const challenge = parseWwwAuthenticate(
+      'Digest realm="testrealm@host.com", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093"',
+    );
+    expect(challenge?.qop).toBeUndefined();
+    if (challenge === undefined) {
+      return;
+    }
+    const header = buildAuthorization({
+      challenge,
+      username: "Mufasa",
+      password: "Circle Of Life",
+      method: "GET",
+      uri: "/dir/index.html",
+      nc: 1,
+      cnonce: "0a4f113b",
+    });
+    expect(header).not.toContain("qop=");
+    expect(header).not.toContain("nc=");
+    expect(header).toContain('response="670fd8c2df070c60b045671b8b24ff02"');
+  });
+
+  it("returns undefined for a non-Digest header", () => {
+    expect(parseWwwAuthenticate('Basic realm="test"')).toBeUndefined();
+  });
+
+  it("builds cnonce from the injected random bytes", () => {
+    const bytes = new Uint8Array([0x0a, 0x4f, 0x11, 0x3b, 0x00, 0x00, 0x00, 0x00]);
+    expect(randomCnonce(() => bytes)).toBe("0a4f113b00000000");
   });
 });

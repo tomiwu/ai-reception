@@ -1,94 +1,144 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Duration, Effect, Fiber, Ref, type Scope, Stream } from "effect";
+import { Effect, Fiber, Queue, Ref, Stream } from "effect";
 import { TestClock, TestConsole } from "effect/testing";
-import { HttpStatus, Timeout, type Frame } from "../../src/frames/FrameSource.js";
+import { type Frame, HttpStatus, Timeout } from "../../src/frames/FrameSource.js";
 import { FrameSourceTest } from "../../src/frames/FrameSourceTest.js";
-import {
-  logFrameCaptureError,
-  makeFrameStream,
-  retryDelayForFailure,
-} from "../../src/frames/frameStream.js";
+import { makeFrameStream } from "../../src/frames/frameStream.js";
 
 const tinyJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+const secretPassword = "example-password";
 
 const frame = (at: number): Frame => ({ jpeg: tinyJpeg, at });
 
-const secretPassword = "example-password";
-
-describe("frameStream", () => {
-  it.effect(
-    "emits frames every FRAME_SECONDS",
-    () =>
-      Effect.gen(function* () {
-        const script = [frame(1), frame(2), frame(3)];
-        const { stream } = yield* makeFrameStream(2).pipe(Effect.provide(FrameSourceTest(script)));
-        const fiber = yield* Effect.forkDetach(Stream.runCollect(stream.pipe(Stream.take(2))));
-        yield* Effect.yieldNow;
-        yield* TestClock.adjust(2_000);
-        const first = yield* Fiber.join(fiber);
-        assert.strictEqual(first.length, 2);
-        assert.strictEqual(first[0]?.at, 1);
-        assert.strictEqual(first[1]?.at, 2);
-      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
-  );
-
-  it("backoff delays match exponential cap", () => {
-    assert.strictEqual(Duration.toMillis(retryDelayForFailure(1)), 1000);
-    assert.strictEqual(Duration.toMillis(retryDelayForFailure(2)), 2000);
-    assert.strictEqual(Duration.toMillis(retryDelayForFailure(3)), 4000);
-    assert.strictEqual(Duration.toMillis(retryDelayForFailure(20)), 60_000);
+const collect = <E>(stream: Stream.Stream<Frame, E>, count: number) =>
+  Effect.gen(function* () {
+    const queue = yield* Queue.unbounded<Frame>();
+    const fiber = yield* stream.pipe(
+      Stream.take(count),
+      Stream.runForEach((item) => Queue.offer(queue, item).pipe(Effect.asVoid)),
+      Effect.forkDetach,
+    );
+    return { queue, fiber };
   });
 
-  it.effect(
-    "retries after errors and recovers",
-    () =>
-      Effect.gen(function* () {
-        const script = [new Timeout({}), frame(10), frame(11)];
-        const { stream, status } = yield* makeFrameStream(2).pipe(
-          Effect.provide(FrameSourceTest(script)),
-        );
-        const collect = yield* Effect.forkDetach(Stream.runCollect(stream.pipe(Stream.take(2))));
-        yield* Effect.yieldNow;
-        yield* TestClock.adjust(1_000);
-        yield* TestClock.adjust(2_000);
-        const frames = yield* Fiber.join(collect);
-        assert.strictEqual(frames.length, 2);
-        const snapshot = yield* Ref.get(status);
-        assert.strictEqual(snapshot.health, "ok");
-        assert.strictEqual(snapshot.lastFrameAt, 11);
-      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+describe("frameStream", () => {
+  it.effect("emits the first frame immediately and the next after FRAME_SECONDS", () =>
+    Effect.gen(function* () {
+      const script = [frame(0), frame(2_000), frame(4_000)];
+      const { stream } = yield* makeFrameStream(2).pipe(Effect.provide(FrameSourceTest(script)));
+      const { queue, fiber } = yield* collect(stream, 2);
+
+      yield* TestClock.adjust(1);
+      assert.strictEqual(yield* Queue.size(queue), 1);
+      yield* TestClock.adjust(1_998);
+      assert.strictEqual(yield* Queue.size(queue), 1);
+      yield* TestClock.adjust(1);
+
+      const frames = [yield* Queue.take(queue), yield* Queue.take(queue)];
+      assert.strictEqual(frames[0]?.at, 0);
+      assert.strictEqual(frames[1]?.at, 2_000);
+      yield* Fiber.join(fiber);
+    }),
   );
 
-  it.effect(
-    "tracks failing status while errors continue",
-    () =>
-      Effect.gen(function* () {
-        const script = [new HttpStatus({ status: 503 }), new HttpStatus({ status: 503 }), frame(5)];
-        const { stream, status } = yield* makeFrameStream(1).pipe(
-          Effect.provide(FrameSourceTest(script)),
-        );
-        const collect = yield* Effect.forkDetach(Stream.runCollect(stream.pipe(Stream.take(1))));
-        yield* Effect.yieldNow;
-        yield* TestClock.adjust(1);
-        const mid = yield* Ref.get(status);
-        assert.strictEqual(mid.health, "failing");
-        assert.strictEqual(mid.lastError?._tag, "HttpStatus");
-        yield* Fiber.interrupt(collect);
-      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  it.effect("waits 1 s, then 2 s, then 4 s before the next frame", () =>
+    Effect.gen(function* () {
+      const script = [new Timeout({}), new Timeout({}), new Timeout({}), frame(9)];
+      const { stream, status } = yield* makeFrameStream(30).pipe(
+        Effect.provide(FrameSourceTest(script)),
+      );
+      const { queue, fiber } = yield* collect(stream, 1);
+
+      yield* TestClock.adjust(999);
+      const early = yield* Ref.get(status);
+      assert.strictEqual(early.status, "failing");
+      assert.strictEqual(early.lastError?._tag, "Timeout");
+      assert.strictEqual(early.lastFrameAt, undefined);
+      assert.strictEqual(yield* Queue.size(queue), 0);
+
+      yield* TestClock.adjust(1);
+      assert.strictEqual(yield* Queue.size(queue), 0);
+      yield* TestClock.adjust(1_999);
+      assert.strictEqual(yield* Queue.size(queue), 0);
+      yield* TestClock.adjust(1);
+      assert.strictEqual(yield* Queue.size(queue), 0);
+      yield* TestClock.adjust(3_999);
+      assert.strictEqual(yield* Queue.size(queue), 0);
+      yield* TestClock.adjust(1);
+
+      const next = yield* Queue.take(queue);
+      assert.strictEqual(next.at, 9);
+      const snapshot = yield* Ref.get(status);
+      assert.strictEqual(snapshot.status, "ok");
+      assert.strictEqual(snapshot.lastFrameAt, 9);
+      assert.strictEqual(snapshot.lastError, undefined);
+      yield* Fiber.join(fiber);
+    }),
   );
 
-  it.effect(
-    "logs never contain the password",
-    () =>
-      Effect.gen(function* () {
-        yield* logFrameCaptureError(new HttpStatus({ status: 500 }));
-        const lines = yield* TestConsole.warnLines;
-        const text = lines.map(String).join("\n");
-        assert.ok(!text.includes(secretPassword));
-      }).pipe(Effect.provide(TestConsole.layer)) as unknown as Effect.Effect<
-        void,
-        never,
-        Scope.Scope
-      >,
+  it.effect("caps backoff at 60 s", () =>
+    Effect.gen(function* () {
+      const script = [
+        new Timeout({}),
+        new Timeout({}),
+        new Timeout({}),
+        new Timeout({}),
+        new Timeout({}),
+        new Timeout({}),
+        new Timeout({}),
+        frame(60),
+      ];
+      const { stream } = yield* makeFrameStream(30).pipe(Effect.provide(FrameSourceTest(script)));
+      const { queue, fiber } = yield* collect(stream, 1);
+
+      yield* TestClock.adjust(122_999);
+      assert.strictEqual(yield* Queue.size(queue), 0);
+      yield* TestClock.adjust(1);
+      assert.strictEqual((yield* Queue.take(queue)).at, 60);
+      yield* Fiber.join(fiber);
+    }),
+  );
+
+  it.effect("resets backoff after a frame", () =>
+    Effect.gen(function* () {
+      const script = [
+        new HttpStatus({ status: 503 }),
+        frame(1),
+        new HttpStatus({ status: 503 }),
+        frame(2),
+      ];
+      const { stream } = yield* makeFrameStream(10).pipe(Effect.provide(FrameSourceTest(script)));
+      const { queue, fiber } = yield* collect(stream, 2);
+
+      yield* TestClock.adjust(1_000);
+      assert.strictEqual((yield* Queue.take(queue)).at, 1);
+      yield* TestClock.adjust(10_000);
+      yield* TestClock.adjust(999);
+      assert.strictEqual(yield* Queue.size(queue), 0);
+      yield* TestClock.adjust(1);
+      assert.strictEqual((yield* Queue.take(queue)).at, 2);
+      yield* Fiber.join(fiber);
+    }),
+  );
+
+  it.effect("logs one failure line and does not include the password", () =>
+    Effect.gen(function* () {
+      const script = [new HttpStatus({ status: 500 }), frame(1)];
+      const { stream } = yield* makeFrameStream(2).pipe(Effect.provide(FrameSourceTest(script)));
+      const { queue, fiber } = yield* collect(stream, 1);
+
+      yield* TestClock.adjust(999);
+      assert.strictEqual(yield* Queue.size(queue), 0);
+      const lines = yield* TestConsole.logLines;
+      const text = lines.map(String).join("\n");
+      assert.strictEqual(
+        text.includes('{"event":"frame_capture_failed","error":"HttpStatus","status":500}'),
+        true,
+      );
+      assert.strictEqual(text.includes(secretPassword), false);
+      yield* TestClock.adjust(1);
+      assert.strictEqual((yield* Queue.take(queue)).at, 1);
+      yield* Fiber.join(fiber);
+    }),
   );
 });
