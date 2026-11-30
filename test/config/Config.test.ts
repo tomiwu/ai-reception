@@ -57,11 +57,9 @@ describe("loadSettings", () => {
         Effect.sync(() => {
           expect(settings.dahuaUrl.href).toBe("http://192.0.2.10/");
           expect(settings.dahuaUser).toBe("service");
-          expect(settings.dahuaCodes).toBe(
-            "StayDetection,WanderDetection,QueueStayDetection,CrossRegionDetection,SmartMotionHuman",
-          );
-          expect(settings.dahuaChannel).toBe(0);
-          expect(settings.detectionMode).toBe("edge");
+          expect(settings.dahuaChannel).toBe(1);
+          expect(settings.frameSeconds).toBe(2);
+          expect(settings.snapshotTimeoutSeconds).toBe(5);
           expect(settings.waitSeconds).toBe(10);
           expect(settings.emptySeconds).toBe(15);
           expect(settings.reminderSeconds).toBe(60);
@@ -79,9 +77,9 @@ describe("loadSettings", () => {
     loadSettings({
       ...validEnv,
       [`${PREFIX}_DAHUA_URL`]: "https://192.0.2.10/cgi",
-      [`${PREFIX}_DAHUA_CODES`]: "StayDetection",
-      [`${PREFIX}_DAHUA_CHANNEL`]: "0",
-      [`${PREFIX}_DETECTION_MODE`]: "fallback",
+      [`${PREFIX}_DAHUA_CHANNEL`]: "2",
+      [`${PREFIX}_FRAME_SECONDS`]: "3",
+      [`${PREFIX}_SNAPSHOT_TIMEOUT_SECONDS`]: "8",
       [`${PREFIX}_WAIT_SECONDS`]: "12",
       [`${PREFIX}_EMPTY_SECONDS`]: "20",
       [`${PREFIX}_REMINDER_SECONDS`]: "30",
@@ -94,9 +92,9 @@ describe("loadSettings", () => {
       Effect.tap((settings) =>
         Effect.sync(() => {
           expect(settings.dahuaUrl.href).toBe("https://192.0.2.10/cgi");
-          expect(settings.dahuaCodes).toBe("StayDetection");
-          expect(settings.dahuaChannel).toBe(0);
-          expect(settings.detectionMode).toBe("fallback");
+          expect(settings.dahuaChannel).toBe(2);
+          expect(settings.frameSeconds).toBe(3);
+          expect(settings.snapshotTimeoutSeconds).toBe(8);
           expect(settings.waitSeconds).toBe(12);
           expect(settings.emptySeconds).toBe(20);
           expect(settings.reminderSeconds).toBe(30);
@@ -199,9 +197,9 @@ describe("loadSettings", () => {
       [`${PREFIX}_DAHUA_URL`]: "http://user:example-password@192.0.2.10",
       [`${PREFIX}_DAHUA_USER`]: "",
       [`${PREFIX}_DAHUA_PASSWORD`]: "",
-      [`${PREFIX}_DAHUA_CODES`]: "",
-      [`${PREFIX}_DAHUA_CHANNEL`]: "",
-      [`${PREFIX}_DETECTION_MODE`]: "EDGE",
+      [`${PREFIX}_DAHUA_CHANNEL`]: "0",
+      [`${PREFIX}_FRAME_SECONDS`]: "0",
+      [`${PREFIX}_SNAPSHOT_TIMEOUT_SECONDS`]: "-1",
       [`${PREFIX}_WAIT_SECONDS`]: "0x10",
       [`${PREFIX}_EMPTY_SECONDS`]: "1e2",
       [`${PREFIX}_REMINDER_SECONDS`]: "0",
@@ -220,16 +218,16 @@ describe("loadSettings", () => {
           }
           expect(err.keys).toEqual([
             `${PREFIX}_DAHUA_CHANNEL`,
-            `${PREFIX}_DAHUA_CODES`,
             `${PREFIX}_DAHUA_PASSWORD`,
             `${PREFIX}_DAHUA_URL`,
             `${PREFIX}_DAHUA_USER`,
-            `${PREFIX}_DETECTION_MODE`,
             `${PREFIX}_EMPTY_SECONDS`,
+            `${PREFIX}_FRAME_SECONDS`,
             `${PREFIX}_HTTP_PORT`,
             `${PREFIX}_LOG_LEVEL`,
             `${PREFIX}_MAX_REMINDERS`,
             `${PREFIX}_REMINDER_SECONDS`,
+            `${PREFIX}_SNAPSHOT_TIMEOUT_SECONDS`,
             `${PREFIX}_TELEGRAM_BOT_TOKEN`,
             `${PREFIX}_TELEGRAM_CHAT_ID`,
             `${PREFIX}_WAIT_SECONDS`,
