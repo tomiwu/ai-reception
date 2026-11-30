@@ -24,6 +24,12 @@ const MessageSchema = Schema.Struct({
 const CallbackQuerySchema = Schema.Struct({
   id: Schema.String,
   data: Schema.optional(Schema.String),
+  from: Schema.optional(
+    Schema.Struct({
+      first_name: Schema.String,
+      username: Schema.optional(Schema.String),
+    }),
+  ),
   message: Schema.optional(
     Schema.Struct({
       message_id: Schema.Number,
@@ -128,6 +134,7 @@ export type EditMessageTextInput = {
 
 export type AnswerCallbackQueryInput = {
   readonly callbackQueryId: string;
+  readonly text?: string;
 };
 
 export type GetUpdatesInput = {
@@ -139,6 +146,7 @@ export type CallbackQuery = {
   readonly data?: string;
   readonly chatId?: number;
   readonly messageId?: number;
+  readonly fromName?: string;
 };
 
 export type TelegramUpdate = {
@@ -146,12 +154,25 @@ export type TelegramUpdate = {
   readonly callbackQuery?: CallbackQuery;
 };
 
+const tapFromName = (query: CallbackQueryBody): string | undefined => {
+  const from = query.from;
+  if (from === undefined) {
+    return undefined;
+  }
+  if (from.username !== undefined && from.username.length > 0) {
+    return from.username;
+  }
+  return from.first_name;
+};
+
 const callbackQueryFrom = (query: CallbackQueryBody): CallbackQuery => {
   const message = query.message;
+  const fromName = tapFromName(query);
   return {
     id: query.id,
     ...(query.data === undefined ? {} : { data: query.data }),
     ...(message === undefined ? {} : { messageId: message.message_id, chatId: message.chat.id }),
+    ...(fromName === undefined ? {} : { fromName }),
   };
 };
 
@@ -323,7 +344,10 @@ const makeTelegramClient = (
       answerCallbackQuery: (input) =>
         callMethod(
           "answerCallbackQuery",
-          { callback_query_id: input.callbackQueryId },
+          {
+            callback_query_id: input.callbackQueryId,
+            ...(input.text === undefined ? {} : { text: input.text }),
+          },
           Schema.decodeUnknownEffect(Schema.Boolean),
         ).pipe(Effect.asVoid),
 
