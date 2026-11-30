@@ -10,6 +10,7 @@ import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
 import { GatedLabelerLive } from "../../src/label/GatedLabeler.ts";
 import { LabelerTimeout } from "../../src/label/Labeler.ts";
+import { LabelStoreLive } from "../../src/label/LabelStore.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
 
 const settings: Settings = {
@@ -20,6 +21,7 @@ const settings: Settings = {
   telegramChatId: 111111111,
   guestZone: { _tag: "Rect", x: 0, y: 0, w: 1, h: 1 },
   geminiApiKey: Redacted.make("example-gemini-key"),
+  labelStore: "off",
 };
 
 const grayJpeg = (fill: number) =>
@@ -42,6 +44,7 @@ describe("runFramePipeline", () => {
       ];
       const layers = Layer.mergeAll(
         ImageOpsLive,
+        LabelStoreLive,
         GatedLabelerLive.pipe(
           Layer.provide(
             LabelerTest([

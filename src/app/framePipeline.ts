@@ -4,6 +4,7 @@ import type { Zone, ZoneShape } from "../core/zones.ts";
 import type { Frame, FrameSourceError } from "../frames/FrameSource.ts";
 import { ImageOps } from "../frames/ImageOps.ts";
 import { GatedLabeler } from "../label/GatedLabeler.ts";
+import { LabelStore } from "../label/LabelStore.ts";
 import { ReceptionStateService } from "./ReceptionStateService.ts";
 
 const zoneShapes = (
@@ -41,11 +42,25 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
     const settings = yield* SettingsConfig;
     const labeler = yield* GatedLabeler;
     const reception = yield* ReceptionStateService;
+    const labelStore = yield* LabelStore;
+
+    const storeZones =
+      settings.staffZone === undefined
+        ? { guest: settings.guestZone }
+        : { guest: settings.guestZone, staff: settings.staffZone };
 
     const processFrame = (frame: Frame) =>
       Effect.gen(function* () {
         const crops = yield* cropZones(settings, frame);
-        const labels = yield* labeler.label(crops);
+        const outcome = yield* labeler.label(crops);
+        const labels = outcome.labels;
+        yield* labelStore.save({
+          frame,
+          crops,
+          labels,
+          gate: outcome.gate,
+          zones: storeZones,
+        });
         // The gated labeler can give old labels again. The frame time moves the debounce on.
         yield* reception.observe(labels.map((label) => ({ ...label, at: frame.at })));
       }).pipe(

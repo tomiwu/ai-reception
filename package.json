@@ -19,6 +19,7 @@
     "dev": "node src/main.ts",
     "live": "node --env-file=${AI_RECEPTION_ENV_FILE:-.env} src/main.ts",
     "probe": "node --env-file=${AI_RECEPTION_ENV_FILE:-.env} src/probe.ts",
+    "label-stats": "node --env-file=${AI_RECEPTION_ENV_FILE:-.env} src/label/labelStats.ts",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run test:coverage && npm run build"
   },
   "dependencies": {

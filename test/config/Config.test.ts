@@ -90,6 +90,11 @@ describe("loadSettings", () => {
           expect(settings.occupiedFrames).toBe(2);
           expect(settings.emptyFrames).toBe(2);
           expect(settings.minConfidence).toBe(0.5);
+          expect(settings.dataDir).toBe("./data");
+          expect(settings.labelStore).toBe("all");
+          expect(settings.labelStoreDays).toBe(30);
+          expect(settings.frameStoreDays).toBe(7);
+          expect(settings.dataMaxGb).toBe(20);
         }),
       ),
     ),

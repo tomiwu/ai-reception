@@ -172,6 +172,25 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(0.5)),
   ),
+  dataDir: Schema.NonEmptyString.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("./data")),
+  ),
+  labelStore: Schema.Literals(["all", "labelled", "off"] as const).pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("all" as const)),
+  ),
+  labelStoreDays: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(30)),
+  ),
+  frameStoreDays: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(7)),
+  ),
+  dataMaxGb: positiveInt.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed(20))),
+  // Tests may set this directly. It is not loaded from the environment.
+  dataMaxBytes: positiveInt.pipe(Schema.optional),
 };
 
 export const SettingsSchema = Schema.Struct(settingsShape);
@@ -207,7 +226,12 @@ const fieldSuffix = {
   occupiedFrames: "OCCUPIED_FRAMES",
   emptyFrames: "EMPTY_FRAMES",
   minConfidence: "MIN_CONFIDENCE",
-} as const satisfies Record<keyof typeof settingsShape, string>;
+  dataDir: "DATA_DIR",
+  labelStore: "LABEL_STORE",
+  labelStoreDays: "LABEL_STORE_DAYS",
+  frameStoreDays: "FRAME_STORE_DAYS",
+  dataMaxGb: "DATA_MAX_GB",
+} as const satisfies Record<Exclude<keyof typeof settingsShape, "dataMaxBytes">, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));
 

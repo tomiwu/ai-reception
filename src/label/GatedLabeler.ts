@@ -1,11 +1,22 @@
 import { Clock, Context, Effect, Layer, Ref, Semaphore } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
-import { decide, emptyGateState, type GateState, remember } from "../core/motionGate.ts";
+import {
+  decide,
+  emptyGateState,
+  type GateDecisionReason,
+  type GateState,
+  remember,
+} from "../core/motionGate.ts";
 import { emptyRateLimitState, type RateLimitState, tryTake } from "../core/rateLimit.ts";
 import type { ZoneCrop } from "../frames/ImageOps.ts";
 import { Labeler, type LabelerError, LabelerRateLimited, type ZoneLabel } from "./Labeler.ts";
 
 export type GatedZoneLabel = ZoneLabel & { readonly reused: boolean };
+
+export type GatedLabelOutcome = {
+  readonly labels: ReadonlyArray<GatedZoneLabel>;
+  readonly gate: { readonly reason: GateDecisionReason };
+};
 
 type GatedState = {
   readonly gate: GateState;
@@ -26,7 +37,7 @@ export class GatedLabeler extends Context.Service<
   {
     readonly label: (
       crops: ReadonlyArray<ZoneCrop>,
-    ) => Effect.Effect<ReadonlyArray<GatedZoneLabel>, LabelerError>;
+    ) => Effect.Effect<GatedLabelOutcome, LabelerError>;
   }
 >()("GatedLabeler") {}
 
@@ -54,12 +65,14 @@ export const makeGatedLabeler = () =>
       const reuseOrFail = (
         fresh: ReadonlyArray<ZoneLabel> | undefined,
         error: LabelerError,
-      ): Effect.Effect<ReadonlyArray<GatedZoneLabel>, LabelerError> =>
-        fresh === undefined ? Effect.fail(error) : Effect.succeed(withReused(fresh, true));
+      ): Effect.Effect<GatedLabelOutcome, LabelerError> =>
+        fresh === undefined
+          ? Effect.fail(error)
+          : Effect.succeed({ labels: withReused(fresh, true), gate: { reason: "unchanged" } });
 
       const label = (
         crops: ReadonlyArray<ZoneCrop>,
-      ): Effect.Effect<ReadonlyArray<GatedZoneLabel>, LabelerError> =>
+      ): Effect.Effect<GatedLabelOutcome, LabelerError> =>
         lock.withPermit(
           Effect.gen(function* () {
             const now = yield* Clock.currentTimeMillis;
@@ -69,8 +82,9 @@ export const makeGatedLabeler = () =>
                 ? state.last.labels
                 : undefined;
 
-            if (fresh !== undefined && !decide(state.gate, crops, now, gateSettings).call) {
-              return withReused(fresh, true);
+            const decision = decide(state.gate, crops, now, gateSettings);
+            if (fresh !== undefined && !decision.call) {
+              return { labels: withReused(fresh, true), gate: { reason: decision.reason } };
             }
 
             const take = tryTake(state.rateLimit, now, maxCallsPerMinute);
@@ -92,7 +106,10 @@ export const makeGatedLabeler = () =>
                   last: { labels, at: now },
                 })),
               ),
-              Effect.map((labels) => withReused(labels, false)),
+              Effect.map((labels) => ({
+                labels: withReused(labels, false),
+                gate: { reason: decision.reason },
+              })),
               Effect.catch((error) => reuseOrFail(fresh, error)),
             );
           }),

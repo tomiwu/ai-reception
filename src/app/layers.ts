@@ -4,6 +4,7 @@ import { SettingsConfig } from "../config/Config.ts";
 import { makeDahuaSnapshotSource } from "../frames/dahua/DahuaSnapshotSource.ts";
 import { ImageOpsLive } from "../frames/ImageOps.ts";
 import { GatedLabelerLive } from "../label/GatedLabeler.ts";
+import { LabelStoreLive } from "../label/LabelStore.ts";
 import { GeminiLabelerLive } from "../label/gemini/GeminiLabeler.ts";
 import type { Labeler } from "../label/Labeler.ts";
 import { type LlmUsage, LlmUsageLive } from "../label/LlmUsage.ts";
@@ -41,6 +42,7 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
   );
   return Layer.mergeAll(
     ImageOpsLive,
+    LabelStoreLive,
     ReceptionStateLive,
     makeDahuaSnapshotSource(),
     GatedLabelerLive.pipe(Layer.provide(options.labelerLayer ?? GeminiLabelerLive)),

@@ -4,6 +4,7 @@ import type { VisitSettings } from "../core/visit.ts";
 import { encodeZoneShape } from "../core/zones.ts";
 import { makeFrameStream } from "../frames/frameStream.ts";
 import { LlmUsage } from "../label/LlmUsage.ts";
+import { labelStoreRetention } from "../label/LabelStore.ts";
 import { runFramePipeline } from "./framePipeline.ts";
 import { runReception } from "./reception.ts";
 import { ReceptionStateService } from "./ReceptionStateService.ts";
@@ -59,6 +60,7 @@ export const runService = Effect.gen(function* () {
       logReceptionChanges,
       logLlmUsage,
       runFramePipeline(stream),
+      labelStoreRetention,
       runReception({ settings: visitSettingsFrom(settings), occupancy }),
     ],
     { concurrency: "unbounded", discard: true },
