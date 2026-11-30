@@ -162,6 +162,16 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(12)),
   ),
+  occupiedFrames: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(2)),
+  ),
+  emptyFrames: positiveInt.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed(2))),
+  minConfidence: Schema.FiniteFromString.pipe(
+    Schema.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(0.5)),
+  ),
 };
 
 export const SettingsSchema = Schema.Struct(settingsShape);
@@ -194,6 +204,9 @@ const fieldSuffix = {
   motionThreshold: "MOTION_THRESHOLD",
   maxLabelAgeSeconds: "MAX_LABEL_AGE_SECONDS",
   llmMaxCallsPerMinute: "LLM_MAX_CALLS_PER_MINUTE",
+  occupiedFrames: "OCCUPIED_FRAMES",
+  emptyFrames: "EMPTY_FRAMES",
+  minConfidence: "MIN_CONFIDENCE",
 } as const satisfies Record<keyof typeof settingsShape, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));
