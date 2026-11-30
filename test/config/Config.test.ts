@@ -84,6 +84,9 @@ describe("loadSettings", () => {
           expect(settings.geminiModel).toBe("gemini-flash-lite-latest");
           expect(settings.geminiBaseUrl?.href).toBe("https://generativelanguage.googleapis.com/");
           expect(settings.llmTimeoutSeconds).toBe(15);
+          expect(settings.occupiedFrames).toBe(2);
+          expect(settings.emptyFrames).toBe(2);
+          expect(settings.minConfidence).toBe(0.5);
         }),
       ),
     ),
@@ -192,6 +195,32 @@ describe("loadSettings", () => {
         }),
       ),
     ),
+  );
+
+  it.effect("reads the occupancy keys and rejects a confidence over 1", () =>
+    Effect.gen(function* () {
+      const settings = yield* loadSettings({
+        ...validEnv,
+        [`${PREFIX}_OCCUPIED_FRAMES`]: "3",
+        [`${PREFIX}_EMPTY_FRAMES`]: "4",
+        [`${PREFIX}_MIN_CONFIDENCE`]: "0.7",
+      });
+      expect(settings.occupiedFrames).toBe(3);
+      expect(settings.emptyFrames).toBe(4);
+      expect(settings.minConfidence).toBe(0.7);
+
+      const err = yield* Effect.flip(
+        loadSettings({
+          ...validEnv,
+          [`${PREFIX}_MIN_CONFIDENCE`]: "1.5",
+          [`${PREFIX}_OCCUPIED_FRAMES`]: "0",
+        }),
+      );
+      expect(ConfigError.is(err) ? err.keys : []).toEqual([
+        `${PREFIX}_MIN_CONFIDENCE`,
+        `${PREFIX}_OCCUPIED_FRAMES`,
+      ]);
+    }),
   );
 
   it.effect("parses an optional staff zone polygon", () =>
