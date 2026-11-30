@@ -65,6 +65,7 @@ describe("loadSettings", () => {
           expect(settings.reminderSeconds).toBe(60);
           expect(settings.maxReminders).toBe(5);
           expect(settings.telegramChatId).toBe(111111111);
+          expect(settings.tz).toBe("Europe/Warsaw");
           expect(settings.httpPort).toBe(8080);
           expect(settings.logLevel).toBe("info");
         }),
@@ -84,6 +85,7 @@ describe("loadSettings", () => {
       [`${PREFIX}_REMINDER_SECONDS`]: "30",
       [`${PREFIX}_MAX_REMINDERS`]: "3",
       [`${PREFIX}_TELEGRAM_CHAT_ID`]: "-100",
+      [`${PREFIX}_TZ`]: "UTC",
       [`${PREFIX}_HTTP_PORT`]: "65535",
       [`${PREFIX}_LOG_LEVEL`]: "warning",
     }).pipe(
@@ -98,6 +100,7 @@ describe("loadSettings", () => {
           expect(settings.reminderSeconds).toBe(30);
           expect(settings.maxReminders).toBe(3);
           expect(settings.telegramChatId).toBe(-100);
+          expect(settings.tz).toBe("UTC");
           expect(settings.httpPort).toBe(65535);
           expect(settings.logLevel).toBe("warning");
         }),
@@ -123,6 +126,26 @@ describe("loadSettings", () => {
           ]);
           expect(err.message).toBe(`Invalid settings: ${err.keys.join(", ")}`);
           expectNoSecret(err.message);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("rejects a time zone that is not an IANA name", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_TZ`]: "Not/AZone",
+    }).pipe(
+      Effect.flip,
+      Effect.tap((err) =>
+        Effect.sync(() => {
+          expect(ConfigError.is(err)).toBe(true);
+          if (!ConfigError.is(err)) {
+            return;
+          }
+          expect(err.keys).toEqual([`${PREFIX}_TZ`]);
+          expectNoSecret(err.message);
+          expectNoSecret(String(err));
         }),
       ),
     ),
