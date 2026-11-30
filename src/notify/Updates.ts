@@ -37,9 +37,9 @@ type ParsedTap = {
   readonly from: string;
 };
 
-const parsedTap = (update: TelegramUpdate, chatId: number): ParsedTap | undefined => {
+const parsedTap = (update: TelegramUpdate, chatIds: ReadonlySet<number>): ParsedTap | undefined => {
   const query = update.callbackQuery;
-  if (query === undefined || query.chatId !== chatId) {
+  if (query === undefined || query.chatId === undefined || !chatIds.has(query.chatId)) {
     return undefined;
   }
   const visitId = parseAckVisitId(query.data);
@@ -62,14 +62,24 @@ const answerTap = (client: TelegramClientService, callbackQueryId: string, text?
     })
     .pipe(Effect.catchTag("TelegramError", logTelegramFailure));
 
+const logUnknownChat = (chatId: number, fromFirstName: string) =>
+  Effect.logInfo(`telegram_unknown_chat chat_id=${String(chatId)} first_name=${fromFirstName}`);
+
 const handleUpdate = (
   update: TelegramUpdate,
-  chatId: number,
+  chatIds: ReadonlySet<number>,
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
 ): Effect.Effect<ButtonTap | undefined> =>
   Effect.gen(function* () {
-    const tap = parsedTap(update, chatId);
+    const unknown = update.unknownChatMessage;
+    if (unknown !== undefined) {
+      if (!chatIds.has(unknown.chatId)) {
+        yield* logUnknownChat(unknown.chatId, unknown.fromFirstName);
+      }
+      return undefined;
+    }
+    const tap = parsedTap(update, chatIds);
     if (tap === undefined) {
       return undefined;
     }
@@ -85,7 +95,7 @@ const handleUpdate = (
 const pollLoop = (
   offsetRef: Ref.Ref<number | undefined>,
   out: Queue.Enqueue<ButtonTap>,
-  chatId: number,
+  chatIds: ReadonlySet<number>,
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
 ): Effect.Effect<never, never, never> =>
@@ -104,7 +114,7 @@ const pollLoop = (
         );
       for (const update of updates) {
         yield* Ref.set(offsetRef, update.updateId + 1);
-        const tap = yield* handleUpdate(update, chatId, activeVisit, client);
+        const tap = yield* handleUpdate(update, chatIds, activeVisit, client);
         if (tap !== undefined) {
           yield* Queue.offer(out, tap);
         }
@@ -124,7 +134,8 @@ export const UpdatesLive: Layer.Layer<
     const activeVisit = yield* ActiveVisit;
     const offsetRef = yield* Ref.make<number | undefined>(undefined);
     const out = yield* Queue.unbounded<ButtonTap>();
-    const run = pollLoop(offsetRef, out, settings.telegramChatId, activeVisit, client);
+    const chatIds = new Set(settings.telegramChatIds);
+    const run = pollLoop(offsetRef, out, chatIds, activeVisit, client);
 
     return {
       taps: Stream.fromQueue(out),

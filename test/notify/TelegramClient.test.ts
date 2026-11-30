@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Fiber, Layer, Redacted } from "effect";
+import { Effect, Fiber, Layer, Logger, Redacted } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
@@ -22,7 +22,7 @@ const testSettings: Settings = {
   reminderSeconds: 60,
   maxReminders: 5,
   telegramBotToken: Redacted.make(secretToken),
-  telegramChatId: 111111111,
+  telegramChatIds: [111111111],
   tz: "UTC",
   httpPort: 8080,
   logLevel: "info",
@@ -214,7 +214,7 @@ describe("TelegramClient", () => {
         >;
         expect(getUpdatesBody.timeout).toBe(30);
         expect(getUpdatesBody.offset).toBe(10);
-        expect(getUpdatesBody.allowed_updates).toEqual(["callback_query"]);
+        expect(getUpdatesBody.allowed_updates).toEqual(["callback_query", "message"]);
       }),
     ),
   );
@@ -401,6 +401,79 @@ describe("TelegramClient", () => {
           expectNoToken(JSON.stringify(error));
         }
         expect(fake.requests).toHaveLength(1);
+      }),
+    ),
+  );
+
+  it.effect("sends sendMessage to every configured chat and edits each copy", () =>
+    withFake((fake) =>
+      Effect.gen(function* () {
+        const twoChatSettings = { ...testSettings, telegramChatIds: [111111111, 222222222] };
+        const layer = makeTelegramClientLayer(fake.baseUrl).pipe(
+          Layer.provide(Layer.succeed(SettingsConfig, twoChatSettings)),
+          Layer.provide(FetchHttpClient.layer),
+        );
+        fake.setScripts([
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 10 } } },
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 20 } } },
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 10 } } },
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 20 } } },
+        ]);
+        const message = yield* Effect.gen(function* () {
+          const client = yield* TelegramClient;
+          const sent = yield* client.sendMessage({ text: "Wait." });
+          yield* client.editMessageText({ messageId: sent.messageId, text: "Serving." });
+          return sent;
+        }).pipe(Effect.provide(layer));
+        expect(message.messageId).toBe(10);
+        const bodies = fake.requests.map(
+          (request) => JSON.parse(request.body ?? "{}") as Record<string, unknown>,
+        );
+        expect(bodies[0]?.chat_id).toBe(111111111);
+        expect(bodies[1]?.chat_id).toBe(222222222);
+        expect(bodies[2]?.chat_id).toBe(111111111);
+        expect(bodies[2]?.message_id).toBe(10);
+        expect(bodies[3]?.chat_id).toBe(222222222);
+        expect(bodies[3]?.message_id).toBe(20);
+      }),
+    ),
+  );
+
+  it.effect("logs one failure in a secondary chat and still sends to the main chat", () =>
+    withFake((fake) =>
+      Effect.gen(function* () {
+        const twoChatSettings = { ...testSettings, telegramChatIds: [111111111, 222222222] };
+        const layer = makeTelegramClientLayer(fake.baseUrl).pipe(
+          Layer.provide(Layer.succeed(SettingsConfig, twoChatSettings)),
+          Layer.provide(FetchHttpClient.layer),
+        );
+        const logs: Array<string> = [];
+        fake.setScripts([
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 1 } } },
+          {
+            kind: "json",
+            status: 400,
+            body: { ok: false, error_code: 400, description: "Bad chat" },
+          },
+        ]);
+        const message = yield* Effect.gen(function* () {
+          const client = yield* TelegramClient;
+          return yield* client.sendMessage({ text: "Hi" });
+        }).pipe(
+          Effect.provide(layer),
+          Effect.provide(
+            Logger.layer([
+              Logger.make<unknown, void>((options) => {
+                logs.push(String(options.message));
+              }),
+            ]),
+          ),
+        );
+        expect(message.messageId).toBe(1);
+        expect(fake.requests).toHaveLength(2);
+        expect(logs.some((line) => line.includes("sendMessage") && line.includes("Bad chat"))).toBe(
+          true,
+        );
       }),
     ),
   );

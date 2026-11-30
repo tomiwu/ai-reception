@@ -19,7 +19,7 @@ const testSettings: Settings = {
   reminderSeconds: 60,
   maxReminders: 5,
   telegramBotToken: Redacted.make("123456:example-token"),
-  telegramChatId: 111111111,
+  telegramChatIds: [111111111],
   tz: "UTC",
   httpPort: 8080,
   logLevel: "info",
@@ -83,6 +83,51 @@ describe("Notifier", () => {
       expect(serving.chat_id).toBe(111111111);
       expect(serving.message_id).toBe(100);
       expect(serving.text).toBe("Serving.");
+      yield* Effect.promise(() => fake.close());
+    }),
+  );
+
+  it.effect("sendWait, sendReminder and edit go to every configured chat", () =>
+    Effect.gen(function* () {
+      const fake = yield* Effect.promise(() => startFakeTelegramServer());
+      const twoChats = { ...testSettings, telegramChatIds: [111111111, 222222222] };
+      const settingsLayer = Layer.succeed(SettingsConfig, twoChats);
+      const layers = NotifierLive.pipe(
+        Layer.provide(
+          makeTelegramClientLayer(fake.baseUrl).pipe(
+            Layer.provide(settingsLayer),
+            Layer.provide(FetchHttpClient.layer),
+          ),
+        ),
+        Layer.provide(settingsLayer),
+        Layer.provide(notifierSupportLayers),
+      );
+      fake.setScripts([
+        { kind: "json", status: 200, body: { ok: true, result: { message_id: 10 } } },
+        { kind: "json", status: 200, body: { ok: true, result: { message_id: 20 } } },
+        { kind: "json", status: 200, body: { ok: true, result: { message_id: 30 } } },
+        { kind: "json", status: 200, body: { ok: true, result: { message_id: 40 } } },
+        { kind: "json", status: 200, body: { ok: true, result: { message_id: 10 } } },
+        { kind: "json", status: 200, body: { ok: true, result: { message_id: 20 } } },
+      ]);
+      yield* Effect.gen(function* () {
+        const notifier = yield* Notifier;
+        yield* notifier.sendWait(visit);
+        yield* notifier.sendReminder(visit, 1, 70);
+        yield* notifier.edit(visit, { _tag: "Serving" });
+      }).pipe(Effect.provide(layers));
+      const sends = fake.requests
+        .filter((request) => request.method === "sendMessage")
+        .map((request) => JSON.parse(request.body ?? "{}") as Record<string, unknown>);
+      expect(sends).toHaveLength(4);
+      expect(sends.map((body) => body.chat_id).sort()).toEqual([
+        111111111, 111111111, 222222222, 222222222,
+      ]);
+      const edits = fake.requests
+        .filter((request) => request.method === "editMessageText")
+        .map((request) => JSON.parse(request.body ?? "{}") as Record<string, unknown>);
+      expect(edits).toHaveLength(2);
+      expect(edits.map((body) => body.chat_id).sort()).toEqual([111111111, 222222222]);
       yield* Effect.promise(() => fake.close());
     }),
   );

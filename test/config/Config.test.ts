@@ -68,7 +68,7 @@ describe("loadSettings", () => {
           expect(settings.emptySeconds).toBe(15);
           expect(settings.reminderSeconds).toBe(60);
           expect(settings.maxReminders).toBe(5);
-          expect(settings.telegramChatId).toBe(111111111);
+          expect(settings.telegramChatIds).toEqual([111111111]);
           expect(settings.tz).toBe("Europe/Warsaw");
           expect(settings.httpPort).toBe(8080);
           expect(settings.logLevel).toBe("info");
@@ -96,6 +96,19 @@ describe("loadSettings", () => {
           expect(settings.frameStoreDays).toBe(7);
           expect(settings.dataMaxGb).toBe(20);
           expect(settings.telegramSnapshot).toBe("off");
+        }),
+      ),
+    ),
+  );
+
+  it.effect("reads a comma-separated list of Telegram chat ids", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_TELEGRAM_CHAT_ID`]: "111111111,222222222",
+    }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.telegramChatIds).toEqual([111111111, 222222222]);
         }),
       ),
     ),
@@ -130,7 +143,7 @@ describe("loadSettings", () => {
           expect(settings.emptySeconds).toBe(20);
           expect(settings.reminderSeconds).toBe(30);
           expect(settings.maxReminders).toBe(3);
-          expect(settings.telegramChatId).toBe(-100);
+          expect(settings.telegramChatIds).toEqual([-100]);
           expect(settings.tz).toBe("UTC");
           expect(settings.httpPort).toBe(65535);
           expect(settings.logLevel).toBe("warning");

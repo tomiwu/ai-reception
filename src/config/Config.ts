@@ -124,7 +124,32 @@ const settingsShape = {
     Schema.withDecodingDefaultType(Effect.succeed(5)),
   ),
   telegramBotToken: secret("telegramBotToken"),
-  telegramChatId: anyInt,
+  telegramChatIds: Schema.NonEmptyString.pipe(
+    Schema.decodeTo(Schema.Array(anyInt), {
+      decode: SchemaGetter.transformEffect((text: string) =>
+        Effect.gen(function* () {
+          const segments = text
+            .split(",")
+            .map((part) => part.trim())
+            .filter((part) => part.length > 0);
+          if (segments.length === 0) {
+            return yield* Effect.fail(
+              new SchemaIssue.InvalidValue({ message: "Expected at least one Telegram chat id" }),
+            );
+          }
+          for (const segment of segments) {
+            yield* Schema.decodeUnknownEffect(anyInt)(segment).pipe(
+              Effect.mapError(
+                () => new SchemaIssue.InvalidValue({ message: "Expected a Telegram chat id" }),
+              ),
+            );
+          }
+          return segments;
+        }),
+      ),
+      encode: SchemaGetter.transform((segments: ReadonlyArray<string>) => segments.join(",")),
+    }),
+  ),
   tz: timeZoneName.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed("Europe/Warsaw")),
@@ -215,7 +240,7 @@ const fieldSuffix = {
   reminderSeconds: "REMINDER_SECONDS",
   maxReminders: "MAX_REMINDERS",
   telegramBotToken: "TELEGRAM_BOT_TOKEN",
-  telegramChatId: "TELEGRAM_CHAT_ID",
+  telegramChatIds: "TELEGRAM_CHAT_ID",
   tz: "TZ",
   httpPort: "HTTP_PORT",
   logLevel: "LOG_LEVEL",

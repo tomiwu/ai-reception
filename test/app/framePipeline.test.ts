@@ -19,7 +19,7 @@ const settings: Settings = {
   dahuaUser: "service",
   dahuaPassword: Redacted.make("example-password"),
   telegramBotToken: Redacted.make("123456:example-token"),
-  telegramChatId: 111111111,
+  telegramChatIds: [111111111],
   guestZone: { _tag: "Rect", x: 0, y: 0, w: 1, h: 1 },
   geminiApiKey: Redacted.make("example-gemini-key"),
   labelStore: "off",

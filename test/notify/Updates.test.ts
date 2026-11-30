@@ -26,9 +26,11 @@ const callbackUpdate = (
   },
 });
 
+const mainChatId = 111111111;
+
 const testSettings = {
-  telegramChatId: 111111111,
-} as Settings;
+  telegramChatIds: [mainChatId],
+} as unknown as Settings;
 
 const textOf = (message: unknown): string => {
   if (typeof message === "string") {
@@ -94,9 +96,9 @@ describe("Updates", () => {
         const scripts = yield* Ref.make<ReadonlyArray<ReadonlyArray<TelegramUpdate>>>([
           [
             callbackUpdate(1, 222222222, "ack:visit-1", "other"),
-            callbackUpdate(2, testSettings.telegramChatId, "bad"),
-            callbackUpdate(3, testSettings.telegramChatId, "ack:"),
-            callbackUpdate(4, testSettings.telegramChatId, "ack:visit-1"),
+            callbackUpdate(2, mainChatId, "bad"),
+            callbackUpdate(3, mainChatId, "ack:"),
+            callbackUpdate(4, mainChatId, "ack:visit-1"),
           ],
         ]);
         const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
@@ -135,8 +137,8 @@ describe("Updates", () => {
       Effect.gen(function* () {
         const scripts = yield* Ref.make<ReadonlyArray<ReadonlyArray<TelegramUpdate>>>([
           [
-            callbackUpdate(1, testSettings.telegramChatId, "ack:visit-old"),
-            callbackUpdate(2, testSettings.telegramChatId, "ack:visit-unknown"),
+            callbackUpdate(1, mainChatId, "ack:visit-old"),
+            callbackUpdate(2, mainChatId, "ack:visit-unknown"),
           ],
         ]);
         const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
@@ -172,7 +174,7 @@ describe("Updates", () => {
     () =>
       Effect.gen(function* () {
         const scripts = yield* Ref.make<ReadonlyArray<ReadonlyArray<TelegramUpdate>>>([
-          [callbackUpdate(8, testSettings.telegramChatId, "ack:visit-1")],
+          [callbackUpdate(8, mainChatId, "ack:visit-1")],
         ]);
         const idleOffset = yield* Deferred.make<number | undefined>();
         const activeVisit = yield* Ref.make(Option.some("visit-1"));
@@ -247,7 +249,7 @@ describe("Updates", () => {
                 );
               }
               if (n === 2) {
-                return [callbackUpdate(4, testSettings.telegramChatId, "ack:visit-1")];
+                return [callbackUpdate(4, mainChatId, "ack:visit-1")];
               }
               return yield* Effect.never;
             }),
@@ -278,6 +280,131 @@ describe("Updates", () => {
         assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "owner" }]);
         assert.strictEqual(
           logs.some((line) => line.includes("getUpdates") && line.includes("Down")),
+          true,
+        );
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "accepts a tap from a second configured chat",
+    () =>
+      Effect.gen(function* () {
+        const secondChatId = 222222222;
+        const scripts = yield* Ref.make<ReadonlyArray<ReadonlyArray<TelegramUpdate>>>([
+          [callbackUpdate(5, secondChatId, "ack:visit-1", "Hotel")],
+        ]);
+        const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
+        const idleOffset = yield* Deferred.make<number | undefined>();
+        const activeVisit = yield* Ref.make(Option.some("visit-1"));
+        const multiSettings = {
+          telegramChatIds: [mainChatId, secondChatId],
+        } as unknown as Settings;
+        const client = scriptedClient(
+          scripts,
+          (offset) => Deferred.succeed(idleOffset, offset).pipe(Effect.asVoid),
+          recordAnswer(answers),
+        );
+
+        const taps = yield* Effect.gen(function* () {
+          const updates = yield* Updates;
+          yield* updates.run.pipe(Effect.forkChild);
+          const collected = yield* updates.taps.pipe(
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          yield* Deferred.await(idleOffset);
+          return yield* Fiber.join(collected);
+        }).pipe(
+          Effect.provide(
+            UpdatesLive.pipe(
+              Layer.provide(Layer.succeed(TelegramClient, client)),
+              Layer.provide(Layer.succeed(SettingsConfig, multiSettings)),
+              Layer.provide(Layer.succeed(ActiveVisit, activeVisit)),
+            ),
+          ),
+        );
+
+        assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "Hotel" }]);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "ignores a callback tap from a chat that is not configured",
+    () =>
+      Effect.gen(function* () {
+        const scripts = yield* Ref.make<ReadonlyArray<ReadonlyArray<TelegramUpdate>>>([
+          [callbackUpdate(6, 333333333, "ack:visit-1", "Other")],
+        ]);
+        const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
+        const idleOffset = yield* Deferred.make<number | undefined>();
+        const seen = yield* Ref.make(0);
+        const activeVisit = yield* Ref.make(Option.some("visit-1"));
+        const client = scriptedClient(
+          scripts,
+          (offset) => Deferred.succeed(idleOffset, offset).pipe(Effect.asVoid),
+          recordAnswer(answers),
+        );
+
+        yield* Effect.gen(function* () {
+          const updates = yield* Updates;
+          yield* updates.taps.pipe(
+            Stream.runForEach(() => Ref.update(seen, (count) => count + 1)),
+            Effect.forkChild,
+          );
+          yield* updates.run.pipe(Effect.forkChild);
+          yield* Deferred.await(idleOffset);
+        }).pipe(Effect.provide(updatesLayer(client, activeVisit)));
+
+        assert.strictEqual(yield* Ref.get(seen), 0);
+        assert.strictEqual((yield* Ref.get(answers)).length, 0);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "logs telegram_unknown_chat for a message from an unknown chat",
+    () =>
+      Effect.gen(function* () {
+        const scripts = yield* Ref.make<ReadonlyArray<ReadonlyArray<TelegramUpdate>>>([
+          [
+            {
+              updateId: 7,
+              unknownChatMessage: { chatId: 333333333, fromFirstName: "Scout" },
+            },
+          ],
+        ]);
+        const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
+        const idleOffset = yield* Deferred.make<number | undefined>();
+        const activeVisit = yield* Ref.make(Option.some("visit-1"));
+        const logs: Array<string> = [];
+        const client = scriptedClient(
+          scripts,
+          (offset) => Deferred.succeed(idleOffset, offset).pipe(Effect.asVoid),
+          recordAnswer(answers),
+        );
+
+        yield* Effect.gen(function* () {
+          const updates = yield* Updates;
+          yield* updates.run.pipe(Effect.forkChild);
+          yield* Deferred.await(idleOffset);
+        }).pipe(
+          Effect.provide(updatesLayer(client, activeVisit)),
+          Effect.provide(
+            Logger.layer([
+              Logger.make<unknown, void>((options) => {
+                logs.push(textOf(options.message));
+              }),
+            ]),
+          ),
+        );
+
+        assert.strictEqual(
+          logs.some(
+            (line) =>
+              line.includes("telegram_unknown_chat") &&
+              line.includes("333333333") &&
+              line.includes("Scout"),
+          ),
           true,
         );
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
