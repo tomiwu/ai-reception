@@ -1,21 +1,21 @@
 import { Context, Effect, Layer, PubSub, Ref, Stream } from "effect";
 import {
   emptyZoneTrack,
-  observe,
-  occupancyChange,
+  isConfident,
+  type OccupancyChange,
   type OccupancySettings,
+  observe,
   type ZoneTrack,
 } from "../core/occupancy.js";
-import { receptionStateOf, type ReceptionState } from "../core/receptionState.js";
+import { type ReceptionState, receptionStateOf } from "../core/receptionState.js";
+import type { Zone } from "../core/zones.js";
 import type { ZoneLabel } from "../label/Labeler.js";
 
 const RING_SIZE = 50;
 
-export type OccupancyChange = "occupied" | "empty";
-
 export type ZoneChangeEvent = {
   readonly at: number;
-  readonly zone: "guest" | "staff";
+  readonly zone: Zone;
   readonly change: OccupancyChange;
   readonly state: ReceptionState;
 };
@@ -42,7 +42,7 @@ export type ReceptionStateServiceOptions = {
 
 export interface ReceptionStateServiceApi {
   readonly current: Effect.Effect<ReceptionSnapshot>;
-  readonly changes: PubSub.PubSub<ZoneChangeEvent>;
+  readonly changes: Stream.Stream<ZoneChangeEvent>;
   readonly occupancy: Stream.Stream<ZoneOccupancySnapshot>;
   readonly observe: (labels: ReadonlyArray<ZoneLabel>) => Effect.Effect<void>;
 }
@@ -52,34 +52,69 @@ export class ReceptionStateService extends Context.Service<
   ReceptionStateServiceApi
 >()("ReceptionStateService") {}
 
-const labelForZone = (
-  labels: ReadonlyArray<ZoneLabel>,
-  zone: "guest" | "staff",
-): ZoneLabel | undefined => labels.find((item) => item.zone === zone);
+type Tracks = Readonly<Record<Zone, ZoneTrack>>;
 
-const pushRing = (
-  ring: ReadonlyArray<ZoneChangeEvent>,
-  event: ZoneChangeEvent,
-): ReadonlyArray<ZoneChangeEvent> => {
-  const next = [...ring, event];
-  if (next.length <= RING_SIZE) {
-    return next;
-  }
-  return next.slice(next.length - RING_SIZE);
+type Model = {
+  readonly tracks: Tracks;
+  readonly guestWaitStart: number | undefined;
+  readonly lastLabels: ReadonlyArray<ZoneLabel>;
+  readonly recentChanges: ReadonlyArray<ZoneChangeEvent>;
 };
 
-const staffOccupied = (hasStaffZone: boolean, staff: ZoneTrack): boolean =>
-  hasStaffZone ? staff.occupied : false;
+type StepResult = {
+  readonly events: ReadonlyArray<ZoneChangeEvent>;
+  readonly occupancy: ZoneOccupancySnapshot | undefined;
+};
 
-const guestWaitStartFor = (
-  guest: ZoneTrack,
-  staffOccupiedNow: boolean,
-  previous: number | undefined,
-): number | undefined => {
-  if (guest.occupied && !staffOccupiedNow) {
-    return previous ?? guest.since;
-  }
-  return undefined;
+const ZONES: ReadonlyArray<Zone> = ["guest", "staff"];
+
+const stateOf = (tracks: Tracks): ReceptionState =>
+  receptionStateOf({ guest: tracks.guest.occupied, staff: tracks.staff.occupied });
+
+const snapshotOf = (model: Model): ReceptionSnapshot => ({
+  state: stateOf(model.tracks),
+  guest: model.tracks.guest.occupied,
+  staff: model.tracks.staff.occupied,
+  guestWaitStart: model.guestWaitStart,
+  lastLabels: model.lastLabels,
+  recentChanges: model.recentChanges,
+});
+
+// Labels for a zone that is not in `zones` change nothing.
+const step = (
+  model: Model,
+  labels: ReadonlyArray<ZoneLabel>,
+  zones: ReadonlyArray<Zone>,
+  settings: OccupancySettings,
+): readonly [StepResult, Model] => {
+  const at = labels.reduce((max, item) => Math.max(max, item.at), 0);
+  const trackOf = (zone: Zone): ZoneTrack => {
+    const before = model.tracks[zone];
+    const label = labels.find((item) => item.zone === zone);
+    return label !== undefined && zones.includes(zone) ? observe(before, label, settings) : before;
+  };
+  const tracks: Tracks = { guest: trackOf("guest"), staff: trackOf("staff") };
+  const state = stateOf(tracks);
+  const events = ZONES.filter((zone) => tracks[zone].occupied !== model.tracks[zone].occupied).map(
+    (zone): ZoneChangeEvent => ({
+      at,
+      zone,
+      change: tracks[zone].occupied ? "occupied" : "empty",
+      state,
+    }),
+  );
+  const waiting = tracks.guest.occupied && !tracks.staff.occupied;
+  const next: Model = {
+    tracks,
+    guestWaitStart: waiting ? (model.guestWaitStart ?? at) : undefined,
+    lastLabels: labels,
+    recentChanges: [...model.recentChanges, ...events].slice(-RING_SIZE),
+  };
+  const occupancy =
+    events.length > 0
+      ? { guest: tracks.guest.occupied, staff: tracks.staff.occupied, at }
+      : undefined;
+  return [{ events, occupancy }, next];
 };
 
 export const ReceptionStateServiceLive = (
@@ -88,106 +123,41 @@ export const ReceptionStateServiceLive = (
   Layer.effect(
     ReceptionStateService,
     Effect.gen(function* () {
-      const guestRef = yield* Ref.make(emptyZoneTrack());
-      const staffRef = yield* Ref.make(emptyZoneTrack());
-      const changesRef = yield* Ref.make<ReadonlyArray<ZoneChangeEvent>>([]);
-      const labelsRef = yield* Ref.make<ReadonlyArray<ZoneLabel>>([]);
-      const waitStartRef = yield* Ref.make<number | undefined>(undefined);
+      const zones = ZONES.filter((zone) => zone === "guest" || options.hasStaffZone);
+      const modelRef = yield* Ref.make<Model>({
+        tracks: { guest: emptyZoneTrack(), staff: emptyZoneTrack() },
+        guestWaitStart: undefined,
+        lastLabels: [],
+        recentChanges: [],
+      });
       const changesPubSub = yield* PubSub.unbounded<ZoneChangeEvent>();
       const occupancyPubSub = yield* PubSub.unbounded<ZoneOccupancySnapshot>();
 
-      const readZones = Effect.gen(function* () {
-        const guest = yield* Ref.get(guestRef);
-        const staffTrack = yield* Ref.get(staffRef);
-        const staff = staffOccupied(options.hasStaffZone, staffTrack);
-        return { guest, staffTrack, staff } as const;
-      });
-
-      const snapshot = Effect.gen(function* () {
-        const { guest, staff } = yield* readZones;
-        const guestWaitStart = yield* Ref.get(waitStartRef);
-        const lastLabels = yield* Ref.get(labelsRef);
-        const recentChanges = yield* Ref.get(changesRef);
-        const state = receptionStateOf({ guest: guest.occupied, staff });
-        return {
-          state,
-          guest: guest.occupied,
-          staff,
-          guestWaitStart,
-          lastLabels,
-          recentChanges,
-        } satisfies ReceptionSnapshot;
-      });
-
-      const applyZone = (
-        zone: "guest" | "staff",
-        trackRef: Ref.Ref<ZoneTrack>,
-        zoneLabel: ZoneLabel | undefined,
-        at: number,
-      ) =>
-        Effect.gen(function* () {
-          if (zoneLabel === undefined) {
-            return;
-          }
-          if (zoneLabel.confidence < options.occupancy.minConfidence) {
-            yield* Effect.logInfo(`Low confidence label for ${zone}: ${zoneLabel.confidence}`);
-            return;
-          }
-          const before = yield* Ref.get(trackRef);
-          const after = observe(
-            before,
-            {
-              persons: zoneLabel.persons,
-              confidence: zoneLabel.confidence,
-              at: zoneLabel.at,
-            },
-            options.occupancy,
-          );
-          if (
-            before.occupied === after.occupied &&
-            before.personStreak === after.personStreak &&
-            before.emptyStreak === after.emptyStreak
-          ) {
-            return;
-          }
-          yield* Ref.set(trackRef, after);
-          const change = occupancyChange(before, after);
-          if (change === undefined) {
-            return;
-          }
-          const { guest, staff } = yield* readZones;
-          const state = receptionStateOf({ guest: guest.occupied, staff });
-          const event: ZoneChangeEvent = { at, zone, change, state };
-          yield* Ref.update(changesRef, (items) => pushRing(items, event));
-          yield* PubSub.publish(changesPubSub, event);
-        });
-
-      const publishOccupancy = (at: number) =>
-        Effect.gen(function* () {
-          const { guest, staff } = yield* readZones;
-          yield* PubSub.publish(occupancyPubSub, { guest: guest.occupied, staff, at });
-          const previous = yield* Ref.get(waitStartRef);
-          yield* Ref.set(waitStartRef, guestWaitStartFor(guest, staff, previous));
-        });
+      const logLowConfidence = (labels: ReadonlyArray<ZoneLabel>) =>
+        Effect.forEach(
+          zones,
+          (zone) => {
+            const label = labels.find((item) => item.zone === zone);
+            return label === undefined || isConfident(label, options.occupancy)
+              ? Effect.void
+              : Effect.logInfo(`Low confidence label for ${zone}: ${label.confidence}`);
+          },
+          { discard: true },
+        );
 
       return {
-        current: snapshot,
-        changes: changesPubSub,
+        current: Effect.map(Ref.get(modelRef), snapshotOf),
+        changes: Stream.fromPubSub(changesPubSub),
         occupancy: Stream.fromPubSub(occupancyPubSub),
         observe: (labels) =>
           Effect.gen(function* () {
-            yield* Ref.set(labelsRef, labels);
-            const at = labels.reduce((max, item) => Math.max(max, item.at), 0);
-            const guestBefore = (yield* Ref.get(guestRef)).occupied;
-            const staffBefore = staffOccupied(options.hasStaffZone, yield* Ref.get(staffRef));
-            yield* applyZone("guest", guestRef, labelForZone(labels, "guest"), at);
-            if (options.hasStaffZone) {
-              yield* applyZone("staff", staffRef, labelForZone(labels, "staff"), at);
-            }
-            const guestAfter = (yield* Ref.get(guestRef)).occupied;
-            const staffAfter = staffOccupied(options.hasStaffZone, yield* Ref.get(staffRef));
-            if (guestBefore !== guestAfter || staffBefore !== staffAfter) {
-              yield* publishOccupancy(at);
+            yield* logLowConfidence(labels);
+            const { events, occupancy } = yield* Ref.modify(modelRef, (model) =>
+              step(model, labels, zones, options.occupancy),
+            );
+            yield* PubSub.publishAll(changesPubSub, events);
+            if (occupancy !== undefined) {
+              yield* PubSub.publish(occupancyPubSub, occupancy);
             }
           }),
       };

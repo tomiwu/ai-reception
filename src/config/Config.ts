@@ -151,7 +151,7 @@ const settingsShape = {
     Schema.withDecodingDefaultType(Effect.succeed(2)),
   ),
   emptyFrames: positiveInt.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed(2))),
-  minConfidence: Schema.Finite.pipe(
+  minConfidence: Schema.FiniteFromString.pipe(
     Schema.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(0.5)),

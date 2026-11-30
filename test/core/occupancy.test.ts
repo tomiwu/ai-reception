@@ -35,9 +35,27 @@ describe("observe", () => {
     let track = emptyZoneTrack(0);
     track = observe(track, person(1), settings);
     expect(track.occupied).toBe(false);
-    track = observe(track, person(2), settings);
+    track = observe(track, person(2, 3), settings);
     expect(track.occupied).toBe(true);
     expect(track.since).toBe(2);
+  });
+
+  it("keeps since while the zone stays occupied", () => {
+    let track = emptyZoneTrack(0);
+    track = observe(track, person(1), settings);
+    track = observe(track, person(2), settings);
+    track = observe(track, person(3), settings);
+    track = observe(track, empty(4), settings);
+    track = observe(track, person(5), settings);
+    expect(track.occupied).toBe(true);
+    expect(track.since).toBe(2);
+  });
+
+  it("does not count a low confidence person label", () => {
+    let track = emptyZoneTrack(0);
+    track = observe(track, lowConfidence(1, 1), settings);
+    track = observe(track, lowConfidence(2, 1), settings);
+    expect(track).toEqual(emptyZoneTrack(0));
   });
 
   it("one empty label resets the person streak", () => {
