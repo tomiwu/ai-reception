@@ -281,6 +281,47 @@ describe("loadSettings", () => {
     ),
   );
 
+  it.effect("reads the cost guard keys", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_MOTION_THRESHOLD`]: "0",
+      [`${PREFIX}_MAX_LABEL_AGE_SECONDS`]: "30",
+      [`${PREFIX}_LLM_MAX_CALLS_PER_MINUTE`]: "4",
+    }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.motionThreshold).toBe(0);
+          expect(settings.maxLabelAgeSeconds).toBe(30);
+          expect(settings.llmMaxCallsPerMinute).toBe(4);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("rejects cost guard keys out of range", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_MOTION_THRESHOLD`]: "256",
+      [`${PREFIX}_MAX_LABEL_AGE_SECONDS`]: "0",
+      [`${PREFIX}_LLM_MAX_CALLS_PER_MINUTE`]: "-1",
+    }).pipe(
+      Effect.flip,
+      Effect.tap((err) =>
+        Effect.sync(() => {
+          expect(ConfigError.is(err)).toBe(true);
+          if (!ConfigError.is(err)) {
+            return;
+          }
+          expect([...err.keys].sort()).toEqual([
+            `${PREFIX}_LLM_MAX_CALLS_PER_MINUTE`,
+            `${PREFIX}_MAX_LABEL_AGE_SECONDS`,
+            `${PREFIX}_MOTION_THRESHOLD`,
+          ]);
+        }),
+      ),
+    ),
+  );
+
   it.effect("reports a bad URL key", () =>
     loadSettings({
       ...validEnv,

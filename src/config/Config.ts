@@ -21,9 +21,7 @@ const positiveInt = integerFrom(/^[1-9]\d*$/);
 
 const anyInt = integerFrom(/^(?:0|-?[1-9]\d*)$/);
 
-const nonNegativeInt = integerFrom(/^(?:0|[1-9]\d*)$/);
-
-const motionThreshold = nonNegativeInt.pipe(
+const motionThreshold = integerFrom(/^(?:0|[1-9]\d*)$/).pipe(
   Schema.check(Schema.isBetween({ minimum: 0, maximum: 255 })),
 );
 

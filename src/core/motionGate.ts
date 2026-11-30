@@ -26,13 +26,25 @@ export type GateDecision = {
   readonly reason: GateDecisionReason;
 };
 
-const reasonRank: Record<Exclude<GateDecisionReason, "unchanged">, number> = {
-  first: 3,
-  too_old: 2,
-  changed: 1,
+const zoneReason = (
+  entry: ZoneGateEntry | undefined,
+  crop: MotionCrop,
+  now: number,
+  settings: MotionGateSettings,
+): GateDecisionReason => {
+  if (entry === undefined) {
+    return "first";
+  }
+  if (now - entry.labeledAt > settings.maxLabelAgeSeconds * 1_000) {
+    return "too_old";
+  }
+  return thumbnailDifference(entry.thumbnail, crop.thumbnail) > settings.motionThreshold
+    ? "changed"
+    : "unchanged";
 };
 
-const maxAgeMs = (settings: MotionGateSettings): number => settings.maxLabelAgeSeconds * 1_000;
+// When zones give different reasons, the first reason in this list wins.
+const reasonPriority: ReadonlyArray<GateDecisionReason> = ["first", "too_old", "changed"];
 
 export const thumbnailDifference = (left: Uint8Array, right: Uint8Array): number => {
   if (left.length !== right.length) {
@@ -42,28 +54,13 @@ export const thumbnailDifference = (left: Uint8Array, right: Uint8Array): number
     return 0;
   }
   let total = 0;
-  for (let index = 0; index < left.length; index++) {
-    const leftValue = left[index];
-    const rightValue = right[index];
-    if (leftValue === undefined || rightValue === undefined) {
-      return Number.POSITIVE_INFINITY;
-    }
-    total += Math.abs(leftValue - rightValue);
-  }
+  left.forEach((value, index) => {
+    total += Math.abs(value - (right[index] ?? 0));
+  });
   return total / left.length;
 };
 
 export const emptyGateState = (): GateState => ({ zones: new Map() });
-
-const pickReason = (
-  current: GateDecisionReason,
-  next: Exclude<GateDecisionReason, "unchanged">,
-): GateDecisionReason => {
-  if (current === "unchanged") {
-    return next;
-  }
-  return reasonRank[next] >= reasonRank[current] ? next : current;
-};
 
 export const decide = (
   state: GateState,
@@ -71,33 +68,11 @@ export const decide = (
   now: number,
   settings: MotionGateSettings,
 ): GateDecision => {
-  let call = false;
-  let reason: GateDecisionReason = "unchanged";
-  const staleAfter = maxAgeMs(settings);
-
-  for (const crop of crops) {
-    const entry = state.zones.get(crop.zone);
-    if (entry === undefined) {
-      call = true;
-      reason = pickReason(reason, "first");
-      continue;
-    }
-    if (now - entry.labeledAt > staleAfter) {
-      call = true;
-      reason = pickReason(reason, "too_old");
-      continue;
-    }
-    const difference = thumbnailDifference(entry.thumbnail, crop.thumbnail);
-    if (difference > settings.motionThreshold) {
-      call = true;
-      reason = pickReason(reason, "changed");
-    }
-  }
-
-  if (!call) {
-    return { call: false, reason: "unchanged" };
-  }
-  return { call: true, reason };
+  const reasons = new Set(
+    crops.map((crop) => zoneReason(state.zones.get(crop.zone), crop, now, settings)),
+  );
+  const reason = reasonPriority.find((candidate) => reasons.has(candidate)) ?? "unchanged";
+  return { call: reason !== "unchanged", reason };
 };
 
 export const remember = (
@@ -107,10 +82,7 @@ export const remember = (
 ): GateState => {
   const zones = new Map(state.zones);
   for (const crop of crops) {
-    zones.set(crop.zone, {
-      thumbnail: crop.thumbnail,
-      labeledAt: now,
-    });
+    zones.set(crop.zone, { thumbnail: crop.thumbnail, labeledAt: now });
   }
   return { zones };
 };
