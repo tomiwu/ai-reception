@@ -21,6 +21,8 @@ const testSettings: Settings = {
   tz: "UTC",
   httpPort: 8080,
   logLevel: "info",
+  guestZone: { _tag: "Rect", x: 0.3, y: 0.55, w: 0.45, h: 0.45 },
+  cropMaxSide: 512,
 };
 
 const visit = { visitId: "visit-1", startedAtMillis: Date.UTC(2026, 10, 29, 11, 3, 5) };

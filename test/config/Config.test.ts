@@ -14,6 +14,7 @@ const validEnv = {
   [`${PREFIX}_DAHUA_PASSWORD`]: "example-password",
   [`${PREFIX}_TELEGRAM_BOT_TOKEN`]: "123456:example-token",
   [`${PREFIX}_TELEGRAM_CHAT_ID`]: "111111111",
+  [`${PREFIX}_GUEST_ZONE`]: "rect:0.30,0.55,0.45,0.45",
 } as const;
 
 const secretPassword = "example-password";
@@ -68,6 +69,15 @@ describe("loadSettings", () => {
           expect(settings.tz).toBe("Europe/Warsaw");
           expect(settings.httpPort).toBe(8080);
           expect(settings.logLevel).toBe("info");
+          expect(settings.guestZone).toEqual({
+            _tag: "Rect",
+            x: 0.3,
+            y: 0.55,
+            w: 0.45,
+            h: 0.45,
+          });
+          expect(settings.staffZone).toBeUndefined();
+          expect(settings.cropMaxSide).toBe(512);
         }),
       ),
     ),
@@ -121,6 +131,7 @@ describe("loadSettings", () => {
             `${PREFIX}_DAHUA_PASSWORD`,
             `${PREFIX}_DAHUA_URL`,
             `${PREFIX}_DAHUA_USER`,
+            `${PREFIX}_GUEST_ZONE`,
             `${PREFIX}_TELEGRAM_BOT_TOKEN`,
             `${PREFIX}_TELEGRAM_CHAT_ID`,
           ]);
@@ -165,6 +176,69 @@ describe("loadSettings", () => {
           }
           expect(err.keys).toEqual([`${PREFIX}_WAIT_SECONDS`]);
           expectNoSecret(err.message);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("parses an optional staff zone polygon", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_STAFF_ZONE`]: "poly:0.05,0.15;0.35,0.15;0.35,0.45;0.05,0.45",
+    }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.staffZone?._tag).toBe("Polygon");
+        }),
+      ),
+    ),
+  );
+
+  it.effect("reports a bad guest zone key", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_GUEST_ZONE`]: "rect:0,0,0,0.5",
+    }).pipe(
+      Effect.flip,
+      Effect.tap((err) =>
+        Effect.sync(() => {
+          expect(ConfigError.is(err)).toBe(true);
+          if (!ConfigError.is(err)) {
+            return;
+          }
+          expect(err.keys).toEqual([`${PREFIX}_GUEST_ZONE`]);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("reads an explicit crop max side", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_CROP_MAX_SIDE`]: "256",
+    }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.cropMaxSide).toBe(256);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("reports a bad staff zone and a bad crop max side", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_STAFF_ZONE`]: "poly:0,0;1,0",
+      [`${PREFIX}_CROP_MAX_SIDE`]: "0",
+    }).pipe(
+      Effect.flip,
+      Effect.tap((err) =>
+        Effect.sync(() => {
+          expect(ConfigError.is(err)).toBe(true);
+          if (!ConfigError.is(err)) {
+            return;
+          }
+          expect(err.keys).toEqual([`${PREFIX}_CROP_MAX_SIDE`, `${PREFIX}_STAFF_ZONE`]);
         }),
       ),
     ),
