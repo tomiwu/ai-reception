@@ -1,0 +1,102 @@
+import { Clock, Effect, Option, Queue, Ref, Stream } from "effect";
+import type { Command, Occupancy, VisitSettings } from "../core/visit.js";
+import { Notifier } from "../notify/Notifier.js";
+import type { TelegramError } from "../notify/TelegramClient.js";
+import { ActiveVisit, Updates } from "../notify/Updates.js";
+import type { NotifierEditKind } from "../notify/Visit.js";
+import { commandStream, runVisitMachine } from "./VisitMachine.js";
+
+export type ReceptionOptions = {
+  readonly settings: VisitSettings;
+  readonly occupancy: Stream.Stream<Occupancy>;
+};
+
+const millisToSeconds = (millis: number): number => Math.max(0, Math.floor(millis / 1000));
+
+const runNotify = (effect: Effect.Effect<void, TelegramError>) =>
+  effect.pipe(
+    Effect.catchTag("TelegramError", (error) =>
+      Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`),
+    ),
+  );
+
+const handleCommand = (
+  command: Command,
+  startedAtRef: Ref.Ref<Map<string, number>>,
+  activeVisit: Ref.Ref<Option.Option<string>>,
+) =>
+  Effect.gen(function* () {
+    const notifier = yield* Notifier;
+    const now = yield* Clock.currentTimeMillis;
+
+    if (command._tag === "SendWaitMessage") {
+      yield* Ref.update(startedAtRef, (items) =>
+        new Map(items).set(command.visitId, command.startedAt),
+      );
+      yield* Ref.set(activeVisit, Option.some(command.visitId));
+      yield* runNotify(
+        notifier.sendWait({
+          visitId: command.visitId,
+          startedAtMillis: command.startedAt,
+        }),
+      );
+      return;
+    }
+
+    const startedAtMillis = (yield* Ref.get(startedAtRef)).get(command.visitId);
+    if (startedAtMillis === undefined) {
+      return;
+    }
+    const visit = { visitId: command.visitId, startedAtMillis };
+
+    if (command._tag === "SendReminder") {
+      yield* runNotify(
+        notifier.sendReminder(visit, command.n, millisToSeconds(command.waitedSeconds)),
+      );
+      return;
+    }
+
+    const editKind: NotifierEditKind =
+      command.kind === "coming"
+        ? { _tag: "Coming", name: command.by ?? "Staff", atMillis: now }
+        : { _tag: "GuestLeft", waitedSeconds: millisToSeconds(now - startedAtMillis) };
+    yield* runNotify(notifier.edit(visit, editKind));
+    if (command.kind === "left") {
+      yield* Ref.set(activeVisit, Option.none());
+      yield* Ref.update(startedAtRef, (items) => {
+        const next = new Map(items);
+        next.delete(command.visitId);
+        return next;
+      });
+    }
+  });
+
+export const runReception = (
+  options: ReceptionOptions,
+): Effect.Effect<void, never, Notifier | Updates | Clock.Clock | ActiveVisit> =>
+  Effect.gen(function* () {
+    const commandQueue = yield* Queue.bounded<Command>(64);
+    const updates = yield* Updates;
+    const activeVisit = yield* ActiveVisit;
+    const startedAtRef = yield* Ref.make(new Map<string, number>());
+
+    yield* updates.run.pipe(Effect.forkChild);
+    yield* commandStream(commandQueue).pipe(
+      Stream.runForEach((command) => handleCommand(command, startedAtRef, activeVisit)),
+      Effect.forkChild,
+    );
+
+    yield* runVisitMachine(
+      {
+        settings: options.settings,
+        occupancy: options.occupancy,
+        acknowledges: updates.taps.pipe(
+          Stream.map((tap) => ({
+            visitId: tap.visitId,
+            by: tap.from,
+          })),
+        ),
+      },
+      commandQueue,
+    );
+  });
