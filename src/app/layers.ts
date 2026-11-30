@@ -43,7 +43,7 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     makeTelegramClientLayer(options.telegramApiBase).pipe(Layer.provide(FetchHttpClient.layer)),
   );
   const frameSourceLayer = makeDahuaSnapshotSource();
-  const reviewLayer = ReviewLive;
+  const reviewLayer = ReviewLive.pipe(Layer.provide(Layer.mergeAll(ImageOpsLive, LabelStoreLive)));
   return Layer.mergeAll(
     ImageOpsLive,
     LabelStoreLive,

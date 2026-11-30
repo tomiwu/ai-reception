@@ -1,16 +1,16 @@
 import type { Zone } from "../core/zones.ts";
 
-const REVIEW_PREFIX = "rv:" as const;
-const ALERT_PREFIX = "alt:" as const;
-
-const MAX_CALLBACK_BYTES = 64;
+// Telegram allows at most 64 bytes of callback data. A frame id has 13 digits.
+const REVIEW_PREFIX = "rv:";
+const ALERT_PREFIX = "alt:";
 
 export const reviewOkData = (frameId: string): string => `${REVIEW_PREFIX}${frameId}:ok`;
 
 export const reviewBadData = (frameId: string): string => `${REVIEW_PREFIX}${frameId}:bad`;
 
+// 2 means "2 or more persons".
 export const reviewPickData = (frameId: string, zone: Zone, persons: number): string =>
-  `${REVIEW_PREFIX}${frameId}:${zone === "guest" ? "g" : "s"}${persons >= 2 ? "2" : String(persons)}`;
+  `${REVIEW_PREFIX}${frameId}:${zone === "guest" ? "g" : "s"}${Math.min(persons, 2)}`;
 
 export const reviewDoneData = (frameId: string): string => `${REVIEW_PREFIX}${frameId}:done`;
 
@@ -19,83 +19,67 @@ export const alertCorrectData = (visitId: string): string => `${ALERT_PREFIX}${v
 export const alertFalseData = (visitId: string): string => `${ALERT_PREFIX}${visitId}:no`;
 
 export type ReviewCallback =
-  | { readonly _tag: "Ok"; readonly frameId: string }
-  | { readonly _tag: "Bad"; readonly frameId: string }
+  | { readonly _tag: "Ok" | "Bad" | "Done"; readonly frameId: string }
   | {
       readonly _tag: "Pick";
       readonly frameId: string;
       readonly zone: Zone;
       readonly persons: number;
-    }
-  | { readonly _tag: "Done"; readonly frameId: string };
+    };
 
-export type AlertCallback =
-  | { readonly _tag: "Correct"; readonly visitId: string }
-  | { readonly _tag: "False"; readonly visitId: string };
+export type AlertCallback = { readonly _tag: "Correct" | "False"; readonly visitId: string };
 
-const frameIdPart = (part: string): string | undefined => {
-  if (part.length === 0) {
+// True for the review and alert feedback buttons. The Review service handles these.
+export const isReviewCallback = (data: string | undefined): boolean =>
+  data !== undefined && (data.startsWith(REVIEW_PREFIX) || data.startsWith(ALERT_PREFIX));
+
+const splitData = (
+  data: string | undefined,
+  prefix: string,
+): { readonly id: string; readonly action: string } | undefined => {
+  if (data === undefined || !data.startsWith(prefix)) {
     return undefined;
   }
-  return part;
-};
-
-export const parseReviewCallback = (data: string | undefined): ReviewCallback | undefined => {
-  if (data === undefined || !data.startsWith(REVIEW_PREFIX)) {
-    return undefined;
-  }
-  const body = data.slice(REVIEW_PREFIX.length);
+  const body = data.slice(prefix.length);
   const colon = body.indexOf(":");
   if (colon <= 0) {
     return undefined;
   }
-  const frameId = frameIdPart(body.slice(0, colon));
-  const action = body.slice(colon + 1);
-  if (frameId === undefined) {
+  return { id: body.slice(0, colon), action: body.slice(colon + 1) };
+};
+
+const PICK_PERSONS = ["0", "1", "2"];
+
+export const parseReviewCallback = (data: string | undefined): ReviewCallback | undefined => {
+  const parts = splitData(data, REVIEW_PREFIX);
+  if (parts === undefined) {
     return undefined;
   }
-  if (action === "ok") {
-    return { _tag: "Ok", frameId };
+  const frameId = parts.id;
+  switch (parts.action) {
+    case "ok":
+      return { _tag: "Ok", frameId };
+    case "bad":
+      return { _tag: "Bad", frameId };
+    case "done":
+      return { _tag: "Done", frameId };
   }
-  if (action === "bad") {
-    return { _tag: "Bad", frameId };
+  const zoneKey = parts.action.slice(0, 1);
+  const zone: Zone | undefined = zoneKey === "g" ? "guest" : zoneKey === "s" ? "staff" : undefined;
+  const persons = PICK_PERSONS.indexOf(parts.action.slice(1));
+  if (zone === undefined || persons < 0) {
+    return undefined;
   }
-  if (action === "done") {
-    return { _tag: "Done", frameId };
-  }
-  if (action.length === 2 && (action[0] === "g" || action[0] === "s")) {
-    const zone: Zone = action[0] === "g" ? "guest" : "staff";
-    const persons = action[1] === "2" ? 2 : Number(action[1]);
-    if (!Number.isInteger(persons) || persons < 0 || persons > 2) {
-      return undefined;
-    }
-    return { _tag: "Pick", frameId, zone, persons };
-  }
-  return undefined;
+  return { _tag: "Pick", frameId, zone, persons };
 };
 
 export const parseAlertCallback = (data: string | undefined): AlertCallback | undefined => {
-  if (data === undefined || !data.startsWith(ALERT_PREFIX)) {
-    return undefined;
+  const parts = splitData(data, ALERT_PREFIX);
+  if (parts?.action === "ok") {
+    return { _tag: "Correct", visitId: parts.id };
   }
-  const body = data.slice(ALERT_PREFIX.length);
-  const colon = body.indexOf(":");
-  if (colon <= 0) {
-    return undefined;
-  }
-  const visitId = frameIdPart(body.slice(0, colon));
-  if (visitId === undefined) {
-    return undefined;
-  }
-  const action = body.slice(colon + 1);
-  if (action === "ok") {
-    return { _tag: "Correct", visitId };
-  }
-  if (action === "no") {
-    return { _tag: "False", visitId };
+  if (parts?.action === "no") {
+    return { _tag: "False", visitId: parts.id };
   }
   return undefined;
 };
-
-export const callbackDataWithinLimit = (data: string): boolean =>
-  Buffer.byteLength(data, "utf8") <= MAX_CALLBACK_BYTES;

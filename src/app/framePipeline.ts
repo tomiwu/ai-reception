@@ -1,7 +1,7 @@
 import { Effect, Option, Ref, Stream } from "effect";
 import { type Settings, SettingsConfig } from "../config/Config.ts";
 import { LatestFrame } from "../frames/LatestFrame.ts";
-import type { Zone, ZoneShape } from "../core/zones.ts";
+import { configuredZones } from "../core/zones.ts";
 import type { Frame, FrameSourceError } from "../frames/FrameSource.ts";
 import { ImageOps } from "../frames/ImageOps.ts";
 import { GatedLabeler } from "../label/GatedLabeler.ts";
@@ -9,22 +9,12 @@ import { LabelStore } from "../label/LabelStore.ts";
 import { Review } from "../notify/Review.ts";
 import { ReceptionStateService } from "./ReceptionStateService.ts";
 
-const zoneShapes = (
-  settings: Settings,
-): ReadonlyArray<{ readonly zone: Zone; readonly shape: ZoneShape }> =>
-  settings.staffZone === undefined
-    ? [{ zone: "guest", shape: settings.guestZone }]
-    : [
-        { zone: "guest", shape: settings.guestZone },
-        { zone: "staff", shape: settings.staffZone },
-      ];
-
 // One crop for each zone in the settings.
 export const cropZones = (settings: Settings, frame: Frame) =>
   Effect.gen(function* () {
     const imageOps = yield* ImageOps;
     return yield* Effect.forEach(
-      zoneShapes(settings),
+      configuredZones(settings),
       ({ zone, shape }) =>
         imageOps.crop({
           jpeg: frame.jpeg,
@@ -68,11 +58,10 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
         });
         // The gated labeler can give old labels again. The frame time moves the debounce on.
         yield* reception.observe(labels.map((label) => ({ ...label, at: frame.at })));
-        const snap = yield* reception.current;
-        const change = snap.recentChanges.find((event) => event.at === frame.at);
+        const { recentChanges } = yield* reception.current;
+        const change = recentChanges.find((event) => event.at === frame.at);
         yield* review.consider({
           frame,
-          crops,
           labels,
           ...(change === undefined ? {} : { zoneChange: change.zone }),
         });

@@ -5,7 +5,6 @@ import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import { FrameSourceTest } from "../../src/frames/FrameSourceTest.ts";
 import { LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { Notifier, NotifierLive } from "../../src/notify/Notifier.ts";
-import { ReviewNoop } from "../../src/notify/Review.ts";
 import { makeTelegramClientLayer } from "../../src/notify/TelegramClient.ts";
 import { NotifierTestLive, NotifierTestRecorder } from "../../src/notify/NotifierTest.ts";
 import { startFakeTelegramServer } from "./fakeTelegramServer.ts";
@@ -64,7 +63,6 @@ describe("Notifier", () => {
         ),
         Layer.provide(settingsLayer),
         Layer.provide(notifierSupportLayers),
-        Layer.provide(ReviewNoop),
       );
       yield* Effect.gen(function* () {
         const notifier = yield* Notifier;
@@ -75,6 +73,15 @@ describe("Notifier", () => {
       const first = JSON.parse(fake.requests[0]?.body ?? "{}") as Record<string, unknown>;
       expect(first.chat_id).toBe(111111111);
       expect(first.text).toBe("Guest waiting at the reception (since 11:03:05).");
+      expect(first.reply_markup).toEqual({
+        inline_keyboard: [
+          [{ text: "I am coming", callback_data: "ack:visit-1" }],
+          [
+            { text: "Correct alert", callback_data: "alt:visit-1:ok" },
+            { text: "False alert", callback_data: "alt:visit-1:no" },
+          ],
+        ],
+      });
       expect(fake.requests[1]?.method).toBe("sendMessage");
       const reminder = JSON.parse(fake.requests[1]?.body ?? "{}") as Record<string, unknown>;
       expect(reminder.chat_id).toBe(111111111);

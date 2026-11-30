@@ -21,7 +21,9 @@ const positiveInt = integerFrom(/^[1-9]\d*$/);
 
 const anyInt = integerFrom(/^(?:0|-?[1-9]\d*)$/);
 
-const motionThreshold = integerFrom(/^(?:0|[1-9]\d*)$/).pipe(
+const nonNegativeInt = integerFrom(/^(?:0|[1-9]\d*)$/);
+
+const motionThreshold = nonNegativeInt.pipe(
   Schema.check(Schema.isBetween({ minimum: 0, maximum: 255 })),
 );
 
@@ -39,11 +41,9 @@ const httpUrl = Schema.URLFromString.pipe(
 
 const logLevel = Schema.Literals(["debug", "info", "warning", "error"]);
 
-const telegramSnapshot = Schema.Literals(["off", "on"]);
+const onOff = Schema.Literals(["off", "on"]);
 
-const telegramReview = Schema.Literals(["off", "on"]);
-
-const finite01 = Schema.FiniteFromString.pipe(
+const confidence = Schema.FiniteFromString.pipe(
   Schema.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
 );
 
@@ -175,8 +175,7 @@ const settingsShape = {
     Schema.withDecodingDefaultType(Effect.succeed(2)),
   ),
   emptyFrames: positiveInt.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed(2))),
-  minConfidence: Schema.FiniteFromString.pipe(
-    Schema.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
+  minConfidence: confidence.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(0.5)),
   ),
@@ -199,11 +198,11 @@ const settingsShape = {
   dataMaxGb: positiveInt.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed(20))),
   // Tests may set this directly. It is not loaded from the environment.
   dataMaxBytes: positiveInt.pipe(Schema.optional),
-  telegramSnapshot: telegramSnapshot.pipe(
+  telegramSnapshot: onOff.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed("off" as const)),
   ),
-  telegramReview: telegramReview.pipe(
+  telegramReview: onOff.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed("off" as const)),
   ),
@@ -211,11 +210,11 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(6)),
   ),
-  reviewLowConfidence: finite01.pipe(
+  reviewLowConfidence: confidence.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(0.7)),
   ),
-  reviewSamplePerDay: positiveInt.pipe(
+  reviewSamplePerDay: nonNegativeInt.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(4)),
   ),

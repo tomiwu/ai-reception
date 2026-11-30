@@ -8,7 +8,6 @@ import {
   reminderMessageText,
   waitMessageText,
 } from "./messages.ts";
-import { Review } from "./Review.ts";
 import { alertCorrectData, alertFalseData } from "./reviewCallbackData.ts";
 import { TelegramClient, type TelegramError } from "./TelegramClient.ts";
 import type { NotifierEditKind, Visit } from "./Visit.ts";
@@ -89,10 +88,6 @@ export const NotifierLive: Layer.Layer<
       sendWait: (visit) =>
         Effect.gen(function* () {
           const text = waitMessageText(visit.startedAtMillis, timeZone);
-          const review = yield* Effect.serviceOption(Review);
-          if (Option.isSome(review)) {
-            yield* review.value.registerAlertFrame(visit.visitId, String(visit.startedAtMillis));
-          }
           if (!snapshotOn) {
             yield* sendWaitText(visit, text);
             return;

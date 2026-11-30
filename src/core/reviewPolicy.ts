@@ -1,7 +1,10 @@
-import type { Zone } from "./zones.ts";
 import { utcDayKey } from "./utcDay.ts";
+import type { Zone } from "./zones.ts";
 
 const HOUR_MS = 3_600_000;
+
+// A frame with no other reason to send is a sample candidate with a chance of one in this number.
+const SAMPLE_ONE_IN = 100;
 
 export type ReviewLabel = {
   readonly zone: Zone;
@@ -17,9 +20,10 @@ export type LocalZoneLabel = {
 
 export type ReviewCandidate = {
   readonly frameId: string;
-  readonly at: number;
   readonly labels: ReadonlyArray<ReviewLabel>;
+  // Labels from the local model (#17). The LLM and the local model can disagree.
   readonly localLabels?: ReadonlyArray<LocalZoneLabel>;
+  // The zone whose occupancy changed on this frame.
   readonly zoneChange?: Zone;
 };
 
@@ -46,34 +50,27 @@ export type RandomSource = {
   readonly nextInt: (max: number) => number;
 };
 
-const pruneHour = (times: ReadonlyArray<number>, now: number): ReadonlyArray<number> =>
-  times.filter((at) => now - at < HOUR_MS);
-
-const hasLlmCall = (labels: ReadonlyArray<ReviewLabel>): boolean =>
-  labels.some((label) => !label.reused);
-
-const tier = (
+// The reasons in order of priority. Only frames with a real LLM call can go to review.
+const sendReason = (
   candidate: ReviewCandidate,
   config: ReviewPolicyConfig,
 ): ReviewSendReason | undefined => {
-  if (!hasLlmCall(candidate.labels)) {
+  const llmLabels = candidate.labels.filter((label) => !label.reused);
+  if (llmLabels.length === 0) {
     return undefined;
   }
-  if (candidate.labels.some((label) => !label.reused && label.confidence < config.lowConfidence)) {
+  if (llmLabels.some((label) => label.confidence < config.lowConfidence)) {
     return "low_confidence";
   }
-  if (candidate.localLabels !== undefined) {
-    for (const llm of candidate.labels) {
-      const local = candidate.localLabels.find((item) => item.zone === llm.zone);
-      if (local !== undefined && local.persons !== llm.persons) {
-        return "disagreement";
-      }
-    }
+  const disagree = candidate.labels.some((llm) =>
+    candidate.localLabels?.some(
+      (local) => local.zone === llm.zone && local.persons !== llm.persons,
+    ),
+  );
+  if (disagree) {
+    return "disagreement";
   }
-  if (candidate.zoneChange !== undefined) {
-    return "zone_change";
-  }
-  return "sample";
+  return candidate.zoneChange === undefined ? "sample" : "zone_change";
 };
 
 export const emptyReviewPolicyState = (at: number): ReviewPolicyState => ({
@@ -83,13 +80,11 @@ export const emptyReviewPolicyState = (at: number): ReviewPolicyState => ({
   dayKey: utcDayKey(at),
 });
 
-const rollDay = (state: ReviewPolicyState, at: number): ReviewPolicyState => {
-  const dayKey = utcDayKey(at);
-  if (state.dayKey === dayKey) {
-    return state;
-  }
-  return { ...emptyReviewPolicyState(at), sentFrameIds: state.sentFrameIds };
-};
+// A new UTC day resets the sample count. The sent frame ids stay.
+const rollDay = (state: ReviewPolicyState, at: number): ReviewPolicyState =>
+  state.dayKey === utcDayKey(at)
+    ? state
+    : { ...emptyReviewPolicyState(at), sentFrameIds: state.sentFrameIds };
 
 export const decideReview = (
   state: ReviewPolicyState,
@@ -98,31 +93,28 @@ export const decideReview = (
   now: number,
   random: RandomSource,
 ): { readonly state: ReviewPolicyState; readonly decision: ReviewDecision } => {
-  let next = rollDay(state, now);
-  if (next.sentFrameIds.includes(candidate.frameId)) {
-    return { state: next, decision: { _tag: "Skip" } };
+  const today = rollDay(state, now);
+  const skip = { state: today, decision: { _tag: "Skip" } } as const;
+  const reason = today.sentFrameIds.includes(candidate.frameId)
+    ? undefined
+    : sendReason(candidate, config);
+  const recent = today.sendTimes.filter((at) => now - at < HOUR_MS);
+  if (reason === undefined || recent.length >= config.maxPerHour) {
+    return skip;
   }
-  const reason = tier(candidate, config);
-  if (reason === undefined) {
-    return { state: next, decision: { _tag: "Skip" } };
+  if (
+    reason === "sample" &&
+    (today.sampleSent >= config.samplePerDay || random.nextInt(SAMPLE_ONE_IN) !== 0)
+  ) {
+    return skip;
   }
-  const recent = pruneHour(next.sendTimes, now);
-  if (recent.length >= config.maxPerHour) {
-    return { state: next, decision: { _tag: "Skip" } };
-  }
-  if (reason === "sample") {
-    if (next.sampleSent >= config.samplePerDay) {
-      return { state: next, decision: { _tag: "Skip" } };
-    }
-    if (random.nextInt(100) !== 0) {
-      return { state: next, decision: { _tag: "Skip" } };
-    }
-  }
-  next = {
-    ...next,
-    sentFrameIds: [...next.sentFrameIds, candidate.frameId],
-    sendTimes: [...recent, now],
-    sampleSent: reason === "sample" ? next.sampleSent + 1 : next.sampleSent,
+  return {
+    state: {
+      ...today,
+      sentFrameIds: [...today.sentFrameIds, candidate.frameId],
+      sendTimes: [...recent, now],
+      sampleSent: reason === "sample" ? today.sampleSent + 1 : today.sampleSent,
+    },
+    decision: { _tag: "Send", reason },
   };
-  return { state: next, decision: { _tag: "Send", reason } };
 };

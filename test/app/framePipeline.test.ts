@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Effect, Layer, Logger, Option, Redacted, Ref, Stream, type Scope } from "effect";
+import { Effect, Layer, Logger, Option, Redacted, Ref, Stream } from "effect";
 import sharp from "sharp";
 import { runFramePipeline } from "../../src/app/framePipeline.ts";
 import {
@@ -37,66 +37,60 @@ const grayJpeg = (fill: number) =>
   );
 
 describe("runFramePipeline", () => {
-  it.effect(
-    "logs a label failure, goes on with the next frame, and uses the frame time",
-    () =>
-      Effect.gen(function* () {
-        const logs: Array<unknown> = [];
-        const frames = [
-          { jpeg: yield* grayJpeg(200), at: 1_000 },
-          { jpeg: yield* grayJpeg(60), at: 2_000 },
-        ];
-        const layers = Layer.mergeAll(
-          ImageOpsLive,
-          LabelStoreLive,
-          LatestFrameLive,
-          GatedLabelerLive.pipe(
-            Layer.provide(
-              LabelerTest([
-                new LabelerTimeout({}),
-                [{ zone: "guest", persons: 1, confidence: 0.9, model: "test-model", at: 5 }],
-              ]),
-            ),
+  it.effect("logs a label failure, goes on with the next frame, and uses the frame time", () =>
+    Effect.gen(function* () {
+      const logs: Array<unknown> = [];
+      const frames = [
+        { jpeg: yield* grayJpeg(200), at: 1_000 },
+        { jpeg: yield* grayJpeg(60), at: 2_000 },
+      ];
+      const layers = Layer.mergeAll(
+        ImageOpsLive,
+        LabelStoreLive,
+        ReviewNoop,
+        LatestFrameLive,
+        GatedLabelerLive.pipe(
+          Layer.provide(
+            LabelerTest([
+              new LabelerTimeout({}),
+              [{ zone: "guest", persons: 1, confidence: 0.9, model: "test-model", at: 5 }],
+            ]),
           ),
-          ReceptionStateServiceLive({
-            occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
-            hasStaffZone: false,
-          }),
-          ReviewNoop,
-        ).pipe(Layer.provideMerge(Layer.succeed(SettingsConfig, settings)));
+        ),
+        ReceptionStateServiceLive({
+          occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
+          hasStaffZone: false,
+        }),
+      ).pipe(Layer.provideMerge(Layer.succeed(SettingsConfig, settings)));
 
-        const snapshot = yield* Effect.gen(function* () {
-          yield* runFramePipeline(Stream.fromIterable(frames));
-          const latest = yield* Ref.get(yield* LatestFrame);
-          const current = yield* (yield* ReceptionStateService).current;
-          return { latest, current };
-        }).pipe(
-          Effect.provide(layers),
-          Effect.provide(Logger.layer([Logger.make((options) => logs.push(options.message))])),
-        );
+      const snapshot = yield* Effect.gen(function* () {
+        yield* runFramePipeline(Stream.fromIterable(frames));
+        const latest = yield* Ref.get(yield* LatestFrame);
+        const current = yield* (yield* ReceptionStateService).current;
+        return { latest, current };
+      }).pipe(
+        Effect.provide(layers),
+        Effect.provide(Logger.layer([Logger.make((options) => logs.push(options.message))])),
+      );
 
-        assert.isTrue(
-          logs.some((message) =>
-            JSON.stringify(message).includes('"event":"label_failed","error":"LabelerTimeout"'),
-          ),
-        );
-        assert.isTrue(snapshot.current.guest);
-        assert.deepStrictEqual(
-          snapshot.current.lastLabels.map((label) => label.at),
-          [2_000],
-        );
-        assert.strictEqual(
-          Option.isSome(snapshot.latest) ? snapshot.latest.value.at : undefined,
-          frames[1]?.at,
-        );
-        assert.strictEqual(
-          Option.isSome(snapshot.latest) ? snapshot.latest.value.jpeg : undefined,
-          frames[1]?.jpeg,
-        );
-      }) as unknown as Effect.Effect<
-        void,
-        import("../../src/frames/FrameSource.ts").FrameSourceError,
-        Scope.Scope
-      >,
+      assert.isTrue(
+        logs.some((message) =>
+          JSON.stringify(message).includes('"event":"label_failed","error":"LabelerTimeout"'),
+        ),
+      );
+      assert.isTrue(snapshot.current.guest);
+      assert.deepStrictEqual(
+        snapshot.current.lastLabels.map((label) => label.at),
+        [2_000],
+      );
+      assert.strictEqual(
+        Option.isSome(snapshot.latest) ? snapshot.latest.value.at : undefined,
+        frames[1]?.at,
+      );
+      assert.strictEqual(
+        Option.isSome(snapshot.latest) ? snapshot.latest.value.jpeg : undefined,
+        frames[1]?.jpeg,
+      );
+    }),
   );
 });

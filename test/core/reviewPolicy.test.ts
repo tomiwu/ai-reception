@@ -12,17 +12,12 @@ const config: ReviewPolicyConfig = {
   samplePerDay: 4,
 };
 
-const alwaysSample: { nextInt: (max: number) => number } = {
-  nextInt: (max) => (max > 0 ? 0 : 0),
-};
+const alwaysSample = { nextInt: () => 0 };
 
-const neverSample: { nextInt: (max: number) => number } = {
-  nextInt: () => 99,
-};
+const neverSample = { nextInt: () => 99 };
 
 const frame = (frameId: string, overrides: Partial<ReviewCandidate> = {}): ReviewCandidate => ({
   frameId,
-  at: Number(frameId),
   labels: [
     { zone: "guest", persons: 1, confidence: 0.9, reused: false },
     { zone: "staff", persons: 0, confidence: 0.91, reused: false },
@@ -117,5 +112,38 @@ describe("reviewPolicy", () => {
       alwaysSample,
     );
     expect(result.decision).toEqual({ _tag: "Send", reason: "disagreement" });
+  });
+
+  it("samples at most samplePerDay frames in one UTC day", () => {
+    const day = 86_400_000;
+    let state = emptyReviewPolicyState(0);
+    const sent: Array<string> = [];
+    for (let index = 0; index < 6; index++) {
+      const at = index * 3_600_000;
+      const result = decideReview(state, config, frame(String(at)), at, alwaysSample);
+      sent.push(result.decision._tag);
+      state = result.state;
+    }
+    expect(sent).toEqual(["Send", "Send", "Send", "Send", "Skip", "Skip"]);
+    const nextDay = decideReview(state, config, frame(String(day)), day, alwaysSample);
+    expect(nextDay.decision).toEqual({ _tag: "Send", reason: "sample" });
+  });
+
+  it("sends again when the oldest send is one hour old", () => {
+    const low = (at: number) =>
+      frame(String(at), {
+        labels: [{ zone: "guest", persons: 1, confidence: 0.2, reused: false }],
+      });
+    let state = emptyReviewPolicyState(0);
+    for (let index = 0; index < 6; index++) {
+      state = decideReview(state, config, low(index), index, neverSample).state;
+    }
+    expect(decideReview(state, config, low(3_599_999), 3_599_999, neverSample).decision).toEqual({
+      _tag: "Skip",
+    });
+    expect(decideReview(state, config, low(3_600_000), 3_600_000, neverSample).decision).toEqual({
+      _tag: "Send",
+      reason: "low_confidence",
+    });
   });
 });

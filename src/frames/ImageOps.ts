@@ -2,6 +2,7 @@ import { Context, Data, Effect, Layer } from "effect";
 import sharp from "sharp";
 import {
   boundingBox,
+  type NamedZoneShape,
   type PixelBox,
   polygonMask,
   type Zone,
@@ -40,7 +41,7 @@ export class ImageOps extends Context.Service<
     }) => Effect.Effect<ZoneCrop, ImageDecodeError>;
     readonly reviewJpeg: (input: {
       readonly jpeg: Uint8Array;
-      readonly zones: ReadonlyArray<{ readonly zone: Zone; readonly shape: ZoneShape }>;
+      readonly zones: ReadonlyArray<NamedZoneShape>;
     }) => Effect.Effect<Uint8Array, ImageDecodeError>;
   }
 >()("ImageOps") {}
@@ -94,38 +95,13 @@ const readSize = (jpeg: Uint8Array) =>
 
 const zoneStroke = (zone: Zone): string => (zone === "guest" ? "#00cc66" : "#3388ff");
 
-const shapeSvg = (shape: ZoneShape, width: number, height: number): string => {
+const shapeSvg = ({ zone, shape }: NamedZoneShape, width: number, height: number): string => {
+  const style = `fill="none" stroke="${zoneStroke(zone)}" stroke-width="3"`;
   if (shape._tag === "Rect") {
-    const x = shape.x * width;
-    const y = shape.y * height;
-    const w = shape.w * width;
-    const h = shape.h * height;
-    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="none" stroke-width="3" />`;
+    return `<rect x="${shape.x * width}" y="${shape.y * height}" width="${shape.w * width}" height="${shape.h * height}" ${style} />`;
   }
   const points = shape.points.map((point) => `${point.x * width},${point.y * height}`).join(" ");
-  return `<polygon points="${points}" fill="none" stroke-width="3" />`;
-};
-
-const annotateZones = async (
-  jpeg: Uint8Array,
-  zones: ReadonlyArray<{ readonly zone: Zone; readonly shape: ZoneShape }>,
-): Promise<Buffer> => {
-  const image = sharp(Buffer.from(jpeg));
-  const meta = await image.metadata();
-  if (meta.width === undefined || meta.height === undefined) {
-    throw new ImageDecodeError({ reason: "Missing image dimensions" });
-  }
-  const shapes = zones
-    .map(
-      (item) =>
-        `<g stroke="${zoneStroke(item.zone)}">${shapeSvg(item.shape, meta.width, meta.height)}</g>`,
-    )
-    .join("");
-  const svg = `<svg width="${meta.width}" height="${meta.height}">${shapes}</svg>`;
-  return image
-    .composite([{ input: Buffer.from(svg), top: 0, left: 0 }])
-    .jpeg({ quality: JPEG_QUALITY })
-    .toBuffer();
+  return `<polygon points="${points}" ${style} />`;
 };
 
 const encodeCrop = async (
@@ -182,8 +158,18 @@ export const ImageOpsLive = Layer.sync(ImageOps, () => ({
       };
     }),
   reviewJpeg: (input) =>
-    Effect.tryPromise({
-      try: () => annotateZones(input.jpeg, input.zones),
-      catch: mapSharpError,
-    }).pipe(Effect.map((buffer) => new Uint8Array(buffer))),
+    Effect.gen(function* () {
+      const { width, height } = yield* readSize(input.jpeg);
+      const shapes = input.zones.map((zone) => shapeSvg(zone, width, height)).join("");
+      const svg = `<svg width="${width}" height="${height}">${shapes}</svg>`;
+      const jpeg = yield* Effect.tryPromise({
+        try: () =>
+          sharp(Buffer.from(input.jpeg))
+            .composite([{ input: Buffer.from(svg), top: 0, left: 0 }])
+            .jpeg({ quality: JPEG_QUALITY })
+            .toBuffer(),
+        catch: mapSharpError,
+      });
+      return new Uint8Array(jpeg);
+    }),
 }));

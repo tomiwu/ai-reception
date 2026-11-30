@@ -20,6 +20,20 @@ export type Polygon = {
 
 export type ZoneShape = Rect | Polygon;
 
+export type NamedZoneShape = { readonly zone: Zone; readonly shape: ZoneShape };
+
+// The guest zone, and the staff zone when it is set.
+export const configuredZones = (zones: {
+  readonly guestZone: ZoneShape;
+  readonly staffZone?: ZoneShape | undefined;
+}): ReadonlyArray<NamedZoneShape> =>
+  zones.staffZone === undefined
+    ? [{ zone: "guest", shape: zones.guestZone }]
+    : [
+        { zone: "guest", shape: zones.guestZone },
+        { zone: "staff", shape: zones.staffZone },
+      ];
+
 export type ParseZoneShapeError = {
   readonly _tag: "ParseZoneShapeError";
   readonly message: string;

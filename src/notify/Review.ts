@@ -1,52 +1,48 @@
-import { Clock, Context, Effect, Layer, Ref } from "effect";
-import { type Settings, SettingsConfig } from "../config/Config.ts";
+import { Clock, Context, Effect, Layer, Option, Ref } from "effect";
+import { SettingsConfig } from "../config/Config.ts";
 import {
   decideReview,
   emptyReviewPolicyState,
   type RandomSource,
   type ReviewPolicyConfig,
-  type ReviewPolicyState,
 } from "../core/reviewPolicy.ts";
-import type { Zone, ZoneShape } from "../core/zones.ts";
+import { configuredZones, type Zone } from "../core/zones.ts";
 import type { Frame } from "../frames/FrameSource.ts";
 import { ImageOps } from "../frames/ImageOps.ts";
-import type { ZoneCrop } from "../frames/ImageOps.ts";
 import type { GatedZoneLabel } from "../label/GatedLabeler.ts";
 import { LabelStore } from "../label/LabelStore.ts";
 import {
+  type AlertCallback,
   parseAlertCallback,
   parseReviewCallback,
+  type ReviewCallback,
   reviewBadData,
   reviewDoneData,
   reviewOkData,
   reviewPickData,
 } from "./reviewCallbackData.ts";
-import { reviewedCaption, reviewCaption } from "./reviewCaption.ts";
-import { TelegramClient, type CallbackQuery, type TelegramError } from "./TelegramClient.ts";
+import { countText, reviewCaption, reviewedCaption, zoneTitle } from "./reviewCaption.ts";
+import { type CallbackQuery, TelegramClient, type TelegramError } from "./TelegramClient.ts";
 
-type StoredReview = {
-  readonly frameId: string;
+type PendingReview = {
   readonly messageId: number;
   readonly labels: ReadonlyArray<GatedZoneLabel>;
   readonly picks: Partial<Record<Zone, number>>;
-  readonly stage: "ask" | "pick";
 };
 
 export type ReviewConsiderInput = {
   readonly frame: Frame;
-  readonly crops: ReadonlyArray<ZoneCrop>;
   readonly labels: ReadonlyArray<GatedZoneLabel>;
   readonly zoneChange?: Zone;
 };
 
-type ReviewRuntime = ImageOps | LabelStore | SettingsConfig | TelegramClient;
-
 export interface ReviewService {
-  readonly consider: (input: ReviewConsiderInput) => Effect.Effect<void, never, ReviewRuntime>;
+  // Sends the frame for review when the review policy chooses it.
+  readonly consider: (input: ReviewConsiderInput) => Effect.Effect<void>;
+  // Keeps the frame that started the wait of a visit, for the alert feedback buttons.
   readonly registerAlertFrame: (visitId: string, frameId: string) => Effect.Effect<void>;
-  readonly handleCallback: (
-    query: CallbackQuery,
-  ) => Effect.Effect<void, never, LabelStore | TelegramClient>;
+  // Handles a tap on a review button or on an alert feedback button.
+  readonly handleCallback: (query: CallbackQuery) => Effect.Effect<void>;
 }
 
 export class Review extends Context.Service<Review, ReviewService>()("Review") {}
@@ -60,18 +56,14 @@ const initialMarkup = (frameId: string) => ({
   ],
 });
 
-const pickerMarkup = (frameId: string) => ({
+const pickerMarkup = (frameId: string, zones: ReadonlyArray<Zone>) => ({
   inline_keyboard: [
-    [
-      { text: "Guest 0", callback_data: reviewPickData(frameId, "guest", 0) },
-      { text: "Guest 1", callback_data: reviewPickData(frameId, "guest", 1) },
-      { text: "Guest 2+", callback_data: reviewPickData(frameId, "guest", 2) },
-    ],
-    [
-      { text: "Staff 0", callback_data: reviewPickData(frameId, "staff", 0) },
-      { text: "Staff 1", callback_data: reviewPickData(frameId, "staff", 1) },
-      { text: "Staff 2+", callback_data: reviewPickData(frameId, "staff", 2) },
-    ],
+    ...zones.map((zone) =>
+      [0, 1, 2].map((persons) => ({
+        text: `${zoneTitle(zone)} ${countText(persons)}`,
+        callback_data: reviewPickData(frameId, zone, persons),
+      })),
+    ),
     [{ text: "Done", callback_data: reviewDoneData(frameId) }],
   ],
 });
@@ -79,34 +71,29 @@ const pickerMarkup = (frameId: string) => ({
 const logTelegramFailure = (error: TelegramError) =>
   Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`);
 
-const zoneShapes = (settings: {
-  readonly guestZone: ZoneShape;
-  readonly staffZone?: ZoneShape;
-}): ReadonlyArray<{ readonly zone: Zone; readonly shape: ZoneShape }> =>
-  settings.staffZone === undefined
-    ? [{ zone: "guest", shape: settings.guestZone }]
-    : [
-        { zone: "guest", shape: settings.guestZone },
-        { zone: "staff", shape: settings.staffZone },
-      ];
+const ignoreTelegramError = (effect: Effect.Effect<void, TelegramError>) =>
+  effect.pipe(Effect.catchTag("TelegramError", logTelegramFailure));
 
 export const makeReviewLayer = (
   random: RandomSource = { nextInt: (max) => Math.floor(Math.random() * max) },
-) =>
+): Layer.Layer<Review, never, ImageOps | LabelStore | SettingsConfig | TelegramClient> =>
   Layer.effect(
     Review,
     Effect.gen(function* () {
-      const policyRef = yield* Ref.make<ReviewPolicyState>(emptyReviewPolicyState(0));
-      const pendingRef = yield* Ref.make(new Map<string, StoredReview>());
-      const alertFrames = yield* Ref.make(new Map<string, string>());
-
-      const policyConfig = (settings: Settings): ReviewPolicyConfig => ({
+      const settings = yield* SettingsConfig;
+      const client = yield* TelegramClient;
+      const labelStore = yield* LabelStore;
+      const imageOps = yield* ImageOps;
+      const reviewOn = settings.telegramReview === "on";
+      const policyConfig: ReviewPolicyConfig = {
         lowConfidence: settings.reviewLowConfidence ?? 0.7,
         maxPerHour: settings.reviewMaxPerHour ?? 6,
         samplePerDay: settings.reviewSamplePerDay ?? 4,
-      });
-
-      const reviewOn = (settings: Settings) => (settings.telegramReview ?? "off") === "on";
+      };
+      const zones = configuredZones(settings);
+      const policyRef = yield* Ref.make(emptyReviewPolicyState(0));
+      const pendingRef = yield* Ref.make(new Map<string, PendingReview>());
+      const alertFrames = yield* Ref.make(new Map<string, string>());
 
       const saveHuman = (
         frameId: string,
@@ -116,8 +103,7 @@ export const makeReviewLayer = (
         by: string,
       ) =>
         Effect.gen(function* () {
-          const labelStore = yield* LabelStore;
-          const now = yield* Clock.currentTimeMillis;
+          const at = yield* Clock.currentTimeMillis;
           yield* labelStore.saveHuman({
             frameId,
             zone,
@@ -126,137 +112,134 @@ export const makeReviewLayer = (
             by,
             source: "human_explicit",
             channel: "telegram",
-            at: now,
+            at,
           });
         });
 
-      const finishReview = (
-        stored: StoredReview,
-        finalLabels: ReadonlyArray<{ readonly zone: Zone; readonly persons: number }>,
-      ) =>
+      const setPending = (frameId: string, pending: PendingReview) =>
+        Ref.update(pendingRef, (items) => new Map(items).set(frameId, pending));
+
+      // Shows the final labels in the caption and removes the buttons.
+      const finishReview = (frameId: string, pending: PendingReview) =>
         Effect.gen(function* () {
-          const client = yield* TelegramClient;
-          yield* client
-            .editMessageCaption({
-              messageId: stored.messageId,
+          const finalLabels = pending.labels.map((label) => ({
+            zone: label.zone,
+            persons: pending.picks[label.zone] ?? label.persons,
+          }));
+          yield* ignoreTelegramError(
+            client.editMessageCaption({
+              messageId: pending.messageId,
               caption: reviewedCaption(finalLabels),
-            })
-            .pipe(Effect.catchTag("TelegramError", logTelegramFailure));
-          yield* client
-            .editMessageReplyMarkup({ messageId: stored.messageId })
-            .pipe(Effect.catchTag("TelegramError", logTelegramFailure));
+            }),
+          );
+          yield* ignoreTelegramError(
+            client.editMessageReplyMarkup({ messageId: pending.messageId }),
+          );
           yield* Ref.update(pendingRef, (items) => {
             const next = new Map(items);
-            next.delete(stored.frameId);
+            next.delete(frameId);
             return next;
           });
         });
 
-      const handleReview = (query: CallbackQuery, data: ReturnType<typeof parseReviewCallback>) =>
+      const handleReview = (data: ReviewCallback, by: string) =>
         Effect.gen(function* () {
-          const client = yield* TelegramClient;
-          if (data === undefined) {
-            return;
-          }
-          const pending = (yield* Ref.get(pendingRef)).get(data.frameId);
+          const { frameId } = data;
+          const pending = (yield* Ref.get(pendingRef)).get(frameId);
           if (pending === undefined) {
             return;
           }
-          const by = query.fromName ?? "owner";
-          if (data._tag === "Ok") {
-            for (const label of pending.labels) {
-              yield* saveHuman(data.frameId, label.zone, "correct", label.persons, by);
-            }
-            yield* finishReview(
-              pending,
-              pending.labels.map((label) => ({ zone: label.zone, persons: label.persons })),
-            );
-            return;
-          }
-          if (data._tag === "Bad") {
-            yield* client
-              .editMessageReplyMarkup({
-                messageId: pending.messageId,
-                replyMarkup: pickerMarkup(data.frameId),
-              })
-              .pipe(Effect.catchTag("TelegramError", logTelegramFailure));
-            yield* Ref.update(pendingRef, (items) => {
-              const next = new Map(items);
-              next.set(data.frameId, { ...pending, stage: "pick", picks: {} });
-              return next;
-            });
-            return;
-          }
-          if (data._tag === "Pick") {
-            const nextPicks = { ...pending.picks, [data.zone]: data.persons };
-            yield* Ref.update(pendingRef, (items) => {
-              const next = new Map(items);
-              next.set(data.frameId, { ...pending, picks: nextPicks, stage: "pick" });
-              return next;
-            });
-            return;
-          }
-          if (data._tag === "Done") {
-            const picks = pending.picks;
-            for (const label of pending.labels) {
-              const chosen = picks[label.zone];
-              if (chosen === undefined) {
-                continue;
+          switch (data._tag) {
+            case "Ok":
+              for (const label of pending.labels) {
+                yield* saveHuman(frameId, label.zone, "correct", label.persons, by);
               }
-              yield* saveHuman(data.frameId, label.zone, "wrong", chosen, by);
-            }
-            const finalLabels = pending.labels.map((label) => ({
-              zone: label.zone,
-              persons: picks[label.zone] ?? label.persons,
-            }));
-            yield* finishReview(pending, finalLabels);
+              yield* finishReview(frameId, { ...pending, picks: {} });
+              return;
+            case "Bad":
+              yield* ignoreTelegramError(
+                client.editMessageReplyMarkup({
+                  messageId: pending.messageId,
+                  replyMarkup: pickerMarkup(
+                    frameId,
+                    pending.labels.map((label) => label.zone),
+                  ),
+                }),
+              );
+              return;
+            case "Pick":
+              if (!pending.labels.some((label) => label.zone === data.zone)) {
+                return;
+              }
+              yield* saveHuman(frameId, data.zone, "wrong", data.persons, by);
+              yield* setPending(frameId, {
+                ...pending,
+                picks: { ...pending.picks, [data.zone]: data.persons },
+              });
+              return;
+            case "Done":
+              yield* finishReview(frameId, pending);
           }
         });
 
-      const handleAlert = (query: CallbackQuery, data: ReturnType<typeof parseAlertCallback>) =>
+      const handleAlert = (data: AlertCallback, by: string) =>
         Effect.gen(function* () {
-          if (data === undefined) {
-            return;
-          }
           const frameId = (yield* Ref.get(alertFrames)).get(data.visitId);
           if (frameId === undefined) {
             return;
           }
-          const by = query.fromName ?? "owner";
           if (data._tag === "False") {
             yield* saveHuman(frameId, "guest", "wrong", 0, by);
             return;
           }
-          const pending = (yield* Ref.get(pendingRef)).get(frameId);
-          const guest = pending?.labels.find((label) => label.zone === "guest");
-          const persons = guest?.persons ?? 1;
-          yield* saveHuman(frameId, "guest", "correct", persons, by);
+          // A correct alert means at least one guest. Keep a higher stored count.
+          const stored = yield* labelStore.read(frameId);
+          const guest = stored?.find((label) => label.zone === "guest");
+          yield* saveHuman(frameId, "guest", "correct", Math.max(1, guest?.persons ?? 1), by);
+        });
+
+      const sendPhoto = (frameId: string, input: ReviewConsiderInput) =>
+        Effect.gen(function* () {
+          const jpeg = yield* imageOps.reviewJpeg({ jpeg: input.frame.jpeg, zones }).pipe(
+            Effect.tapError((error) =>
+              Effect.logWarning({ event: "review_photo_failed", reason: error.reason }),
+            ),
+            Effect.option,
+          );
+          if (Option.isNone(jpeg)) {
+            return;
+          }
+          const sent = yield* client
+            .sendPhoto({
+              caption: reviewCaption(input.labels),
+              jpeg: jpeg.value,
+              replyMarkup: initialMarkup(frameId),
+            })
+            .pipe(Effect.tapError(logTelegramFailure), Effect.option);
+          if (Option.isSome(sent)) {
+            yield* setPending(frameId, {
+              messageId: sent.value.messageId,
+              labels: input.labels,
+              picks: {},
+            });
+          }
         });
 
       return {
         consider: (input) =>
           Effect.gen(function* () {
-            const settings = yield* SettingsConfig;
-            if (!reviewOn(settings)) {
+            if (!reviewOn) {
               return;
             }
-            const client = yield* TelegramClient;
-            const imageOps = yield* ImageOps;
             const frameId = String(input.frame.at);
             const now = yield* Clock.currentTimeMillis;
             const decision = yield* Ref.modify(policyRef, (state) => {
               const result = decideReview(
                 state,
-                policyConfig(settings),
+                policyConfig,
                 {
                   frameId,
-                  at: input.frame.at,
-                  labels: input.labels.map((label) => ({
-                    zone: label.zone,
-                    persons: label.persons,
-                    confidence: label.confidence,
-                    reused: label.reused,
-                  })),
+                  labels: input.labels,
                   ...(input.zoneChange === undefined ? {} : { zoneChange: input.zoneChange }),
                 },
                 now,
@@ -264,80 +247,23 @@ export const makeReviewLayer = (
               );
               return [result.decision, result.state] as const;
             });
-            if (decision._tag === "Skip") {
-              return;
+            if (decision._tag === "Send") {
+              yield* sendPhoto(frameId, input);
             }
-            const jpeg = yield* imageOps
-              .reviewJpeg({
-                jpeg: input.frame.jpeg,
-                zones: zoneShapes({
-                  guestZone: settings.guestZone,
-                  ...(settings.staffZone === undefined ? {} : { staffZone: settings.staffZone }),
-                }),
-              })
-              .pipe(
-                Effect.matchEffect({
-                  onFailure: (error) =>
-                    Effect.logWarning({
-                      event: "review_photo_failed",
-                      reason: error.reason,
-                    }).pipe(Effect.as(undefined)),
-                  onSuccess: (value) => Effect.succeed(value),
-                }),
-              );
-            if (jpeg === undefined) {
-              return;
-            }
-            const caption = reviewCaption(
-              input.labels.map((label) => ({
-                zone: label.zone,
-                persons: label.persons,
-                confidence: label.confidence,
-                model: label.model,
-              })),
-            );
-            const sent = yield* client
-              .sendPhoto({
-                caption,
-                jpeg,
-                replyMarkup: initialMarkup(frameId),
-              })
-              .pipe(
-                Effect.catchTag("TelegramError", (error) =>
-                  logTelegramFailure(error).pipe(Effect.as(undefined)),
-                ),
-              );
-            if (sent === undefined) {
-              return;
-            }
-            yield* Ref.update(pendingRef, (items) => {
-              const next = new Map(items);
-              next.set(frameId, {
-                frameId,
-                messageId: sent.messageId,
-                labels: input.labels,
-                picks: {},
-                stage: "ask",
-              });
-              return next;
-            });
           }),
 
         registerAlertFrame: (visitId, frameId) =>
           Ref.update(alertFrames, (items) => new Map(items).set(visitId, frameId)),
 
-        handleCallback: (query) =>
-          Effect.gen(function* () {
-            const reviewData = parseReviewCallback(query.data);
-            if (reviewData !== undefined) {
-              yield* handleReview(query, reviewData);
-              return;
-            }
-            const alertData = parseAlertCallback(query.data);
-            if (alertData !== undefined) {
-              yield* handleAlert(query, alertData);
-            }
-          }),
+        handleCallback: (query) => {
+          const by = query.fromName ?? "owner";
+          const review = parseReviewCallback(query.data);
+          if (review !== undefined) {
+            return handleReview(review, by);
+          }
+          const alert = parseAlertCallback(query.data);
+          return alert === undefined ? Effect.void : handleAlert(alert, by);
+        },
       };
     }),
   );
