@@ -1,6 +1,4 @@
 import { Clock, Effect, Option, Queue, Ref, Stream } from "effect";
-import type { FrameSource } from "../frames/FrameSource.ts";
-import type { LatestFrame } from "../frames/LatestFrame.ts";
 import type { Command, Occupancy, VisitSettings } from "../core/visit.ts";
 import { Notifier } from "../notify/Notifier.ts";
 import type { TelegramError } from "../notify/TelegramClient.ts";
@@ -15,7 +13,7 @@ export type ReceptionOptions = {
 
 const millisToSeconds = (millis: number): number => Math.max(0, Math.floor(millis / 1000));
 
-const runNotify = <R>(effect: Effect.Effect<void, TelegramError, R>) =>
+const runNotify = (effect: Effect.Effect<void, TelegramError>) =>
   effect.pipe(
     Effect.catchTag("TelegramError", (error) =>
       Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`),
@@ -75,7 +73,7 @@ const handleCommand = (
 
 export const runReception = (
   options: ReceptionOptions,
-): Effect.Effect<void, never, Notifier | Updates | ActiveVisit | FrameSource | LatestFrame> =>
+): Effect.Effect<void, never, Notifier | Updates | ActiveVisit> =>
   Effect.gen(function* () {
     const commandQueue = yield* Queue.bounded<Command>(64);
     const updates = yield* Updates;

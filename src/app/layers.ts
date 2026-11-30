@@ -40,13 +40,14 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     ActiveVisitLive,
     makeTelegramClientLayer(options.telegramApiBase).pipe(Layer.provide(FetchHttpClient.layer)),
   );
+  const frameSourceLayer = makeDahuaSnapshotSource();
   return Layer.mergeAll(
     ImageOpsLive,
     LatestFrameLive,
     ReceptionStateLive,
-    makeDahuaSnapshotSource(),
+    frameSourceLayer,
     GatedLabelerLive.pipe(Layer.provide(options.labelerLayer ?? GeminiLabelerLive)),
-    NotifierLive,
+    NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),
     UpdatesLive,
   ).pipe(Layer.provideMerge(shared));
 };

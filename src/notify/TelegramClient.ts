@@ -257,13 +257,80 @@ const makeTelegramClient = (
       return new TelegramError({ method, status, description });
     };
 
+    const callRequest = <A>(
+      method: string,
+      makeRequest: Effect.Effect<HttpClientRequest.HttpClientRequest, TelegramError>,
+      decodeResult: (result: unknown) => Effect.Effect<A, Schema.SchemaError>,
+    ): Effect.Effect<A, TelegramError> => {
+      const runOnce = Effect.gen(function* () {
+        const request = yield* makeRequest;
+
+        const response = yield* http.execute(request).pipe(
+          Effect.withTracerEnabled(false),
+          Effect.mapError(
+            () =>
+              new RetryableCall({
+                method,
+                status: 0,
+                description: "Network error",
+                retryAfterSeconds: undefined,
+              }),
+          ),
+        );
+
+        const bodyText = yield* response.text.pipe(
+          Effect.mapError(
+            () =>
+              new TelegramError({
+                method,
+                status: response.status,
+                description: "Failed to read response body",
+              }),
+          ),
+        );
+
+        const json = yield* decodeJsonText(bodyText).pipe(
+          Effect.match({
+            onFailure: () => undefined,
+            onSuccess: (value) => value,
+          }),
+        );
+        const failure =
+          json === undefined
+            ? undefined
+            : yield* decodeFailureBody(json).pipe(
+                Effect.match({
+                  onFailure: () => undefined,
+                  onSuccess: (value) => value,
+                }),
+              );
+
+        if (response.status >= 200 && response.status < 300 && failure === undefined) {
+          if (json === undefined) {
+            return yield* Effect.fail(invalidResponse(method, response.status));
+          }
+          const parsed = yield* decodeResultBody(json).pipe(
+            Effect.mapError(() => invalidResponse(method, response.status)),
+          );
+          return yield* decodeResult(parsed.result).pipe(
+            Effect.mapError(() => invalidResponse(method, response.status)),
+          );
+        }
+
+        return yield* Effect.fail(failureOf(method, response.status, bodyText, failure));
+      });
+
+      return runOnce.pipe(Effect.retry(retrySchedule), Effect.mapError(toPublicError));
+    };
+
     const callMethod = <A>(
       method: string,
       body: unknown,
       decodeResult: (result: unknown) => Effect.Effect<A, Schema.SchemaError>,
-    ): Effect.Effect<A, TelegramError> => {
-      const runOnce = Effect.gen(function* () {
-        const request = yield* HttpClientRequest.bodyJson(
+    ): Effect.Effect<A, TelegramError> =>
+      callRequest(
+        method,
+        HttpClientRequest.bodyJson(
           HttpClientRequest.acceptJson(HttpClientRequest.post(methodUrl(apiBase, token, method))),
           body,
         ).pipe(
@@ -275,134 +342,9 @@ const makeTelegramClient = (
                 description: "Invalid request body",
               }),
           ),
-        );
-
-        const response = yield* http.execute(request).pipe(
-          Effect.withTracerEnabled(false),
-          Effect.mapError(
-            () =>
-              new RetryableCall({
-                method,
-                status: 0,
-                description: "Network error",
-                retryAfterSeconds: undefined,
-              }),
-          ),
-        );
-
-        const bodyText = yield* response.text.pipe(
-          Effect.mapError(
-            () =>
-              new TelegramError({
-                method,
-                status: response.status,
-                description: "Failed to read response body",
-              }),
-          ),
-        );
-
-        const json = yield* decodeJsonText(bodyText).pipe(
-          Effect.match({
-            onFailure: () => undefined,
-            onSuccess: (value) => value,
-          }),
-        );
-        const failure =
-          json === undefined
-            ? undefined
-            : yield* decodeFailureBody(json).pipe(
-                Effect.match({
-                  onFailure: () => undefined,
-                  onSuccess: (value) => value,
-                }),
-              );
-
-        if (response.status >= 200 && response.status < 300 && failure === undefined) {
-          if (json === undefined) {
-            return yield* Effect.fail(invalidResponse(method, response.status));
-          }
-          const parsed = yield* decodeResultBody(json).pipe(
-            Effect.mapError(() => invalidResponse(method, response.status)),
-          );
-          return yield* decodeResult(parsed.result).pipe(
-            Effect.mapError(() => invalidResponse(method, response.status)),
-          );
-        }
-
-        return yield* Effect.fail(failureOf(method, response.status, bodyText, failure));
-      });
-
-      return runOnce.pipe(Effect.retry(retrySchedule), Effect.mapError(toPublicError));
-    };
-
-    const callMultipartMethod = <A>(
-      method: string,
-      entries: Record<string, string | globalThis.Blob>,
-      decodeResult: (result: unknown) => Effect.Effect<A, Schema.SchemaError>,
-    ): Effect.Effect<A, TelegramError> => {
-      const runOnce = Effect.gen(function* () {
-        const request = HttpClientRequest.bodyFormDataRecord(
-          HttpClientRequest.post(methodUrl(apiBase, token, method)),
-          entries,
-        );
-
-        const response = yield* http.execute(request).pipe(
-          Effect.withTracerEnabled(false),
-          Effect.mapError(
-            () =>
-              new RetryableCall({
-                method,
-                status: 0,
-                description: "Network error",
-                retryAfterSeconds: undefined,
-              }),
-          ),
-        );
-
-        const bodyText = yield* response.text.pipe(
-          Effect.mapError(
-            () =>
-              new TelegramError({
-                method,
-                status: response.status,
-                description: "Failed to read response body",
-              }),
-          ),
-        );
-
-        const json = yield* decodeJsonText(bodyText).pipe(
-          Effect.match({
-            onFailure: () => undefined,
-            onSuccess: (value) => value,
-          }),
-        );
-        const failure =
-          json === undefined
-            ? undefined
-            : yield* decodeFailureBody(json).pipe(
-                Effect.match({
-                  onFailure: () => undefined,
-                  onSuccess: (value) => value,
-                }),
-              );
-
-        if (response.status >= 200 && response.status < 300 && failure === undefined) {
-          if (json === undefined) {
-            return yield* Effect.fail(invalidResponse(method, response.status));
-          }
-          const parsed = yield* decodeResultBody(json).pipe(
-            Effect.mapError(() => invalidResponse(method, response.status)),
-          );
-          return yield* decodeResult(parsed.result).pipe(
-            Effect.mapError(() => invalidResponse(method, response.status)),
-          );
-        }
-
-        return yield* Effect.fail(failureOf(method, response.status, bodyText, failure));
-      });
-
-      return runOnce.pipe(Effect.retry(retrySchedule), Effect.mapError(toPublicError));
-    };
+        ),
+        decodeResult,
+      );
 
     const replyMarkupField = (
       replyMarkup: Schema.Schema.Type<typeof InlineKeyboardMarkupSchema> | undefined,
@@ -421,19 +363,22 @@ const makeTelegramClient = (
           Schema.decodeUnknownEffect(MessageSchema),
         ).pipe(Effect.map((message) => ({ messageId: message.message_id }))),
 
-      sendPhoto: (input) => {
-        const photo = new File([Buffer.from(input.jpeg)], "snapshot.jpg", { type: "image/jpeg" });
-        return callMultipartMethod(
+      sendPhoto: (input) =>
+        callRequest(
           "sendPhoto",
-          {
-            chat_id: String(chatId),
-            photo,
-            caption: input.caption,
-            ...replyMarkupField(input.replyMarkup),
-          },
+          Effect.sync(() =>
+            HttpClientRequest.bodyFormDataRecord(
+              HttpClientRequest.post(methodUrl(apiBase, token, "sendPhoto")),
+              {
+                chat_id: String(chatId),
+                photo: new File([Buffer.from(input.jpeg)], "snapshot.jpg", { type: "image/jpeg" }),
+                caption: input.caption,
+                ...replyMarkupField(input.replyMarkup),
+              },
+            ),
+          ),
           Schema.decodeUnknownEffect(MessageSchema),
-        ).pipe(Effect.map((message) => ({ messageId: message.message_id })));
-      },
+        ).pipe(Effect.map((message) => ({ messageId: message.message_id }))),
 
       editMessageText: (input) =>
         callMethod(

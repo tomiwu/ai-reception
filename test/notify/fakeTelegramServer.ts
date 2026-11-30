@@ -8,6 +8,7 @@ type RecordedRequest = {
   readonly method: string;
   readonly url: string;
   readonly body: string;
+  readonly bodyBytes: Uint8Array;
   readonly contentType: string | undefined;
 };
 
@@ -21,14 +22,17 @@ export type FakeTelegramServer = {
   readonly pushUpdate: (update: unknown) => void;
 };
 
-const readBody = (request: IncomingMessage): Promise<string> =>
+const readBody = (
+  request: IncomingMessage,
+): Promise<{ readonly text: string; readonly bytes: Uint8Array }> =>
   new Promise((resolve, reject) => {
     const chunks: Array<Buffer> = [];
     request.on("data", (chunk: Buffer) => {
       chunks.push(chunk);
     });
     request.on("end", () => {
-      resolve(Buffer.concat(chunks).toString("utf8"));
+      const bytes = Buffer.concat(chunks);
+      resolve({ text: bytes.toString("utf8"), bytes });
     });
     request.on("error", reject);
   });
@@ -78,7 +82,8 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
         recorded.push({
           method: apiMethod,
           url,
-          body,
+          body: body.text,
+          bodyBytes: body.bytes,
           contentType: request.headers["content-type"],
         });
         const script = nextScript();
