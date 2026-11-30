@@ -5,6 +5,7 @@ import { type Settings, SettingsConfig } from "../../src/config/Config.js";
 import type { ZoneCrop } from "../../src/frames/ImageOps.js";
 import { GEMINI_INSTRUCTION, makeGeminiLabeler } from "../../src/label/gemini/GeminiLabeler.js";
 import { Labeler, LabelerRateLimited } from "../../src/label/Labeler.js";
+import { LlmUsageLive } from "../../src/label/LlmUsage.js";
 import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.js";
 import { type FakeGeminiServer, startFakeGeminiServer } from "./fakeGeminiServer.js";
 
@@ -69,14 +70,24 @@ const goodGeminiBody = (
 const withLabeler = (baseUrl: string, overrides: Partial<Settings> = {}) =>
   Effect.provide(
     makeGeminiLabeler().pipe(
-      Layer.provide(Layer.succeed(SettingsConfig, baseSettings(baseUrl, overrides))),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(SettingsConfig, baseSettings(baseUrl, overrides)),
+          LlmUsageLive,
+        ),
+      ),
     ),
   );
 
 const withFetch = (fetchImpl: Parameters<typeof makeGeminiLabeler>[0]) =>
   Effect.provide(
     makeGeminiLabeler(fetchImpl).pipe(
-      Layer.provide(Layer.succeed(SettingsConfig, baseSettings("http://192.0.2.30/"))),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(SettingsConfig, baseSettings("http://192.0.2.30/")),
+          LlmUsageLive,
+        ),
+      ),
     ),
   );
 

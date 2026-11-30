@@ -103,7 +103,7 @@ const settingsShape = {
   ),
   snapshotTimeoutSeconds: positiveInt.pipe(
     Schema.optional,
-    Schema.withDecodingDefaultType(Effect.succeed(5)),
+    Schema.withDecodingDefaultType(Effect.succeed(10)),
   ),
   waitSeconds: positiveInt.pipe(
     Schema.optional,

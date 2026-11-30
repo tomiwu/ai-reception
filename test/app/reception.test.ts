@@ -30,9 +30,9 @@ import {
 import { ActiveVisit, UpdatesLive } from "../../src/notify/Updates.js";
 
 const settings: VisitSettings = {
-  waitSeconds: 10_000,
-  emptySeconds: 15_000,
-  reminderSeconds: 60_000,
+  waitMs: 10_000,
+  emptyMs: 15_000,
+  reminderMs: 60_000,
   maxReminders: 5,
 };
 

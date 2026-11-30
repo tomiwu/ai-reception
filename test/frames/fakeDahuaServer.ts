@@ -10,6 +10,7 @@ export type FakeDahuaOptions = {
   readonly user: string;
   readonly channel: number;
   readonly jpeg: Uint8Array;
+  readonly jpegSequence?: ReadonlyArray<Uint8Array>;
   readonly body?: Uint8Array;
   readonly status?: number;
   readonly hang?: boolean;
@@ -142,7 +143,11 @@ export const startFakeDahua = (options: FakeDahuaOptions): Promise<FakeDahua> =>
           return;
         }
         res.writeHead(200, { "Content-Type": "image/jpeg" });
-        res.end(options.body ?? options.jpeg);
+        const frameBody =
+          options.body ??
+          options.jpegSequence?.[Math.min(successes, options.jpegSequence.length - 1)] ??
+          options.jpeg;
+        res.end(frameBody);
         successes += 1;
         if (options.rotateNonceAfterSuccess === true && successes === 1) {
           nonce = nonceB;

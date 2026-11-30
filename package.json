@@ -15,18 +15,22 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/main.js",
+    "dev": "node --experimental-strip-types src/main.ts",
+    "live": "node --env-file=${AI_RECEPTION_ENV_FILE:-.env} --experimental-strip-types src/main.ts",
+    "probe": "node --env-file=${AI_RECEPTION_ENV_FILE:-.env} --experimental-strip-types src/probe.ts",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run test:coverage && npm run build"
   },
   "dependencies": {
+    "@effect/platform-node": "4.1.7",
+    "effect": "4.1.7",
     "sharp": "0.35.6"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
-    "@effect/platform-node": "4.1.7",
     "@effect/vitest": "4.1.7",
     "@types/node": "24.19.4",
     "@vitest/coverage-v8": "5.1.2",
-    "effect": "4.1.7",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
   }

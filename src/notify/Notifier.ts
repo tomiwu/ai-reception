@@ -59,10 +59,15 @@ export const NotifierLive: Layer.Layer<Notifier, never, TelegramClient | Setting
           }),
 
         sendReminder: (visit, reminderIndex, waitedSeconds) =>
-          editStored(
-            visit.visitId,
-            reminderMessageText(reminderIndex, maxReminders, waitedSeconds),
-          ),
+          Effect.gen(function* () {
+            const text = reminderMessageText(reminderIndex, maxReminders, waitedSeconds);
+            const replyMarkup = {
+              inline_keyboard: [
+                [{ text: "I am coming", callback_data: ackCallbackData(visit.visitId) }],
+              ],
+            };
+            yield* client.sendMessage({ text, replyMarkup });
+          }),
 
         edit: (visit, kind) => editStored(visit.visitId, editMessageText(kind, timeZone)),
       };

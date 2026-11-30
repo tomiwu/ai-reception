@@ -117,7 +117,7 @@ export const makeDahuaSnapshotSource = (fetchImpl: FetchLike = (url, init) => fe
           },
           catch: (error) => mapFetchError(error, password),
         }).pipe(
-          Effect.timeout(Duration.seconds(settings.snapshotTimeoutSeconds ?? 5)),
+          Effect.timeout(Duration.seconds(settings.snapshotTimeoutSeconds ?? 10)),
           Effect.mapError(
             (error): FrameSourceError => (Cause.isTimeoutError(error) ? new Timeout({}) : error),
           ),

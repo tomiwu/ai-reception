@@ -1,7 +1,7 @@
 export type VisitSettings = {
-  readonly waitSeconds: number;
-  readonly emptySeconds: number;
-  readonly reminderSeconds: number;
+  readonly waitMs: number;
+  readonly emptyMs: number;
+  readonly reminderMs: number;
   readonly maxReminders: number;
 };
 
@@ -88,7 +88,7 @@ const nextReminderAt = (settings: VisitSettings, state: OpenVisit): number | und
   if (state.acknowledged || state.remindersSent >= settings.maxReminders) {
     return undefined;
   }
-  return state.startedAt + (state.remindersSent + 1) * settings.reminderSeconds;
+  return state.startedAt + (state.remindersSent + 1) * settings.reminderMs;
 };
 
 const withReminder = (settings: VisitSettings, state: OpenVisit, now: number): StepResult => {
@@ -115,10 +115,10 @@ const maybeStartWaiting = (
   occupiedSince: number,
   now: number,
 ): StepResult => {
-  if (now - occupiedSince < settings.waitSeconds) {
+  if (now - occupiedSince < settings.waitMs) {
     return stay({ _tag: "Present", occupiedSince });
   }
-  const startedAt = occupiedSince + settings.waitSeconds;
+  const startedAt = occupiedSince + settings.waitMs;
   return {
     state: beginWaiting(startedAt),
     commands: [
@@ -172,7 +172,7 @@ const onTick = (settings: VisitSettings, state: VisitState, now: number): StepRe
     case "Waiting":
       return withReminder(settings, state, now);
     case "Leaving": {
-      if (now - state.emptySince < settings.emptySeconds) {
+      if (now - state.emptySince < settings.emptyMs) {
         return withReminder(settings, state, now);
       }
       return {
@@ -212,11 +212,11 @@ export const nextWakeUp = (settings: VisitSettings, state: VisitState): number |
     case "Idle":
       return undefined;
     case "Present":
-      return state.occupiedSince + settings.waitSeconds;
+      return state.occupiedSince + settings.waitMs;
     case "Waiting":
       return nextReminderAt(settings, state);
     case "Leaving": {
-      const endAt = state.emptySince + settings.emptySeconds;
+      const endAt = state.emptySince + settings.emptyMs;
       const reminderAt = nextReminderAt(settings, state);
       return reminderAt === undefined ? endAt : Math.min(endAt, reminderAt);
     }

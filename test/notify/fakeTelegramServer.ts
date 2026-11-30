@@ -16,6 +16,7 @@ export type FakeTelegramServer = {
   readonly requests: ReadonlyArray<RecordedRequest>;
   readonly close: () => Promise<void>;
   readonly setScripts: (scripts: ReadonlyArray<FakeTelegramScript>) => void;
+  readonly setIgnoreGetUpdatesScripts: (ignore: boolean) => void;
 };
 
 const readBody = (request: IncomingMessage): Promise<string> =>
@@ -35,6 +36,7 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
     const recorded: Array<RecordedRequest> = [];
     let scripts: ReadonlyArray<FakeTelegramScript> = [];
     let scriptIndex = 0;
+    let ignoreGetUpdatesScripts = false;
 
     const nextScript = (): FakeTelegramScript | undefined => {
       const script = scripts[scriptIndex];
@@ -54,11 +56,14 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
           url,
           body,
         });
-        const script = nextScript();
+        const script =
+          apiMethod === "getUpdates" && ignoreGetUpdatesScripts ? undefined : nextScript();
         if (script === undefined) {
           response.statusCode = 200;
           response.setHeader("content-type", "application/json");
-          response.end(JSON.stringify({ ok: true, result: true }));
+          const fallback =
+            apiMethod === "getUpdates" ? { ok: true, result: [] } : { ok: true, result: true };
+          response.end(JSON.stringify(fallback));
           return;
         }
         if (script.kind === "close") {
@@ -95,6 +100,9 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
         setScripts: (next) => {
           scripts = next;
           scriptIndex = 0;
+        },
+        setIgnoreGetUpdatesScripts: (ignore) => {
+          ignoreGetUpdatesScripts = ignore;
         },
       });
     });
