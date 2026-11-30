@@ -28,6 +28,10 @@ const settingsLayer = (baseUrl: string, overrides: Partial<Settings> = {}) =>
     logLevel: "info",
     guestZone: { _tag: "Rect", x: 0.3, y: 0.55, w: 0.45, h: 0.45 },
     cropMaxSide: 512,
+    geminiApiKey: Redacted.make("example-gemini-key"),
+    geminiModel: "gemini-flash-lite-latest",
+    geminiBaseUrl: new URL("https://generativelanguage.googleapis.com"),
+    llmTimeoutSeconds: 15,
     ...overrides,
   });
 

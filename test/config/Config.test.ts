@@ -15,10 +15,12 @@ const validEnv = {
   [`${PREFIX}_TELEGRAM_BOT_TOKEN`]: "123456:example-token",
   [`${PREFIX}_TELEGRAM_CHAT_ID`]: "111111111",
   [`${PREFIX}_GUEST_ZONE`]: "rect:0.30,0.55,0.45,0.45",
+  [`${PREFIX}_GEMINI_API_KEY`]: "example-gemini-key",
 } as const;
 
 const secretPassword = "example-password";
 const secretToken = "123456:example-token";
+const secretGeminiKey = "example-gemini-key";
 
 const withEnv = <A, E, R>(
   env: { readonly [key: string]: string },
@@ -49,6 +51,7 @@ const withEnv = <A, E, R>(
 const expectNoSecret = (text: string): void => {
   expect(text).not.toContain(secretPassword);
   expect(text).not.toContain(secretToken);
+  expect(text).not.toContain(secretGeminiKey);
 };
 
 describe("loadSettings", () => {
@@ -78,6 +81,9 @@ describe("loadSettings", () => {
           });
           expect(settings.staffZone).toBeUndefined();
           expect(settings.cropMaxSide).toBe(512);
+          expect(settings.geminiModel).toBe("gemini-flash-lite-latest");
+          expect(settings.geminiBaseUrl?.href).toBe("https://generativelanguage.googleapis.com/");
+          expect(settings.llmTimeoutSeconds).toBe(15);
         }),
       ),
     ),
@@ -131,6 +137,7 @@ describe("loadSettings", () => {
             `${PREFIX}_DAHUA_PASSWORD`,
             `${PREFIX}_DAHUA_URL`,
             `${PREFIX}_DAHUA_USER`,
+            `${PREFIX}_GEMINI_API_KEY`,
             `${PREFIX}_GUEST_ZONE`,
             `${PREFIX}_TELEGRAM_BOT_TOKEN`,
             `${PREFIX}_TELEGRAM_CHAT_ID`,
@@ -321,8 +328,10 @@ describe("loadSettings", () => {
         Effect.sync(() => {
           expect(Redacted.isRedacted(settings.dahuaPassword)).toBe(true);
           expect(Redacted.isRedacted(settings.telegramBotToken)).toBe(true);
+          expect(Redacted.isRedacted(settings.geminiApiKey)).toBe(true);
           expect(Redacted.value(settings.dahuaPassword)).toBe(secretPassword);
           expect(Redacted.value(settings.telegramBotToken)).toBe(secretToken);
+          expect(Redacted.value(settings.geminiApiKey)).toBe(secretGeminiKey);
           expect(String(settings.dahuaPassword)).not.toContain(secretPassword);
           expect(String(settings.telegramBotToken)).not.toContain(secretToken);
           expectNoSecret(String(settings));
