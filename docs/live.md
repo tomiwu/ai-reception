@@ -7,6 +7,7 @@ Short runbook for a first prototype on a Linux host (bare metal or Proxmox LXC/V
 1. Copy [config.example.env](../config.example.env) to `.env` in the repo checkout on the host.
 2. Set real values for Dahua, Telegram and Gemini. Use example addresses only in the repo.
 3. Every key uses the prefix `AI_RECEPTION_`. See the example file for the full list.
+4. For the live prototype, set `AI_RECEPTION_SNAPSHOT=on` so the first wait alert includes a camera picture. Reminders stay text-only.
 
 ## Zone setup
 

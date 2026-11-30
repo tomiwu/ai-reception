@@ -35,6 +35,7 @@ const settingsLayer = (baseUrl: string, overrides: Partial<Settings> = {}) =>
     motionThreshold: 6,
     maxLabelAgeSeconds: 60,
     llmMaxCallsPerMinute: 12,
+    telegramSnapshot: "off",
     ...overrides,
   });
 

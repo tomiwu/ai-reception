@@ -1,5 +1,6 @@
-import { Effect, Stream } from "effect";
+import { Effect, Option, Ref, Stream } from "effect";
 import { type Settings, SettingsConfig } from "../config/Config.ts";
+import { LatestFrame } from "../frames/LatestFrame.ts";
 import type { Zone, ZoneShape } from "../core/zones.ts";
 import type { Frame, FrameSourceError } from "../frames/FrameSource.ts";
 import { ImageOps } from "../frames/ImageOps.ts";
@@ -41,9 +42,11 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
     const settings = yield* SettingsConfig;
     const labeler = yield* GatedLabeler;
     const reception = yield* ReceptionStateService;
+    const latestFrame = yield* LatestFrame;
 
     const processFrame = (frame: Frame) =>
       Effect.gen(function* () {
+        yield* Ref.set(latestFrame, Option.some(frame));
         const crops = yield* cropZones(settings, frame);
         const labels = yield* labeler.label(crops);
         // The gated labeler can give old labels again. The frame time moves the debounce on.
