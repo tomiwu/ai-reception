@@ -2,8 +2,10 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Redacted } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import { FrameSourceTest } from "../../src/frames/FrameSourceTest.ts";
+import { LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { Notifier, NotifierLive } from "../../src/notify/Notifier.ts";
-import { makeTelegramClientLayer } from "../../src/notify/TelegramClient.ts";
+import { makeTelegramClientLayer, type TelegramError } from "../../src/notify/TelegramClient.ts";
 import { NotifierTestLive, NotifierTestRecorder } from "../../src/notify/NotifierTest.ts";
 import { startFakeTelegramServer } from "./fakeTelegramServer.ts";
 
@@ -30,64 +32,77 @@ const testSettings: Settings = {
   motionThreshold: 6,
   maxLabelAgeSeconds: 60,
   llmMaxCallsPerMinute: 12,
+  telegramSnapshot: "off",
 };
+
+const tinyJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+
+const notifierSupportLayers = Layer.merge(
+  FrameSourceTest([{ jpeg: tinyJpeg, at: 0 }]),
+  LatestFrameLive,
+);
 
 const visit = { visitId: "visit-1", startedAtMillis: Date.UTC(2026, 10, 29, 11, 3, 5) };
 
 describe("Notifier", () => {
-  it.effect("sendWait sends button text and stores message id for edits", () =>
-    Effect.gen(function* () {
-      const fake = yield* Effect.promise(() => startFakeTelegramServer());
-      fake.setScripts([
-        { kind: "json", status: 200, body: { ok: true, result: { message_id: 100 } } },
-        { kind: "json", status: 200, body: { ok: true, result: { message_id: 101 } } },
-        { kind: "json", status: 200, body: { ok: true, result: { message_id: 100 } } },
-      ]);
-      const settingsLayer = Layer.succeed(SettingsConfig, testSettings);
-      const layers = NotifierLive.pipe(
-        Layer.provide(
-          makeTelegramClientLayer(fake.baseUrl).pipe(
-            Layer.provide(settingsLayer),
-            Layer.provide(FetchHttpClient.layer),
+  it.effect(
+    "sendWait sends button text and stores message id for edits",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* Effect.promise(() => startFakeTelegramServer());
+        fake.setScripts([
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 100 } } },
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 101 } } },
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 100 } } },
+        ]);
+        const settingsLayer = Layer.succeed(SettingsConfig, testSettings);
+        const layers = NotifierLive.pipe(
+          Layer.provide(
+            makeTelegramClientLayer(fake.baseUrl).pipe(
+              Layer.provide(settingsLayer),
+              Layer.provide(FetchHttpClient.layer),
+            ),
           ),
-        ),
-        Layer.provide(settingsLayer),
-      );
-      yield* Effect.gen(function* () {
-        const notifier = yield* Notifier;
-        yield* notifier.sendWait(visit);
-        yield* notifier.sendReminder(visit, 2, 130);
-        yield* notifier.edit(visit, { _tag: "Serving" });
-      }).pipe(Effect.provide(layers));
-      const first = JSON.parse(fake.requests[0]?.body ?? "{}") as Record<string, unknown>;
-      expect(first.chat_id).toBe(111111111);
-      expect(first.text).toBe("Guest waiting at the reception (since 11:03:05).");
-      expect(fake.requests[1]?.method).toBe("sendMessage");
-      const reminder = JSON.parse(fake.requests[1]?.body ?? "{}") as Record<string, unknown>;
-      expect(reminder.chat_id).toBe(111111111);
-      expect(reminder.text).toBe("Reminder 2/5: guest still waiting (2 min 10 s).");
-      const markup = reminder.reply_markup as { inline_keyboard: Array<Array<{ text: string }>> };
-      expect(markup.inline_keyboard[0]?.[0]?.text).toBe("I am coming");
-      const serving = JSON.parse(fake.requests[2]?.body ?? "{}") as Record<string, unknown>;
-      expect(serving.chat_id).toBe(111111111);
-      expect(serving.message_id).toBe(100);
-      expect(serving.text).toBe("Serving.");
-      yield* Effect.promise(() => fake.close());
-    }),
+          Layer.provide(settingsLayer),
+          Layer.provide(notifierSupportLayers),
+        );
+        yield* Effect.gen(function* () {
+          const notifier = yield* Notifier;
+          yield* notifier.sendWait(visit);
+          yield* notifier.sendReminder(visit, 2, 130);
+          yield* notifier.edit(visit, { _tag: "Serving" });
+        }).pipe(Effect.provide(layers));
+        const first = JSON.parse(fake.requests[0]?.body ?? "{}") as Record<string, unknown>;
+        expect(first.chat_id).toBe(111111111);
+        expect(first.text).toBe("Guest waiting at the reception (since 11:03:05).");
+        expect(fake.requests[1]?.method).toBe("sendMessage");
+        const reminder = JSON.parse(fake.requests[1]?.body ?? "{}") as Record<string, unknown>;
+        expect(reminder.chat_id).toBe(111111111);
+        expect(reminder.text).toBe("Reminder 2/5: guest still waiting (2 min 10 s).");
+        const markup = reminder.reply_markup as { inline_keyboard: Array<Array<{ text: string }>> };
+        expect(markup.inline_keyboard[0]?.[0]?.text).toBe("I am coming");
+        const serving = JSON.parse(fake.requests[2]?.body ?? "{}") as Record<string, unknown>;
+        expect(serving.chat_id).toBe(111111111);
+        expect(serving.message_id).toBe(100);
+        expect(serving.text).toBe("Serving.");
+        yield* Effect.promise(() => fake.close());
+      }) as unknown as Effect.Effect<void, TelegramError, import("effect").Scope.Scope>,
   );
 
-  it.effect("NotifierTestLive records calls", () =>
-    Effect.gen(function* () {
-      yield* Effect.gen(function* () {
-        const notifier = yield* Notifier;
-        const recorder = yield* NotifierTestRecorder;
-        yield* notifier.sendWait(visit);
-        yield* notifier.sendReminder(visit, 1, 70);
-        const calls = yield* recorder.calls;
-        expect(calls).toHaveLength(2);
-        expect(calls[0]?._tag).toBe("sendWait");
-        expect(calls[1]?._tag).toBe("sendReminder");
-      }).pipe(Effect.provide(NotifierTestLive));
-    }),
+  it.effect(
+    "NotifierTestLive records calls",
+    () =>
+      Effect.gen(function* () {
+        yield* Effect.gen(function* () {
+          const notifier = yield* Notifier;
+          const recorder = yield* NotifierTestRecorder;
+          yield* notifier.sendWait(visit);
+          yield* notifier.sendReminder(visit, 1, 70);
+          const calls = yield* recorder.calls;
+          expect(calls).toHaveLength(2);
+          expect(calls[0]?._tag).toBe("sendWait");
+          expect(calls[1]?._tag).toBe("sendReminder");
+        }).pipe(Effect.provide(NotifierTestLive));
+      }) as unknown as Effect.Effect<void, TelegramError, import("effect").Scope.Scope>,
   );
 });

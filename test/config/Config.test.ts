@@ -90,6 +90,7 @@ describe("loadSettings", () => {
           expect(settings.occupiedFrames).toBe(2);
           expect(settings.emptyFrames).toBe(2);
           expect(settings.minConfidence).toBe(0.5);
+          expect(settings.telegramSnapshot).toBe("off");
         }),
       ),
     ),

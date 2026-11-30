@@ -2,6 +2,7 @@ import { Effect, Layer, Option, Ref } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { SettingsConfig } from "../config/Config.ts";
 import { makeDahuaSnapshotSource } from "../frames/dahua/DahuaSnapshotSource.ts";
+import { LatestFrameLive } from "../frames/LatestFrame.ts";
 import { ImageOpsLive } from "../frames/ImageOps.ts";
 import { GatedLabelerLive } from "../label/GatedLabeler.ts";
 import { GeminiLabelerLive } from "../label/gemini/GeminiLabeler.ts";
@@ -41,6 +42,7 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
   );
   return Layer.mergeAll(
     ImageOpsLive,
+    LatestFrameLive,
     ReceptionStateLive,
     makeDahuaSnapshotSource(),
     GatedLabelerLive.pipe(Layer.provide(options.labelerLayer ?? GeminiLabelerLive)),

@@ -1,5 +1,7 @@
-import { Context, Effect, Layer, Ref } from "effect";
+import { Context, Effect, Exit, Layer, Option, Ref } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
+import { FrameSource } from "../frames/FrameSource.ts";
+import { LatestFrame } from "../frames/LatestFrame.ts";
 import {
   ackCallbackData,
   editMessageText,
@@ -9,8 +11,15 @@ import {
 import { TelegramClient, type TelegramError } from "./TelegramClient.ts";
 import type { NotifierEditKind, Visit } from "./Visit.ts";
 
+type StoredMessage = {
+  readonly messageId: number;
+  readonly hasPhoto: boolean;
+};
+
 export interface NotifierService {
-  readonly sendWait: (visit: Visit) => Effect.Effect<void, TelegramError>;
+  readonly sendWait: (
+    visit: Visit,
+  ) => Effect.Effect<void, TelegramError, FrameSource | LatestFrame>;
   readonly sendReminder: (
     visit: Visit,
     reminderIndex: number,
@@ -29,16 +38,40 @@ export const NotifierLive: Layer.Layer<Notifier, never, TelegramClient | Setting
       const settings = yield* SettingsConfig;
       const timeZone = settings.tz ?? "Europe/Warsaw";
       const maxReminders = settings.maxReminders ?? 5;
-      const messageIds = yield* Ref.make(new Map<string, number>());
+      const snapshotOn = settings.telegramSnapshot === "on";
+      const messageIds = yield* Ref.make(new Map<string, StoredMessage>());
 
       const editStored = (visitId: string, text: string): Effect.Effect<void, TelegramError> =>
         Effect.gen(function* () {
           const map = yield* Ref.get(messageIds);
-          const messageId = map.get(visitId);
-          if (messageId === undefined) {
+          const stored = map.get(visitId);
+          if (stored === undefined) {
             return;
           }
-          yield* client.editMessageText({ messageId, text });
+          if (stored.hasPhoto) {
+            yield* client.editMessageCaption({ messageId: stored.messageId, caption: text });
+            return;
+          }
+          yield* client.editMessageText({ messageId: stored.messageId, text });
+        });
+
+      const storeMessage = (visitId: string, messageId: number, hasPhoto: boolean) =>
+        Ref.update(messageIds, (map) => {
+          const next = new Map(map);
+          next.set(visitId, { messageId, hasPhoto });
+          return next;
+        });
+
+      const sendWaitText = (
+        visit: Visit,
+        text: string,
+        replyMarkup: {
+          inline_keyboard: Array<Array<{ text: string; callback_data: string }>>;
+        },
+      ) =>
+        Effect.gen(function* () {
+          const { messageId } = yield* client.sendMessage({ text, replyMarkup });
+          yield* storeMessage(visit.visitId, messageId, false);
         });
 
       return {
@@ -50,12 +83,33 @@ export const NotifierLive: Layer.Layer<Notifier, never, TelegramClient | Setting
                 [{ text: "I am coming", callback_data: ackCallbackData(visit.visitId) }],
               ],
             };
-            const { messageId } = yield* client.sendMessage({ text, replyMarkup });
-            yield* Ref.update(messageIds, (map) => {
-              const next = new Map(map);
-              next.set(visit.visitId, messageId);
-              return next;
-            });
+            if (!snapshotOn) {
+              yield* sendWaitText(visit, text, replyMarkup);
+              return;
+            }
+
+            const frame = yield* Effect.gen(function* () {
+              const latestFrame = yield* LatestFrame;
+              const stored = yield* Ref.get(latestFrame);
+              if (Option.isSome(stored)) {
+                return stored.value;
+              }
+              const source = yield* FrameSource;
+              return yield* source.capture();
+            }).pipe(Effect.option);
+            if (Option.isNone(frame)) {
+              yield* sendWaitText(visit, text, replyMarkup);
+              return;
+            }
+
+            const sent = yield* client
+              .sendPhoto({ caption: text, jpeg: frame.value.jpeg, replyMarkup })
+              .pipe(Effect.exit);
+            if (Exit.isFailure(sent)) {
+              yield* sendWaitText(visit, text, replyMarkup);
+              return;
+            }
+            yield* storeMessage(visit.visitId, sent.value.messageId, true);
           }),
 
         sendReminder: (visit, reminderIndex, waitedSeconds) =>

@@ -127,9 +127,20 @@ export type SendMessageInput = {
   readonly replyMarkup?: Schema.Schema.Type<typeof InlineKeyboardMarkupSchema>;
 };
 
+export type SendPhotoInput = {
+  readonly caption: string;
+  readonly jpeg: Uint8Array;
+  readonly replyMarkup?: Schema.Schema.Type<typeof InlineKeyboardMarkupSchema>;
+};
+
 export type EditMessageTextInput = {
   readonly messageId: number;
   readonly text: string;
+};
+
+export type EditMessageCaptionInput = {
+  readonly messageId: number;
+  readonly caption: string;
 };
 
 export type AnswerCallbackQueryInput = {
@@ -188,7 +199,13 @@ export interface TelegramClientService {
   readonly sendMessage: (
     input: SendMessageInput,
   ) => Effect.Effect<{ readonly messageId: number }, TelegramError>;
+  readonly sendPhoto: (
+    input: SendPhotoInput,
+  ) => Effect.Effect<{ readonly messageId: number }, TelegramError>;
   readonly editMessageText: (input: EditMessageTextInput) => Effect.Effect<void, TelegramError>;
+  readonly editMessageCaption: (
+    input: EditMessageCaptionInput,
+  ) => Effect.Effect<void, TelegramError>;
   readonly answerCallbackQuery: (
     input: AnswerCallbackQueryInput,
   ) => Effect.Effect<void, TelegramError>;
@@ -318,6 +335,80 @@ const makeTelegramClient = (
       return runOnce.pipe(Effect.retry(retrySchedule), Effect.mapError(toPublicError));
     };
 
+    const callMultipartMethod = <A>(
+      method: string,
+      entries: Record<string, string | globalThis.Blob>,
+      decodeResult: (result: unknown) => Effect.Effect<A, Schema.SchemaError>,
+    ): Effect.Effect<A, TelegramError> => {
+      const runOnce = Effect.gen(function* () {
+        const request = HttpClientRequest.bodyFormDataRecord(
+          HttpClientRequest.post(methodUrl(apiBase, token, method)),
+          entries,
+        );
+
+        const response = yield* http.execute(request).pipe(
+          Effect.withTracerEnabled(false),
+          Effect.mapError(
+            () =>
+              new RetryableCall({
+                method,
+                status: 0,
+                description: "Network error",
+                retryAfterSeconds: undefined,
+              }),
+          ),
+        );
+
+        const bodyText = yield* response.text.pipe(
+          Effect.mapError(
+            () =>
+              new TelegramError({
+                method,
+                status: response.status,
+                description: "Failed to read response body",
+              }),
+          ),
+        );
+
+        const json = yield* decodeJsonText(bodyText).pipe(
+          Effect.match({
+            onFailure: () => undefined,
+            onSuccess: (value) => value,
+          }),
+        );
+        const failure =
+          json === undefined
+            ? undefined
+            : yield* decodeFailureBody(json).pipe(
+                Effect.match({
+                  onFailure: () => undefined,
+                  onSuccess: (value) => value,
+                }),
+              );
+
+        if (response.status >= 200 && response.status < 300 && failure === undefined) {
+          if (json === undefined) {
+            return yield* Effect.fail(invalidResponse(method, response.status));
+          }
+          const parsed = yield* decodeResultBody(json).pipe(
+            Effect.mapError(() => invalidResponse(method, response.status)),
+          );
+          return yield* decodeResult(parsed.result).pipe(
+            Effect.mapError(() => invalidResponse(method, response.status)),
+          );
+        }
+
+        return yield* Effect.fail(failureOf(method, response.status, bodyText, failure));
+      });
+
+      return runOnce.pipe(Effect.retry(retrySchedule), Effect.mapError(toPublicError));
+    };
+
+    const replyMarkupField = (
+      replyMarkup: Schema.Schema.Type<typeof InlineKeyboardMarkupSchema> | undefined,
+    ): Record<string, string> =>
+      replyMarkup === undefined ? {} : { reply_markup: JSON.stringify(replyMarkup) };
+
     return {
       sendMessage: (input) =>
         callMethod(
@@ -330,6 +421,20 @@ const makeTelegramClient = (
           Schema.decodeUnknownEffect(MessageSchema),
         ).pipe(Effect.map((message) => ({ messageId: message.message_id }))),
 
+      sendPhoto: (input) => {
+        const photo = new File([Buffer.from(input.jpeg)], "snapshot.jpg", { type: "image/jpeg" });
+        return callMultipartMethod(
+          "sendPhoto",
+          {
+            chat_id: String(chatId),
+            photo,
+            caption: input.caption,
+            ...replyMarkupField(input.replyMarkup),
+          },
+          Schema.decodeUnknownEffect(MessageSchema),
+        ).pipe(Effect.map((message) => ({ messageId: message.message_id })));
+      },
+
       editMessageText: (input) =>
         callMethod(
           "editMessageText",
@@ -337,6 +442,17 @@ const makeTelegramClient = (
             chat_id: chatId,
             message_id: input.messageId,
             text: input.text,
+          },
+          Schema.decodeUnknownEffect(MessageSchema),
+        ).pipe(Effect.asVoid),
+
+      editMessageCaption: (input) =>
+        callMethod(
+          "editMessageCaption",
+          {
+            chat_id: chatId,
+            message_id: input.messageId,
+            caption: input.caption,
           },
           Schema.decodeUnknownEffect(MessageSchema),
         ).pipe(Effect.asVoid),

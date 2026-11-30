@@ -39,6 +39,8 @@ const httpUrl = Schema.URLFromString.pipe(
 
 const logLevel = Schema.Literals(["debug", "info", "warning", "error"]);
 
+const telegramSnapshot = Schema.Literals(["off", "on"]);
+
 const secret = (label: string) => Schema.RedactedFromValue(Schema.NonEmptyString, { label });
 
 const isTimeZone = (value: string): value is string => {
@@ -172,6 +174,10 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(0.5)),
   ),
+  telegramSnapshot: telegramSnapshot.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("off" as const)),
+  ),
 };
 
 export const SettingsSchema = Schema.Struct(settingsShape);
@@ -207,6 +213,7 @@ const fieldSuffix = {
   occupiedFrames: "OCCUPIED_FRAMES",
   emptyFrames: "EMPTY_FRAMES",
   minConfidence: "MIN_CONFIDENCE",
+  telegramSnapshot: "SNAPSHOT",
 } as const satisfies Record<keyof typeof settingsShape, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));

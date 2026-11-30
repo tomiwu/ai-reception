@@ -8,6 +8,7 @@ type RecordedRequest = {
   readonly method: string;
   readonly url: string;
   readonly body: string;
+  readonly contentType: string | undefined;
 };
 
 export type FakeTelegramServer = {
@@ -49,7 +50,12 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
     };
 
     const defaultResult = async (apiMethod: string): Promise<unknown> => {
-      if (apiMethod === "sendMessage" || apiMethod === "editMessageText") {
+      if (
+        apiMethod === "sendMessage" ||
+        apiMethod === "sendPhoto" ||
+        apiMethod === "editMessageText" ||
+        apiMethod === "editMessageCaption"
+      ) {
         nextMessageId += 1;
         return { message_id: nextMessageId - 1 };
       }
@@ -73,6 +79,7 @@ export const startFakeTelegramServer = (): Promise<FakeTelegramServer> =>
           method: apiMethod,
           url,
           body,
+          contentType: request.headers["content-type"],
         });
         const script = nextScript();
         if (script === undefined) {

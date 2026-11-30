@@ -7,6 +7,7 @@ import {
   ReceptionStateServiceLive,
 } from "../../src/app/ReceptionStateService.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import { LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
 import { GatedLabelerLive } from "../../src/label/GatedLabeler.ts";
 import { LabelerTimeout } from "../../src/label/Labeler.ts";
@@ -42,6 +43,7 @@ describe("runFramePipeline", () => {
       ];
       const layers = Layer.mergeAll(
         ImageOpsLive,
+        LatestFrameLive,
         GatedLabelerLive.pipe(
           Layer.provide(
             LabelerTest([
