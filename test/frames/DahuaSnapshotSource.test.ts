@@ -26,6 +26,8 @@ const settingsLayer = (baseUrl: string, overrides: Partial<Settings> = {}) =>
     telegramChatId: 1,
     httpPort: 8080,
     logLevel: "info",
+    guestZone: { _tag: "Rect", x: 0.3, y: 0.55, w: 0.45, h: 0.45 },
+    cropMaxSide: 512,
     ...overrides,
   });
 

@@ -1,0 +1,149 @@
+import { describe, expect, it } from "vitest";
+import {
+  boundingBox,
+  encodeZoneShape,
+  parseZoneShape,
+  polygonMask,
+  type ZoneShape,
+} from "../../src/core/zones.js";
+
+describe("parseZoneShape", () => {
+  it("parses a valid rectangle", () => {
+    const result = parseZoneShape("rect:0.30,0.55,0.45,0.45");
+    expect(result).toEqual({
+      _tag: "Ok",
+      shape: { _tag: "Rect", x: 0.3, y: 0.55, w: 0.45, h: 0.45 },
+    });
+  });
+
+  it("parses a valid polygon", () => {
+    const result = parseZoneShape("poly:0.1,0.1;0.5,0.1;0.3,0.6");
+    expect(result._tag).toBe("Ok");
+    if (result._tag !== "Ok") {
+      return;
+    }
+    expect(result.shape._tag).toBe("Polygon");
+    if (result.shape._tag !== "Polygon") {
+      return;
+    }
+    expect(result.shape.points).toHaveLength(3);
+  });
+
+  it("round-trips through encode", () => {
+    const text = "rect:0.1,0.2,0.3,0.4";
+    const parsed = parseZoneShape(text);
+    expect(parsed._tag).toBe("Ok");
+    if (parsed._tag !== "Ok") {
+      return;
+    }
+    expect(encodeZoneShape(parsed.shape)).toBe(text);
+  });
+
+  const badCases: ReadonlyArray<{ readonly text: string; readonly hint: string }> = [
+    { text: "", hint: "empty" },
+    { text: "rect:1.1,0,0.5,0.5", hint: "x out of range" },
+    { text: "rect:0,0,0,0.5", hint: "zero width" },
+    { text: "rect:0,0,0.5", hint: "missing number" },
+    { text: "circle:0,0,0.5", hint: "unknown prefix" },
+    { text: "poly:0,0;1,0", hint: "two points" },
+    { text: "poly:0,0;1,0;0,0", hint: "degenerate" },
+    { text: "poly:0,0;1,1.1;0.5,0.5", hint: "y out of range" },
+  ];
+
+  it.each(badCases)("rejects $hint", ({ text }) => {
+    const result = parseZoneShape(text);
+    expect(result._tag).toBe("Err");
+  });
+});
+
+describe("boundingBox", () => {
+  const rect: ZoneShape = { _tag: "Rect", x: 0.25, y: 0.5, w: 0.5, h: 0.25 };
+
+  it("rounds and keeps a rectangle inside the image", () => {
+    expect(boundingBox(rect, 100, 80)).toEqual({
+      left: 25,
+      top: 40,
+      width: 50,
+      height: 20,
+    });
+  });
+
+  it("clamps when the box would extend past the image edge", () => {
+    const wide: ZoneShape = { _tag: "Rect", x: 0.9, y: 0.9, w: 0.2, h: 0.2 };
+    const box = boundingBox(wide, 100, 100);
+    expect(box.left + box.width).toBeLessThanOrEqual(100);
+    expect(box.top + box.height).toBeLessThanOrEqual(100);
+    expect(box.width).toBeGreaterThanOrEqual(1);
+    expect(box.height).toBeGreaterThanOrEqual(1);
+  });
+
+  it("uses vertex bounds for a polygon", () => {
+    const poly: ZoneShape = {
+      _tag: "Polygon",
+      points: [
+        { x: 0.1, y: 0.2 },
+        { x: 0.6, y: 0.2 },
+        { x: 0.4, y: 0.7 },
+      ],
+    };
+    expect(boundingBox(poly, 200, 100)).toEqual({
+      left: 20,
+      top: 20,
+      width: 100,
+      height: 50,
+    });
+  });
+});
+
+describe("polygonMask", () => {
+  const imageWidth = 10;
+  const imageHeight = 10;
+
+  const maskTable: ReadonlyArray<{
+    readonly shape: ZoneShape;
+    readonly box: {
+      readonly left: number;
+      readonly top: number;
+      readonly width: number;
+      readonly height: number;
+    };
+    readonly checks: ReadonlyArray<{
+      readonly col: number;
+      readonly row: number;
+      readonly inside: boolean;
+    }>;
+  }> = [
+    {
+      shape: { _tag: "Rect", x: 0.2, y: 0.2, w: 0.6, h: 0.6 },
+      box: { left: 2, top: 2, width: 6, height: 6 },
+      checks: [
+        { col: 0, row: 0, inside: true },
+        { col: 5, row: 5, inside: true },
+      ],
+    },
+    {
+      shape: {
+        _tag: "Polygon",
+        points: [
+          { x: 0.5, y: 0.0 },
+          { x: 1.0, y: 1.0 },
+          { x: 0.0, y: 1.0 },
+        ],
+      },
+      box: { left: 0, top: 0, width: 10, height: 10 },
+      checks: [
+        { col: 5, row: 8, inside: true },
+        { col: 8, row: 1, inside: false },
+        { col: 1, row: 9, inside: true },
+      ],
+    },
+  ];
+
+  it.each(maskTable)("matches expected inside pixels", ({ shape, box, checks }) => {
+    const mask = polygonMask(shape, box, imageWidth, imageHeight);
+    for (const check of checks) {
+      const value = mask[check.row * box.width + check.col];
+      expect(value === 1).toBe(check.inside);
+    }
+  });
+});

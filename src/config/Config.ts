@@ -1,4 +1,14 @@
-import { Context, Data, Effect, Layer, Schema, SchemaIssue, SchemaTransformation } from "effect";
+import {
+  Context,
+  Data,
+  Effect,
+  Layer,
+  Schema,
+  SchemaGetter,
+  SchemaIssue,
+  SchemaTransformation,
+} from "effect";
+import { encodeZoneShape, parseZoneShape, type ZoneShape } from "../core/zones.js";
 
 export const PREFIX = "AI_RECEPTION" as const;
 
@@ -38,6 +48,41 @@ const isTimeZone = (value: string): value is string => {
 
 const timeZoneName = Schema.NonEmptyString.pipe(
   Schema.refine(isTimeZone, { message: "Expected an IANA time zone" }),
+);
+
+const RectShape = Schema.Struct({
+  _tag: Schema.Literal("Rect"),
+  x: Schema.Number,
+  y: Schema.Number,
+  w: Schema.Number,
+  h: Schema.Number,
+});
+
+const PolygonShape = Schema.Struct({
+  _tag: Schema.Literal("Polygon"),
+  points: Schema.Array(Schema.Struct({ x: Schema.Number, y: Schema.Number })),
+});
+
+const ZoneShapeSchema = Schema.Union([RectShape, PolygonShape]);
+
+const zoneShapeFromText = Schema.NonEmptyString.pipe(
+  Schema.decodeTo(
+    ZoneShapeSchema,
+    SchemaTransformation.makeTransformation({
+      decode: SchemaGetter.transformEffect((text: string) =>
+        Effect.gen(function* () {
+          const parsed = parseZoneShape(text);
+          if (parsed._tag === "Err") {
+            return yield* Effect.fail(
+              new SchemaIssue.InvalidValue({ message: parsed.error.message }),
+            );
+          }
+          return parsed.shape;
+        }),
+      ),
+      encode: SchemaGetter.transform((shape: ZoneShape) => encodeZoneShape(shape)),
+    }),
+  ),
 );
 
 const settingsShape = {
@@ -80,6 +125,12 @@ const settingsShape = {
   ),
   httpPort: httpPort.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed(8080))),
   logLevel: logLevel.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed("info"))),
+  guestZone: zoneShapeFromText,
+  staffZone: zoneShapeFromText.pipe(Schema.optional),
+  cropMaxSide: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(512)),
+  ),
 };
 
 export const SettingsSchema = Schema.Struct(settingsShape);
@@ -102,6 +153,9 @@ const fieldSuffix = {
   tz: "TZ",
   httpPort: "HTTP_PORT",
   logLevel: "LOG_LEVEL",
+  guestZone: "GUEST_ZONE",
+  staffZone: "STAFF_ZONE",
+  cropMaxSide: "CROP_MAX_SIDE",
 } as const satisfies Record<keyof typeof settingsShape, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));
