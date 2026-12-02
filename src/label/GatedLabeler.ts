@@ -112,8 +112,8 @@ export const makeGatedLabeler = () =>
         gate: GatedLabelOutcome["gate"],
       ): Effect.Effect<GatedLabelOutcome, LabelerError> =>
         fresh === undefined
-          ? setLabelerStatus("failing").pipe(Effect.andThen(Effect.fail(error)))
-          : setLabelerStatus("ok").pipe(Effect.as({ labels: asReused(fresh), gate }));
+          ? Effect.fail(error)
+          : Effect.succeed({ labels: asReused(fresh), gate });
 
       const warnOncePerMinute = (
         key: "lastRateLimitWarnAt" | "lastDetectorWarnAt",
@@ -186,7 +186,6 @@ export const makeGatedLabeler = () =>
             const decision = decide(state.gate, crops, now, gateSettings);
             const gate = { reason: decision.reason };
             if (fresh !== undefined && !decision.call) {
-              yield* setLabelerStatus("ok");
               return { labels: asReused(fresh), gate };
             }
 
@@ -208,6 +207,9 @@ export const makeGatedLabeler = () =>
             const take = tryTake(state.rateLimit, now, maxCallsPerMinute);
             if (!take.allowed) {
               yield* warnOncePerMinute("lastRateLimitWarnAt", now, { event: "label_rate_limited" });
+              if (fresh === undefined) {
+                yield* setLabelerStatus("failing");
+              }
               return yield* reuseOrFail(fresh, new LabelerRateLimited({}), gate);
             }
             // A failed call also uses the daily budget. Thus keep the time before the call.
@@ -229,7 +231,9 @@ export const makeGatedLabeler = () =>
                 })),
               ),
               Effect.map((labels) => ({ labels, gate, filter })),
-              Effect.catch((error) => reuseOrFail(fresh, error, gate)),
+              Effect.catch((error) =>
+                setLabelerStatus("failing").pipe(Effect.andThen(reuseOrFail(fresh, error, gate))),
+              ),
             );
           }),
         );

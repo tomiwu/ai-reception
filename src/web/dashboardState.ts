@@ -1,5 +1,5 @@
 import { Clock, Effect, Schema } from "effect";
-import { ReceptionStateService, type ZoneChangeEvent } from "../app/ReceptionStateService.ts";
+import { ReceptionStateService } from "../app/ReceptionStateService.ts";
 import type { ReceptionState } from "../core/receptionState.ts";
 import { FrameStreamStatusService } from "../frames/FrameStreamStatus.ts";
 import { GatedLabeler } from "../label/GatedLabeler.ts";
@@ -34,13 +34,13 @@ export const HealthResponseSchema = Schema.Struct({
 
 export type HealthResponse = Schema.Schema.Type<typeof HealthResponseSchema>;
 
-const toRecent = (events: ReadonlyArray<ZoneChangeEvent>): DashboardState["recent"] =>
-  events.map((event) => ({
-    at: event.at,
-    zone: event.zone,
-    change: event.change,
-    state: event.state,
-  }));
+const labelFields = (label: DashboardState["lastLabels"][number]) => ({
+  zone: label.zone,
+  persons: label.persons,
+  confidence: label.confidence,
+  model: label.model,
+  at: label.at,
+});
 
 export const buildDashboardState = Effect.gen(function* () {
   const reception = yield* ReceptionStateService;
@@ -62,9 +62,14 @@ export const buildDashboardState = Effect.gen(function* () {
     guest: snap.guest,
     staff: snap.staff,
     lastFrameAt: frame.lastFrameAt ?? null,
-    lastLabels: [...snap.lastLabels],
+    lastLabels: snap.lastLabels.map(labelFields),
     llmCallsLastHour: labeler.llmCallsLastHour,
-    recent: toRecent(snap.recentChanges),
+    recent: snap.recentChanges.map((event) => ({
+      at: event.at,
+      zone: event.zone,
+      change: event.change,
+      state: event.state,
+    })),
   } satisfies DashboardState;
 });
 

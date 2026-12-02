@@ -72,6 +72,6 @@ When `AI_RECEPTION_PERSON_FILTER=on`, place the ONNX file on the host (for examp
 
 `AI_RECEPTION_LABEL_STORE_DAYS`, `AI_RECEPTION_FRAME_STORE_DAYS` and `AI_RECEPTION_DATA_MAX_GB` control automatic cleanup. A human label keeps that frame and its crops until `AI_RECEPTION_LABEL_STORE_DAYS`.
 
-## Health check (TODO)
+## Health check
 
 The `Dockerfile` `HEALTHCHECK` calls `http://127.0.0.1:${AI_RECEPTION_HTTP_PORT}/healthz` inside the container.
