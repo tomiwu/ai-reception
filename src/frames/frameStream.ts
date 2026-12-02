@@ -1,16 +1,11 @@
 import { Duration, Effect, Ref, Schedule, Stream } from "effect";
+import { FrameStreamStatusService } from "./FrameStreamStatus.ts";
 import { type Frame, FrameSource, type FrameSourceError } from "./FrameSource.ts";
 
 export type FrameStreamStatus = {
   readonly status: "ok" | "failing";
   readonly lastFrameAt: number | undefined;
   readonly lastError: FrameSourceError | undefined;
-};
-
-const initialStatus: FrameStreamStatus = {
-  status: "ok",
-  lastFrameAt: undefined,
-  lastError: undefined,
 };
 
 const backoff = Schedule.exponential(Duration.seconds(1)).pipe(
@@ -38,14 +33,14 @@ export const makeFrameStream = (
 ): Effect.Effect<
   {
     readonly stream: Stream.Stream<Frame, FrameSourceError>;
-    readonly status: Ref.Ref<FrameStreamStatus>;
   },
   never,
-  FrameSource
+  FrameSource | FrameStreamStatusService
 > =>
   Effect.gen(function* () {
     const source = yield* FrameSource;
-    const status = yield* Ref.make<FrameStreamStatus>(initialStatus);
+    const frameStatus = yield* FrameStreamStatusService;
+    const status = frameStatus.ref;
 
     const oneFrame = source.capture().pipe(
       Effect.tap((frame) =>
@@ -73,5 +68,5 @@ export const makeFrameStream = (
       Stream.repeat(Schedule.spaced(Duration.seconds(frameSeconds))),
     );
 
-    return { stream, status };
+    return { stream };
   });

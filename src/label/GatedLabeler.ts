@@ -32,6 +32,16 @@ export type GatedLabelOutcome = {
   readonly filter?: PersonFilterResult | undefined;
 };
 
+export type GatedLabelerHealth = {
+  readonly status: "ok" | "failing";
+  readonly llmCallsLastHour: number;
+};
+
+const HOUR_MS = 3_600_000;
+
+const llmCallsLastHour = (llmCallTimes: ReadonlyArray<number>, now: number): number =>
+  trimLlmCallTimes(llmCallTimes, now).filter((at) => now - at < HOUR_MS).length;
+
 export type GatedLabelInput = {
   readonly frameJpeg: Uint8Array;
   readonly crops: ReadonlyArray<ZoneCrop>;
@@ -47,6 +57,7 @@ type GatedState = {
   readonly lastDetectorWarnAt: number | undefined;
   // Start times of LLM calls in the last 24 hours, oldest first.
   readonly llmCallTimes: ReadonlyArray<number>;
+  readonly labelerStatus: "ok" | "failing";
 };
 
 const WARN_INTERVAL_MS = 60_000;
@@ -58,6 +69,7 @@ export class GatedLabeler extends Context.Service<
   GatedLabeler,
   {
     readonly label: (input: GatedLabelInput) => Effect.Effect<GatedLabelOutcome, LabelerError>;
+    readonly health: Effect.Effect<GatedLabelerHealth>;
   }
 >()("GatedLabeler") {}
 
@@ -75,6 +87,7 @@ export const makeGatedLabeler = () =>
         lastRateLimitWarnAt: undefined,
         lastDetectorWarnAt: undefined,
         llmCallTimes: [],
+        labelerStatus: "ok",
       });
       // One call at a time, so the gate and the rate limit see each call.
       const lock = yield* Semaphore.make(1);
@@ -90,14 +103,17 @@ export const makeGatedLabeler = () =>
       const maxCallsPerDay = settings.llmMaxCallsPerDay ?? 500;
       const minConfidence = settings.personMinConfidence ?? 0.5;
 
+      const setLabelerStatus = (status: GatedState["labelerStatus"]) =>
+        Ref.update(stateRef, (state) => ({ ...state, labelerStatus: status }));
+
       const reuseOrFail = (
         fresh: ReadonlyArray<GatedZoneLabel> | undefined,
         error: LabelerError,
         gate: GatedLabelOutcome["gate"],
       ): Effect.Effect<GatedLabelOutcome, LabelerError> =>
         fresh === undefined
-          ? Effect.fail(error)
-          : Effect.succeed({ labels: asReused(fresh), gate });
+          ? setLabelerStatus("failing").pipe(Effect.andThen(Effect.fail(error)))
+          : setLabelerStatus("ok").pipe(Effect.as({ labels: asReused(fresh), gate }));
 
       const warnOncePerMinute = (
         key: "lastRateLimitWarnAt" | "lastDetectorWarnAt",
@@ -170,6 +186,7 @@ export const makeGatedLabeler = () =>
             const decision = decide(state.gate, crops, now, gateSettings);
             const gate = { reason: decision.reason };
             if (fresh !== undefined && !decision.call) {
+              yield* setLabelerStatus("ok");
               return { labels: asReused(fresh), gate };
             }
 
@@ -183,6 +200,7 @@ export const makeGatedLabeler = () =>
                 ...current,
                 gate: remember(current.gate, crops, now),
                 last: { labels, at: now },
+                labelerStatus: "ok" as const,
               }));
               return { labels, gate, filter };
             }
@@ -207,6 +225,7 @@ export const makeGatedLabeler = () =>
                   ...current,
                   gate: remember(current.gate, crops, now),
                   last: { labels, at: now },
+                  labelerStatus: "ok" as const,
                 })),
               ),
               Effect.map((labels) => ({ labels, gate, filter })),
@@ -215,7 +234,16 @@ export const makeGatedLabeler = () =>
           }),
         );
 
-      return { label };
+      const health = Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const state = yield* Ref.get(stateRef);
+        return {
+          status: state.labelerStatus,
+          llmCallsLastHour: llmCallsLastHour(state.llmCallTimes, now),
+        };
+      });
+
+      return { label, health };
     }),
   );
 

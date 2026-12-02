@@ -2,6 +2,7 @@ import { Effect, Layer, Option, Ref } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { SettingsConfig } from "../config/Config.ts";
 import { makeDahuaSnapshotSource } from "../frames/dahua/DahuaSnapshotSource.ts";
+import { FrameStreamStatusLive } from "../frames/FrameStreamStatus.ts";
 import { LatestFrameLive } from "../frames/LatestFrame.ts";
 import { ImageOpsLive } from "../frames/ImageOps.ts";
 import { GatedLabelerLive } from "../label/GatedLabeler.ts";
@@ -49,6 +50,7 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     ImageOpsLive,
     LabelStoreLive,
     LatestFrameLive,
+    FrameStreamStatusLive,
     ReceptionStateLive,
     frameSourceLayer,
     GatedLabelerLive.pipe(

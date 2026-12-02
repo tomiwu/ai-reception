@@ -4,6 +4,7 @@ import { TestClock, TestConsole } from "effect/testing";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import { makeDahuaSnapshotSource } from "../../src/frames/dahua/DahuaSnapshotSource.ts";
 import { FrameSource } from "../../src/frames/FrameSource.ts";
+import { FrameStreamStatusLive } from "../../src/frames/FrameStreamStatus.ts";
 import { makeFrameStream } from "../../src/frames/frameStream.ts";
 import { type FakeDahuaOptions, startFakeDahua } from "./fakeDahuaServer.ts";
 
@@ -265,6 +266,7 @@ describe("DahuaSnapshotSource", () => {
       const { stream } = yield* makeFrameStream(30).pipe(
         Effect.provide(makeDahuaSnapshotSource(failingFetch)),
         Effect.provide(settingsLayer("http://192.0.2.10")),
+        Effect.provide(FrameStreamStatusLive),
       );
       const fiber = yield* Stream.runDrain(stream).pipe(
         Effect.forkDetach({ startImmediately: true }),

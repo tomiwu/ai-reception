@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Duration, Effect, Layer, Schedule } from "effect";
+import { Duration, Effect, Layer, Schedule, type Scope } from "effect";
 import sharp from "sharp";
 import { makeServiceLayers } from "../../src/app/layers.ts";
 import { runService } from "../../src/app/service.ts";
@@ -72,6 +72,7 @@ describe("service e2e", () => {
           waitSeconds: 0.2,
           reminderSeconds: 0.4,
           emptySeconds: 0.2,
+          httpPort: 0,
         };
         const labeler = LabelerTest([guestLabel(1), guestLabel(0)]);
         const layers = Layer.mergeAll(
@@ -129,7 +130,10 @@ describe("service e2e", () => {
         });
 
         // The service runs until the checks end or fail.
-        yield* Effect.raceFirst(checks, runService).pipe(Effect.provide(layers));
+        yield* Effect.raceFirst(
+          checks,
+          runService as unknown as Effect.Effect<void, never, Scope.Scope>,
+        ).pipe(Effect.provide(layers));
       }),
     10_000,
   );

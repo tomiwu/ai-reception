@@ -8,6 +8,7 @@ import { labelStoreRetention } from "../label/LabelStore.ts";
 import { runFramePipeline } from "./framePipeline.ts";
 import { runReception } from "./reception.ts";
 import { ReceptionStateService } from "./ReceptionStateService.ts";
+import { runDashboardHttpServer } from "../web/server.ts";
 
 export const visitSettingsFrom = (settings: Settings): VisitSettings => ({
   waitMs: (settings.waitSeconds ?? 10) * 1_000,
@@ -61,6 +62,7 @@ export const runService = Effect.gen(function* () {
         settings: visitSettingsFrom(settings),
         occupancy: reception.occupancy,
       }),
+      runDashboardHttpServer,
     ],
     { concurrency: "unbounded", discard: true },
   );
