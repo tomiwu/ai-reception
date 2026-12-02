@@ -24,7 +24,19 @@ Status: demo in development. See [docs/PRD.md](docs/PRD.md).
 - [Client API](docs/client-api.md) (for the bar app)
 - [Rules for code agents](CLAUDE.md)
 
-The service also serves a small dashboard on the hotel LAN: the live reception state (EMPTY, STAFF_ONLY, GUEST_WAITING, SERVING), the wait time and recent events.
+## Dashboard
+
+On the hotel LAN the service serves one HTML page at `GET /` (same port as `AI_RECEPTION_HTTP_PORT`, default 8080). Open it on a back-office screen or a phone on the Wi‑Fi. The page has no login and loads no external assets.
+
+It connects to `/events` with Server-Sent Events and shows:
+
+- A large state tile: `EMPTY`, `STAFF_ONLY`, `GUEST_WAITING` (pulsing), or `SERVING`.
+- The guest wait time (`mm:ss`), counting up in the browser while the guest waits.
+- The last 20 zone change events (time in `Europe/Warsaw`, zone, change, new state).
+- Camera last-frame time and the latest zone labels with confidence.
+- A short message when the SSE connection drops (the browser reconnects by itself).
+
+JSON snapshot: `GET /api/state`. Health: `GET /healthz`.
 
 The bar app (planned) is a small Windows app for the bar staff. It runs in the tray, comes to the front with the latest camera frame and a beep when a guest waits, and sends the staff answer back as a training label.
 
