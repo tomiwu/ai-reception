@@ -8,8 +8,8 @@ import { Labeler, LabelerBadResponse, type ZoneLabel } from "../../src/label/Lab
 import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
 import { PersonDetectorError } from "../../src/label/PersonDetector.ts";
 import {
-  PersonDetectorTest,
   type PersonDetectorScriptEntry,
+  PersonDetectorTest,
   PersonDetectorTestRecorder,
 } from "../../src/label/PersonDetectorTest.ts";
 
@@ -175,6 +175,34 @@ describe("GatedLabeler", () => {
             new LabelerBadResponse({ reason: "broken" }),
             new LabelerBadResponse({ reason: "broken" }),
           ],
+          baseSettings({ maxLabelAgeSeconds: 60 }),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("stays failing after a failed call reuses a fresh label", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      yield* labeler.label(labelInput([crop("guest", thumb(1))]));
+      expect((yield* labeler.health).status).toBe("ok");
+      expect((yield* labeler.health).llmCallsLastHour).toBe(1);
+
+      yield* TestClock.adjust(1_000);
+      const reused = yield* labeler.label(labelInput([crop("guest", thumb(50))]));
+      expect(reused.labels[0]?.reused).toBe(true);
+      expect((yield* labeler.health).status).toBe("failing");
+      expect((yield* labeler.health).llmCallsLastHour).toBe(2);
+
+      yield* TestClock.adjust(1_000);
+      const still = yield* labeler.label(labelInput([crop("guest", thumb(1))]));
+      expect(still.gate.reason).toBe("unchanged");
+      expect((yield* labeler.health).status).toBe("failing");
+      expect((yield* labeler.health).llmCallsLastHour).toBe(2);
+    }).pipe(
+      Effect.provide(
+        testLayer(
+          [guestLabels(0), new LabelerBadResponse({ reason: "broken" })],
           baseSettings({ maxLabelAgeSeconds: 60 }),
         ),
       ),

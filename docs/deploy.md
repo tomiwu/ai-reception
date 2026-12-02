@@ -20,7 +20,7 @@ The service runs in a Docker container on the hotel Proxmox host (small Debian L
    chown 1000:1000 data
    ```
 
-   Keep `AI_RECEPTION_HTTP_PORT=8080`. `compose.yaml` maps port 8080 only.
+   Keep `AI_RECEPTION_HTTP_PORT=8080`. `compose.yaml` maps port 8080 only. The dashboard listens on all interfaces (`0.0.0.0`) on the hotel LAN. Do not forward this port on the hotel edge router or expose it on the internet.
 4. From the repo root, build and start:
 
    ```bash
@@ -72,6 +72,6 @@ When `AI_RECEPTION_PERSON_FILTER=on`, place the ONNX file on the host (for examp
 
 `AI_RECEPTION_LABEL_STORE_DAYS`, `AI_RECEPTION_FRAME_STORE_DAYS` and `AI_RECEPTION_DATA_MAX_GB` control automatic cleanup. A human label keeps that frame and its crops until `AI_RECEPTION_LABEL_STORE_DAYS`.
 
-## Health check (TODO)
+## Health check
 
-When the dashboard exposes `/healthz` (issue #13), add a `HEALTHCHECK` in `Dockerfile` on `http://127.0.0.1:${AI_RECEPTION_HTTP_PORT}/healthz`. Until then the image has no container health check.
+The `Dockerfile` `HEALTHCHECK` calls `http://127.0.0.1:${AI_RECEPTION_HTTP_PORT}/healthz` inside the container.

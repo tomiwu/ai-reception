@@ -12,7 +12,8 @@ describe("docker deploy artifacts", () => {
     expect(dockerfile).toMatch(/ENV NODE_ENV=production/);
     expect(dockerfile).toMatch(/CMD \["node", "dist\/main\.js"\]/);
     expect(dockerfile).toMatch(/node -e "require\('sharp'\)"/);
-    expect(dockerfile).not.toMatch(/HEALTHCHECK/);
+    expect(dockerfile).toMatch(/HEALTHCHECK/);
+    expect(dockerfile).toMatch(/\/healthz/);
   });
 
   it("compose.yaml has production limits and port mapping", () => {

@@ -72,6 +72,7 @@ describe("service e2e", () => {
           waitSeconds: 0.2,
           reminderSeconds: 0.4,
           emptySeconds: 0.2,
+          httpPort: 0,
         };
         const labeler = LabelerTest([guestLabel(1), guestLabel(0)]);
         const layers = Layer.mergeAll(
