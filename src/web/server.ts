@@ -15,6 +15,7 @@ import {
   DashboardStateSchema,
   HealthResponseSchema,
 } from "./dashboardState.ts";
+import { dashboardPageHtml } from "./dashboardPage.ts";
 
 const healthJson = HttpServerResponse.schemaJson(HealthResponseSchema);
 const stateJson = HttpServerResponse.schemaJson(DashboardStateSchema);
@@ -50,7 +51,10 @@ const eventsResponse = Effect.gen(function* () {
   );
 });
 
+const dashboardHtml = HttpServerResponse.html(dashboardPageHtml);
+
 export const DashboardRoutes = Layer.mergeAll(
+  HttpRouter.add("GET", "/", dashboardHtml),
   HttpRouter.add("GET", "/healthz", Effect.flatMap(buildHealthResponse, healthJson)),
   HttpRouter.add("GET", "/api/state", Effect.flatMap(buildDashboardState, stateJson)),
   HttpRouter.add("GET", "/events", eventsResponse),
