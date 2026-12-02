@@ -74,3 +74,62 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: docker build -t ai-reception:ci .
+
+  rust-fmt:
+    name: rust-fmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+
+  rust-clippy:
+    name: rust-clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Install mingw for cross clippy
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
+      - run: cargo clippy -p bar-app-core --all-targets -- -D warnings
+      - run: cargo clippy -p bar-app --target x86_64-pc-windows-gnu -- -D warnings
+
+  rust-test:
+    name: rust-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p bar-app-core
+
+  bar-app-windows:
+    name: bar-app-windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p bar-app
+      - name: Install NSIS when makensis is missing
+        shell: pwsh
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
+            choco install nsis -y
+          }
+      - name: Build installer
+        working-directory: apps/bar-app/installer
+        run: makensis bar-app.nsi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bar-app-windows
+          path: |
+            apps/bar-app/installer/bar-app-setup.exe
+            target/release/bar-app.exe

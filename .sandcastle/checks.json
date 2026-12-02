@@ -5,7 +5,17 @@
     ["lint", "npm run lint"],
     ["typecheck", "npm run typecheck"],
     ["test", "npm run test:coverage"],
-    ["build", "npm run build"]
+    ["build", "npm run build"],
+    ["rust-fmt", "cargo fmt --all --check"],
+    [
+      "rust-clippy",
+      "cargo clippy -p bar-app-core --all-targets -- -D warnings && cargo clippy -p bar-app --target x86_64-pc-windows-gnu -- -D warnings"
+    ],
+    ["rust-test", "cargo test -p bar-app-core"],
+    [
+      "bar-app-cross",
+      "cargo build -p bar-app --target x86_64-pc-windows-gnu"
+    ]
   ],
   "earlyHostCheck": ""
 }
