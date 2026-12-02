@@ -1,12 +1,14 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Duration, Effect, Fiber, Layer, Option, Queue, type Scope, Stream } from "effect";
+import { Duration, Effect, Fiber, Layer, Option, Queue, Ref, type Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
+import { cameraStatusStream } from "../../src/app/cameraStatus.ts";
 import {
   ReceptionStateService,
   ReceptionStateServiceLive,
 } from "../../src/app/ReceptionStateService.ts";
 import { commandStream, runVisitMachine } from "../../src/app/VisitMachine.ts";
 import type { Command, Occupancy, VisitSettings } from "../../src/core/visit.ts";
+import type { FrameStreamStatus } from "../../src/frames/frameStream.ts";
 import type { ZoneLabel } from "../../src/label/Labeler.ts";
 
 const settings: VisitSettings = {
@@ -14,7 +16,6 @@ const settings: VisitSettings = {
   emptyMs: 15_000,
   reminderMs: 60_000,
   maxReminders: 5,
-  cameraStaleMs: 30_000,
 };
 
 const collectCommands = (queue: Queue.Queue<Command>, count: number) =>
@@ -335,6 +336,100 @@ describe("VisitMachine", () => {
           kind: "camera_unavailable",
         });
         assert.strictEqual(Option.isNone(pending), true);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "does not send a catch-up reminder when the camera recovers",
+    () =>
+      Effect.gen(function* () {
+        const commandQueue = yield* Queue.bounded<Command>(16);
+        const occupancy = Stream.fromIterable([occ(true, 0)]);
+        const camera = Stream.concat(
+          Stream.fromEffect(
+            Effect.sleep(Duration.millis(50_000)).pipe(
+              Effect.as({ _tag: "CameraStale" as const, at: 50_000 }),
+            ),
+          ),
+          Stream.fromEffect(
+            Effect.sleep(Duration.millis(30_000)).pipe(
+              Effect.as({ _tag: "CameraOk" as const, at: 80_000 }),
+            ),
+          ),
+        );
+
+        const machine = yield* Effect.forkDetach(
+          runVisitMachine({ ...machineOpts(occupancy), camera }, commandQueue),
+        );
+
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(10_000);
+        yield* Queue.take(commandQueue);
+        yield* TestClock.adjust(40_000);
+        const stale = yield* Queue.take(commandQueue);
+        yield* TestClock.adjust(30_000);
+        const early = yield* Queue.poll(commandQueue);
+        yield* TestClock.adjust(60_000);
+        const reminder = yield* Queue.take(commandQueue);
+        const burst = yield* Queue.poll(commandQueue);
+        yield* Fiber.interrupt(machine);
+
+        assert.deepStrictEqual(stale, {
+          _tag: "EditMessage",
+          visitId: "visit-10000",
+          kind: "camera_unavailable",
+        });
+        assert.strictEqual(Option.isNone(early), true);
+        assert.deepStrictEqual(reminder, {
+          _tag: "SendReminder",
+          visitId: "visit-10000",
+          n: 1,
+          waitedSeconds: 130_000,
+        });
+        assert.strictEqual(Option.isNone(burst), true);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "pauses a visit that starts while the camera is already stale",
+    () =>
+      Effect.gen(function* () {
+        const commandQueue = yield* Queue.bounded<Command>(16);
+        const status = yield* Ref.make<FrameStreamStatus>({
+          status: "failing",
+          lastFrameAt: 0,
+          lastError: undefined,
+        });
+        const occupancy = Stream.fromEffect(
+          Effect.sleep(Duration.millis(40_000)).pipe(Effect.as(occ(true, 40_000))),
+        );
+
+        const machine = yield* Effect.forkDetach(
+          runVisitMachine(
+            {
+              ...machineOpts(occupancy),
+              camera: cameraStatusStream(status, 30_000),
+            },
+            commandQueue,
+          ),
+        );
+
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(120_000);
+        const commands = yield* Queue.takeAll(commandQueue);
+        yield* Fiber.interrupt(machine);
+
+        assert.strictEqual(
+          commands.filter((command) => command._tag === "SendWaitMessage").length,
+          1,
+        );
+        assert.strictEqual(
+          commands.filter(
+            (command) => command._tag === "EditMessage" && command.kind === "camera_unavailable",
+          ).length,
+          1,
+        );
+        assert.strictEqual(commands.filter((command) => command._tag === "SendReminder").length, 0);
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
 

@@ -3,9 +3,6 @@ import type { FrameStreamStatus } from "../frames/frameStream.ts";
 import type { CameraSignal } from "./VisitMachine.ts";
 
 const isStale = (status: FrameStreamStatus, now: number, staleMs: number): boolean => {
-  if (status.status === "failing") {
-    return true;
-  }
   const last = status.lastFrameAt;
   return last !== undefined && now - last >= staleMs;
 };
@@ -24,11 +21,13 @@ export const cameraStatusStream = (
             const snapshot = yield* Ref.get(status);
             const stale = isStale(snapshot, now, staleMs);
             const wasReported = yield* Ref.get(staleReported);
-            if (stale && !wasReported) {
-              yield* Ref.set(staleReported, true);
+            if (stale) {
+              if (!wasReported) {
+                yield* Ref.set(staleReported, true);
+              }
               return { _tag: "CameraStale" as const, at: now };
             }
-            if (!stale && wasReported) {
+            if (wasReported) {
               yield* Ref.set(staleReported, false);
               return { _tag: "CameraOk" as const, at: now };
             }

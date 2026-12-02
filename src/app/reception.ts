@@ -1,12 +1,18 @@
 import { Clock, Effect, Option, Queue, Ref, Stream } from "effect";
-import type { Command, Occupancy, VisitSettings } from "../core/visit.ts";
+import {
+  acceptsReminder,
+  type Command,
+  type Occupancy,
+  type VisitSettings,
+  type VisitState,
+} from "../core/visit.ts";
 import { Notifier } from "../notify/Notifier.ts";
 import { Review } from "../notify/Review.ts";
 import type { TelegramError } from "../notify/TelegramClient.ts";
 import { ActiveVisit, Updates } from "../notify/Updates.ts";
 import type { NotifierEditKind } from "../notify/Visit.ts";
 import { type CameraSignal, commandStream, runVisitMachine } from "./VisitMachine.ts";
-import { type VisitNotifyGateSnapshot, VisitNotifyGate } from "./VisitNotifyGate.ts";
+import { VisitNotifyGate } from "./VisitNotifyGate.ts";
 
 export type ReceptionOptions = {
   readonly settings: VisitSettings;
@@ -27,7 +33,7 @@ const handleCommand = (
   command: Command,
   startedAtRef: Ref.Ref<Map<string, number>>,
   activeVisit: Ref.Ref<Option.Option<string>>,
-  notifyGate: Ref.Ref<VisitNotifyGateSnapshot>,
+  notifyGate: Ref.Ref<VisitState>,
   waitMs: number,
 ) =>
   Effect.gen(function* () {
@@ -59,11 +65,10 @@ const handleCommand = (
     const visit = { visitId: command.visitId, startedAtMillis };
 
     if (command._tag === "SendReminder") {
-      const gate = yield* Ref.get(notifyGate);
+      const state = yield* Ref.get(notifyGate);
       const active = yield* Ref.get(activeVisit);
       if (
-        !gate.sendReminders ||
-        gate.visitId !== command.visitId ||
+        !acceptsReminder(state, command.visitId) ||
         Option.isNone(active) ||
         active.value !== command.visitId
       ) {

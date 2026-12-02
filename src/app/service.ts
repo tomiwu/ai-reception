@@ -3,12 +3,12 @@ import { type Settings, SettingsConfig } from "../config/Config.ts";
 import type { VisitSettings } from "../core/visit.ts";
 import { encodeZoneShape } from "../core/zones.ts";
 import { makeFrameStream } from "../frames/frameStream.ts";
-import { LlmUsage } from "../label/LlmUsage.ts";
 import { labelStoreRetention } from "../label/LabelStore.ts";
+import { LlmUsage } from "../label/LlmUsage.ts";
 import { cameraStatusStream } from "./cameraStatus.ts";
 import { runFramePipeline } from "./framePipeline.ts";
-import { runReception } from "./reception.ts";
 import { ReceptionStateService } from "./ReceptionStateService.ts";
+import { runReception } from "./reception.ts";
 import { VisitNotifyGateLive } from "./VisitNotifyGate.ts";
 
 export const visitSettingsFrom = (settings: Settings): VisitSettings => ({
@@ -16,7 +16,6 @@ export const visitSettingsFrom = (settings: Settings): VisitSettings => ({
   emptyMs: (settings.emptySeconds ?? 15) * 1_000,
   reminderMs: (settings.reminderSeconds ?? 60) * 1_000,
   maxReminders: settings.maxReminders ?? 5,
-  cameraStaleMs: (settings.cameraStaleSeconds ?? 30) * 1_000,
 });
 
 // No secrets. The camera URL has no credentials, but only the host is logged.
@@ -55,7 +54,6 @@ export const runService = Effect.gen(function* () {
   yield* logStartup(settings);
   const { stream, status } = yield* makeFrameStream(settings.frameSeconds ?? 2);
   const reception = yield* ReceptionStateService;
-  const cameraStaleMs = (settings.cameraStaleSeconds ?? 30) * 1_000;
   yield* Effect.all(
     [
       logReceptionChanges,
@@ -65,7 +63,7 @@ export const runService = Effect.gen(function* () {
       runReception({
         settings: visitSettingsFrom(settings),
         occupancy: reception.occupancy,
-        camera: cameraStatusStream(status, cameraStaleMs),
+        camera: cameraStatusStream(status, (settings.cameraStaleSeconds ?? 30) * 1_000),
       }).pipe(Effect.provide(VisitNotifyGateLive)),
     ],
     { concurrency: "unbounded", discard: true },

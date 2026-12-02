@@ -8,7 +8,7 @@ import {
   type VisitSettings,
   type VisitState,
 } from "../core/visit.ts";
-import { updateVisitNotifyGate, VisitNotifyGate } from "./VisitNotifyGate.ts";
+import { VisitNotifyGate } from "./VisitNotifyGate.ts";
 
 export type AcknowledgeEvent = {
   readonly visitId: string;
@@ -42,10 +42,13 @@ export const runVisitMachine = (
   commandQueue: Queue.Enqueue<Command>,
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
-    const stateRef = yield* Ref.make<VisitState>({ _tag: "Idle" });
+    const notifyGate = yield* Effect.serviceOption(VisitNotifyGate);
+    const stateRef = yield* Option.match(notifyGate, {
+      onNone: () => Ref.make<VisitState>({ _tag: "Idle" }),
+      onSome: (gate) => Effect.succeed(gate),
+    });
     const wakeups = yield* Queue.unbounded<void>();
     const oneAtATime = yield* Semaphore.make(1);
-    const notifyGate = yield* Effect.serviceOption(VisitNotifyGate);
     const apply = (input: VisitInput) =>
       oneAtATime.withPermits(1)(
         Effect.gen(function* () {
@@ -53,10 +56,6 @@ export const runVisitMachine = (
             const result = step(options.settings, state, input);
             return [result.commands, result.state] as const;
           });
-          if (Option.isSome(notifyGate)) {
-            const state = yield* Ref.get(stateRef);
-            yield* updateVisitNotifyGate(notifyGate.value, state);
-          }
           yield* Effect.forEach(commands, (command) => Queue.offer(commandQueue, command), {
             discard: true,
           });
@@ -82,17 +81,12 @@ export const runVisitMachine = (
       }),
     );
 
-    const cameraInput = (signal: CameraSignal): VisitInput =>
-      signal._tag === "CameraStale"
-        ? { _tag: "CameraStale", at: signal.at }
-        : { _tag: "CameraOk", at: signal.at };
-
     const inputs = Stream.merge(
       Stream.merge(
         options.occupancy.pipe(Stream.map(occupancyInput)),
         options.acknowledges.pipe(Stream.map(acknowledgeInput)),
       ),
-      options.camera.pipe(Stream.map(cameraInput)),
+      options.camera.pipe(Stream.map((signal): VisitInput => signal)),
     );
 
     yield* scheduler.pipe(Effect.forkChild);
