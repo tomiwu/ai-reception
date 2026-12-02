@@ -13,7 +13,14 @@ The service runs in a Docker container on the hotel Proxmox host (small Debian L
 
 1. Copy this repository to the LXC (for example `/opt/ai-reception`). Use `git clone` or `rsync`. Do not copy a local `data/` folder from another machine.
 2. On the LXC, create `.env` from `config.example.env`. Set the Dahua camera URL (example `http://192.0.2.10`), Telegram token, Gemini API key, and zones. Do not commit `.env`.
-3. Create a data directory on the host and set `AI_RECEPTION_DATA_DIR` in `.env` to its path (for example `./data`). Compose bind-mounts it to `/data` in the container.
+3. Create a data directory on the host and set `AI_RECEPTION_DATA_DIR` in `.env` to its path (for example `./data`). Compose bind-mounts it to `/data` in the container. The container runs as user `node` (UID 1000). Give this user write access to the directory:
+
+   ```bash
+   mkdir -p data
+   chown 1000:1000 data
+   ```
+
+   Keep `AI_RECEPTION_HTTP_PORT=8080`. `compose.yaml` maps port 8080 only.
 4. From the repo root, build and start:
 
    ```bash
@@ -47,12 +54,6 @@ The service runs in a Docker container on the hotel Proxmox host (small Debian L
 
 ```bash
 docker compose down
-```
-
-To stop and remove volumes created by Compose (not the bind-mounted `data/` folder unless you removed it from `compose.yaml`):
-
-```bash
-docker compose down -v
 ```
 
 ## Data volume
