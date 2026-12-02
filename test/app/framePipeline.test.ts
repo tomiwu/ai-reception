@@ -12,7 +12,9 @@ import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
 import { GatedLabelerLive } from "../../src/label/GatedLabeler.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
 import { LabelerTimeout } from "../../src/label/Labeler.ts";
+import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { LabelStoreLive } from "../../src/label/LabelStore.ts";
+import { ShadowStoreLive } from "../../src/label/ShadowStore.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
 import { ReviewNoop } from "../../src/notify/Review.ts";
 
@@ -48,6 +50,8 @@ describe("runFramePipeline", () => {
       const layers = Layer.mergeAll(
         ImageOpsLive,
         LabelStoreLive,
+        ShadowStoreLive,
+        LocalClassifierNoop,
         ReviewNoop,
         LatestFrameLive,
         GatedLabelerLive.pipe(

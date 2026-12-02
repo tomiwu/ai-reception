@@ -6,6 +6,7 @@ import { ReceptionStateService } from "../app/ReceptionStateService.ts";
 import { SettingsConfig } from "../config/Config.ts";
 import type { FrameStreamStatusService } from "../frames/FrameStreamStatus.ts";
 import type { GatedLabeler } from "../label/GatedLabeler.ts";
+import { modelReportFromSettings } from "../tools/modelReport.ts";
 import {
   buildDashboardState,
   buildHealthResponse,
@@ -13,10 +14,12 @@ import {
   DashboardStateSchema,
   HealthResponseSchema,
 } from "./dashboardState.ts";
+import { ModelReportSchema } from "../core/shadowReport.ts";
 import { dashboardPageHtml } from "./dashboardPage.ts";
 
 const healthJson = HttpServerResponse.schemaJson(HealthResponseSchema);
 const stateJson = HttpServerResponse.schemaJson(DashboardStateSchema);
+const modelReportJson = HttpServerResponse.schemaJson(ModelReportSchema);
 const encodeStateJson = Schema.encodeUnknownEffect(Schema.toCodecJson(DashboardStateSchema));
 const textEncoder = new TextEncoder();
 const keepAlive = textEncoder.encode(": keep-alive\n\n");
@@ -63,6 +66,20 @@ export const DashboardRoutes = Layer.mergeAll(
   HttpRouter.add("GET", "/", dashboardHtml),
   HttpRouter.add("GET", "/healthz", Effect.flatMap(buildHealthResponse, healthJson)),
   HttpRouter.add("GET", "/api/state", Effect.flatMap(buildDashboardState, stateJson)),
+  HttpRouter.add(
+    "GET",
+    "/api/model-report",
+    modelReportFromSettings.pipe(
+      Effect.catchTag("ShadowStoreWriteError", () =>
+        Effect.succeed({
+          frames: 0,
+          guestWaitingOccupiedRecall: 0,
+          states: [],
+        }),
+      ),
+      Effect.flatMap(modelReportJson),
+    ),
+  ),
   HttpRouter.add("GET", "/events", eventsResponse),
 );
 

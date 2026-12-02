@@ -6,6 +6,8 @@ import type { Frame, FrameSourceError } from "../frames/FrameSource.ts";
 import { ImageOps } from "../frames/ImageOps.ts";
 import { GatedLabeler } from "../label/GatedLabeler.ts";
 import { LabelStore } from "../label/LabelStore.ts";
+import { LocalClassifier } from "../label/LocalClassifier.ts";
+import { ShadowStore } from "../label/ShadowStore.ts";
 import { Review } from "../notify/Review.ts";
 import { ReceptionStateService } from "./ReceptionStateService.ts";
 
@@ -37,6 +39,9 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
     const labelStore = yield* LabelStore;
     const review = yield* Review;
     const latestFrame = yield* LatestFrame;
+    const localClassifier = yield* LocalClassifier;
+    const shadowStore = yield* ShadowStore;
+    const shadowMode = settings.localMode === "shadow" || settings.localMode === "on";
 
     const storeZones =
       settings.staffZone === undefined
@@ -59,8 +64,19 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
         });
         // The gated labeler can give old labels again. The frame time moves the debounce on.
         yield* reception.observe(labels.map((label) => ({ ...label, at: frame.at })));
-        const { recentChanges } = yield* reception.current;
-        const change = recentChanges.find((event) => event.at === frame.at);
+        const snapshot = yield* reception.current;
+        if (shadowMode) {
+          const local = yield* localClassifier.label(crops).pipe(Effect.option);
+          yield* shadowStore.save({
+            frameId: String(frame.at),
+            at: frame.at,
+            receptionState: snapshot.state,
+            llm: labels,
+            local: Option.getOrUndefined(local),
+            filter: outcome.filter,
+          });
+        }
+        const change = snapshot.recentChanges.find((event) => event.at === frame.at);
         yield* review.consider({
           frame,
           labels,

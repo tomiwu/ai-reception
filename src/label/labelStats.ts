@@ -3,7 +3,10 @@ import { Clock, Console, Effect } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
 import type { HumanStoredLabel } from "../core/labelMerge.ts";
 import { runEntry } from "../entry.ts";
+import { buildShadowReport, overallAgreementRate } from "../core/shadowMetrics.ts";
+import { shadowSummaryLine } from "../core/shadowReport.ts";
 import { type LabelStoreFrameRecord, readLabelDirectory } from "./LabelStore.ts";
+import { readShadowRecords } from "./ShadowStore.ts";
 
 const DAY_MS = 86_400_000;
 
@@ -76,6 +79,13 @@ export const printLabelStats = Effect.gen(function* () {
   lines.push(`skip_empty_frames ${count((row) => row.filter?.decision === "skip_empty")}`);
   lines.push(`periodic_samples ${count((row) => row.filter?.periodicSample === true)}`);
   lines.push(`total_size_bytes ${totalBytes}`);
+  const shadowRows = yield* readShadowRecords(dataDir).pipe(
+    Effect.catchTag("ShadowStoreWriteError", () => Effect.succeed([])),
+  );
+  if (shadowRows.length > 0) {
+    const report = buildShadowReport(shadowRows);
+    lines.push(shadowSummaryLine(report, overallAgreementRate(shadowRows)));
+  }
   yield* Console.log(lines.join("\n"));
 }).pipe(
   Effect.catchTag("LabelStoreWriteError", (error) =>

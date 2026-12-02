@@ -7,6 +7,8 @@ import { LatestFrameLive } from "../frames/LatestFrame.ts";
 import { ImageOpsLive } from "../frames/ImageOps.ts";
 import { GatedLabelerLive } from "../label/GatedLabeler.ts";
 import { LabelStoreLive } from "../label/LabelStore.ts";
+import { LocalClassifierNoop, makeLocalClassifier } from "../label/LocalClassifier.ts";
+import { ShadowStoreLive } from "../label/ShadowStore.ts";
 import { GeminiLabelerLive } from "../label/gemini/GeminiLabeler.ts";
 import type { Labeler } from "../label/Labeler.ts";
 import { makeOnnxPersonDetector } from "../label/OnnxPersonDetector.ts";
@@ -46,13 +48,20 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
   );
   const frameSourceLayer = makeDahuaSnapshotSource();
   const reviewLayer = ReviewLive.pipe(Layer.provide(Layer.mergeAll(ImageOpsLive, LabelStoreLive)));
+  const localClassifierLayer = Layer.unwrap(
+    Effect.map(SettingsConfig, (settings) =>
+      settings.localMode === "off" ? LocalClassifierNoop : makeLocalClassifier(),
+    ),
+  );
   return Layer.mergeAll(
     ImageOpsLive,
     LabelStoreLive,
+    ShadowStoreLive,
     LatestFrameLive,
     FrameStreamStatusLive,
     ReceptionStateLive,
     frameSourceLayer,
+    localClassifierLayer,
     GatedLabelerLive.pipe(
       Layer.provide(
         Layer.mergeAll(options.labelerLayer ?? GeminiLabelerLive, makeOnnxPersonDetector()),
