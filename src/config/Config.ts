@@ -130,7 +130,21 @@ const settingsShape = {
     Schema.withDecodingDefaultType(Effect.succeed(5)),
   ),
   telegramBotToken: secret("telegramBotToken"),
-  telegramChatId: anyInt,
+  // A comma list of chat ids. The first id is the main chat.
+  telegramChatIds: Schema.String.pipe(
+    Schema.decodeTo(Schema.NonEmptyArray(anyInt), {
+      decode: SchemaGetter.transformEffect((text: string) => {
+        const [first, ...rest] = text
+          .split(",")
+          .map((part) => part.trim())
+          .filter((part) => part.length > 0);
+        return first === undefined
+          ? Effect.fail(new SchemaIssue.InvalidValue({ message: "Expected a Telegram chat id" }))
+          : Effect.succeed<readonly [string, ...Array<string>]>([first, ...rest]);
+      }),
+      encode: SchemaGetter.transform((parts: ReadonlyArray<string>) => parts.join(",")),
+    }),
+  ),
   tz: timeZoneName.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed("Europe/Warsaw")),
@@ -236,7 +250,7 @@ const fieldSuffix = {
   reminderSeconds: "REMINDER_SECONDS",
   maxReminders: "MAX_REMINDERS",
   telegramBotToken: "TELEGRAM_BOT_TOKEN",
-  telegramChatId: "TELEGRAM_CHAT_ID",
+  telegramChatIds: "TELEGRAM_CHAT_ID",
   tz: "TZ",
   httpPort: "HTTP_PORT",
   logLevel: "LOG_LEVEL",

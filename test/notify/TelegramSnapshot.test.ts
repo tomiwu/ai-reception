@@ -34,7 +34,7 @@ const baseSettings: Settings = {
   reminderSeconds: 60,
   maxReminders: 5,
   telegramBotToken: Redacted.make("123456:example-token"),
-  telegramChatId: 111111111,
+  telegramChatIds: [111111111],
   tz: "UTC",
   httpPort: 8080,
   logLevel: "info",

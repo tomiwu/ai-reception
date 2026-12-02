@@ -1,10 +1,25 @@
-import { Cause, Context, Data, Duration, Effect, Layer, Redacted, Schedule, Schema } from "effect";
+import {
+  Cause,
+  Context,
+  Data,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Redacted,
+  Ref,
+  Schedule,
+  Schema,
+} from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { SettingsConfig } from "../config/Config.ts";
 
 const TELEGRAM_API_BASE = "https://api.telegram.org";
 const maxAttempts = 5;
+// Edits go to the wait message of the current visit, so a short list of recent messages is enough.
+const maxTrackedMessages = 100;
 
 export const InlineKeyboardMarkupSchema = Schema.Struct({
   inline_keyboard: Schema.Array(
@@ -40,9 +55,21 @@ const CallbackQuerySchema = Schema.Struct({
   ),
 });
 
+const IncomingMessageSchema = Schema.Struct({
+  chat: Schema.Struct({
+    id: Schema.Number,
+  }),
+  from: Schema.optional(
+    Schema.Struct({
+      first_name: Schema.String,
+    }),
+  ),
+});
+
 const UpdateSchema = Schema.Struct({
   update_id: Schema.Number,
   callback_query: Schema.optional(CallbackQuerySchema),
+  message: Schema.optional(IncomingMessageSchema),
 });
 
 const FailureBodySchema = Schema.Struct({
@@ -62,6 +89,7 @@ const ResultBodySchema = Schema.Struct({
 
 type FailureBody = Schema.Schema.Type<typeof FailureBodySchema>;
 type CallbackQueryBody = Schema.Schema.Type<typeof CallbackQuerySchema>;
+type IncomingMessageBody = Schema.Schema.Type<typeof IncomingMessageSchema>;
 
 const decodeJsonText = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeFailureBody = Schema.decodeUnknownEffect(FailureBodySchema);
@@ -165,9 +193,15 @@ export type CallbackQuery = {
   readonly fromName?: string;
 };
 
+export type IncomingMessage = {
+  readonly chatId: number;
+  readonly firstName?: string;
+};
+
 export type TelegramUpdate = {
   readonly updateId: number;
   readonly callbackQuery?: CallbackQuery;
+  readonly message?: IncomingMessage;
 };
 
 const tapFromName = (query: CallbackQueryBody): string | undefined => {
@@ -192,12 +226,19 @@ const callbackQueryFrom = (query: CallbackQueryBody): CallbackQuery => {
   };
 };
 
+const messageFrom = (message: IncomingMessageBody): IncomingMessage => {
+  const firstName = message.from?.first_name;
+  return { chatId: message.chat.id, ...(firstName === undefined ? {} : { firstName }) };
+};
+
 const toUpdate = (update: Schema.Schema.Type<typeof UpdateSchema>): TelegramUpdate => {
-  const query = update.callback_query;
-  if (query === undefined) {
-    return { updateId: update.update_id };
+  if (update.callback_query !== undefined) {
+    return { updateId: update.update_id, callbackQuery: callbackQueryFrom(update.callback_query) };
   }
-  return { updateId: update.update_id, callbackQuery: callbackQueryFrom(query) };
+  if (update.message !== undefined) {
+    return { updateId: update.update_id, message: messageFrom(update.message) };
+  }
+  return { updateId: update.update_id };
 };
 
 export interface TelegramClientService {
@@ -229,6 +270,11 @@ export class TelegramClient extends Context.Service<TelegramClient, TelegramClie
 const methodUrl = (apiBase: string, token: string, method: string): string =>
   `${apiBase}/bot${token}/${method}`;
 
+type ChatMessage = { readonly chatId: number; readonly messageId: number };
+
+const logChatFailure = (error: TelegramError) =>
+  Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`);
+
 const makeTelegramClient = (
   apiBase: string,
 ): Effect.Effect<TelegramClientService, never, HttpClient.HttpClient | SettingsConfig> =>
@@ -236,7 +282,11 @@ const makeTelegramClient = (
     const settings = yield* SettingsConfig;
     const http = yield* HttpClient.HttpClient;
     const token = Redacted.value(settings.telegramBotToken);
-    const chatId = settings.telegramChatId;
+    const chatIds = settings.telegramChatIds;
+    // Main chat message id -> the same message in each chat, main chat first. Only recent messages.
+    const copiesByMainId = yield* Ref.make(
+      new Map<number, readonly [ChatMessage, ...Array<ChatMessage>]>(),
+    );
 
     const failureOf = (
       method: string,
@@ -359,67 +409,124 @@ const makeTelegramClient = (
     ): Record<string, string> =>
       replyMarkup === undefined ? {} : { reply_markup: JSON.stringify(replyMarkup) };
 
+    // Do the call in each chat, main chat first.
+    // The caller gets the main chat result and logs its failure.
+    // A failure in another chat is logged here. It does not stop the other chats.
+    const inEveryChat = <T, A>(
+      targets: readonly [T, ...Array<T>],
+      call: (target: T) => Effect.Effect<A, TelegramError>,
+    ): Effect.Effect<{ readonly main: Exit.Exit<A, TelegramError>; readonly others: Array<A> }> =>
+      Effect.gen(function* () {
+        const [mainTarget, ...otherTargets] = targets;
+        const main = yield* Effect.exit(call(mainTarget));
+        const others = yield* Effect.forEach(otherTargets, (target) =>
+          call(target).pipe(Effect.tapError(logChatFailure), Effect.option),
+        );
+        return {
+          main,
+          others: others.flatMap((other) => (Option.isSome(other) ? [other.value] : [])),
+        };
+      });
+
+    const sendToAllChats = (
+      send: (chatId: number) => Effect.Effect<{ readonly message_id: number }, TelegramError>,
+    ): Effect.Effect<{ readonly messageId: number }, TelegramError> =>
+      Effect.gen(function* () {
+        const { main, others } = yield* inEveryChat(chatIds, (chatId) =>
+          send(chatId).pipe(
+            Effect.map((message): ChatMessage => ({ chatId, messageId: message.message_id })),
+          ),
+        );
+        const sent = yield* main;
+        if (others.length > 0) {
+          yield* Ref.update(copiesByMainId, (map) => {
+            const next = new Map(map).set(sent.messageId, [sent, ...others]);
+            for (const oldId of [...next.keys()].slice(0, -maxTrackedMessages)) {
+              next.delete(oldId);
+            }
+            return next;
+          });
+        }
+        return { messageId: sent.messageId };
+      });
+
+    const editInAllChats = (
+      mainMessageId: number,
+      edit: (target: ChatMessage) => Effect.Effect<unknown, TelegramError>,
+    ): Effect.Effect<void, TelegramError> =>
+      Effect.gen(function* () {
+        const copies = (yield* Ref.get(copiesByMainId)).get(mainMessageId) ?? [
+          { chatId: chatIds[0], messageId: mainMessageId },
+        ];
+        const { main } = yield* inEveryChat(copies, edit);
+        yield* main;
+      });
+
     return {
       sendMessage: (input) =>
-        callMethod(
-          "sendMessage",
-          {
-            chat_id: chatId,
-            text: input.text,
-            ...(input.replyMarkup === undefined ? {} : { reply_markup: input.replyMarkup }),
-          },
-          Schema.decodeUnknownEffect(MessageSchema),
-        ).pipe(Effect.map((message) => ({ messageId: message.message_id }))),
+        sendToAllChats((chatId) =>
+          callMethod(
+            "sendMessage",
+            {
+              chat_id: chatId,
+              text: input.text,
+              ...(input.replyMarkup === undefined ? {} : { reply_markup: input.replyMarkup }),
+            },
+            Schema.decodeUnknownEffect(MessageSchema),
+          ),
+        ),
 
       sendPhoto: (input) =>
-        callRequest(
-          "sendPhoto",
-          Effect.sync(() =>
-            HttpClientRequest.bodyFormDataRecord(
-              HttpClientRequest.post(methodUrl(apiBase, token, "sendPhoto")),
-              {
-                chat_id: String(chatId),
-                photo: new File([Buffer.from(input.jpeg)], "snapshot.jpg", { type: "image/jpeg" }),
-                caption: input.caption,
-                ...replyMarkupField(input.replyMarkup),
-              },
+        sendToAllChats((chatId) =>
+          callRequest(
+            "sendPhoto",
+            Effect.sync(() =>
+              HttpClientRequest.bodyFormDataRecord(
+                HttpClientRequest.post(methodUrl(apiBase, token, "sendPhoto")),
+                {
+                  chat_id: String(chatId),
+                  photo: new File([Buffer.from(input.jpeg)], "snapshot.jpg", {
+                    type: "image/jpeg",
+                  }),
+                  caption: input.caption,
+                  ...replyMarkupField(input.replyMarkup),
+                },
+              ),
             ),
+            Schema.decodeUnknownEffect(MessageSchema),
           ),
-          Schema.decodeUnknownEffect(MessageSchema),
-        ).pipe(Effect.map((message) => ({ messageId: message.message_id }))),
+        ),
 
       editMessageText: (input) =>
-        callMethod(
-          "editMessageText",
-          {
-            chat_id: chatId,
-            message_id: input.messageId,
-            text: input.text,
-          },
-          Schema.decodeUnknownEffect(MessageSchema),
-        ).pipe(Effect.asVoid),
+        editInAllChats(input.messageId, (target) =>
+          callMethod(
+            "editMessageText",
+            { chat_id: target.chatId, message_id: target.messageId, text: input.text },
+            Schema.decodeUnknownEffect(MessageSchema),
+          ),
+        ),
 
       editMessageCaption: (input) =>
-        callMethod(
-          "editMessageCaption",
-          {
-            chat_id: chatId,
-            message_id: input.messageId,
-            caption: input.caption,
-          },
-          Schema.decodeUnknownEffect(MessageSchema),
-        ).pipe(Effect.asVoid),
+        editInAllChats(input.messageId, (target) =>
+          callMethod(
+            "editMessageCaption",
+            { chat_id: target.chatId, message_id: target.messageId, caption: input.caption },
+            Schema.decodeUnknownEffect(MessageSchema),
+          ),
+        ),
 
       editMessageReplyMarkup: (input) =>
-        callMethod(
-          "editMessageReplyMarkup",
-          {
-            chat_id: chatId,
-            message_id: input.messageId,
-            ...(input.replyMarkup === undefined ? {} : { reply_markup: input.replyMarkup }),
-          },
-          Schema.decodeUnknownEffect(MessageSchema),
-        ).pipe(Effect.asVoid),
+        editInAllChats(input.messageId, (target) =>
+          callMethod(
+            "editMessageReplyMarkup",
+            {
+              chat_id: target.chatId,
+              message_id: target.messageId,
+              ...(input.replyMarkup === undefined ? {} : { reply_markup: input.replyMarkup }),
+            },
+            Schema.decodeUnknownEffect(MessageSchema),
+          ),
+        ),
 
       answerCallbackQuery: (input) =>
         callMethod(
@@ -437,7 +544,7 @@ const makeTelegramClient = (
           {
             timeout: 30,
             ...(input.offset === undefined ? {} : { offset: input.offset }),
-            allowed_updates: ["callback_query"],
+            allowed_updates: ["callback_query", "message"],
           },
           Schema.decodeUnknownEffect(Schema.Array(UpdateSchema)),
         ).pipe(Effect.map((updates) => updates.map(toUpdate))),

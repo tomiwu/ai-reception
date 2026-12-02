@@ -23,7 +23,7 @@ const settingsLayer = (baseUrl: string, overrides: Partial<Settings> = {}) =>
     reminderSeconds: 60,
     maxReminders: 5,
     telegramBotToken: Redacted.make("token"),
-    telegramChatId: 1,
+    telegramChatIds: [1],
     httpPort: 8080,
     logLevel: "info",
     guestZone: { _tag: "Rect", x: 0.3, y: 0.55, w: 0.45, h: 0.45 },

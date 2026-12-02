@@ -22,7 +22,7 @@ const baseSettings = (dir: string, overrides: Partial<Settings> = {}): Settings 
   dahuaUser: "service",
   dahuaPassword: Redacted.make("example-password"),
   telegramBotToken: Redacted.make("123456:example-token"),
-  telegramChatId: 111111111,
+  telegramChatIds: [111111111],
   guestZone: { _tag: "Rect", x: 0, y: 0, w: 1, h: 1 },
   staffZone: { _tag: "Rect", x: 0.5, y: 0, w: 0.5, h: 1 },
   geminiApiKey: Redacted.make("example-gemini-key"),
