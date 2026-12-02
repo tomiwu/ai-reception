@@ -21,9 +21,9 @@ import {
   reviewOkData,
   reviewPickData,
 } from "./reviewCallbackData.ts";
-import { FeedbackSink } from "../web/api/FeedbackSink.ts";
 import { countText, reviewCaption, reviewedCaption, zoneTitle } from "./reviewCaption.ts";
 import { type CallbackQuery, TelegramClient, type TelegramError } from "./TelegramClient.ts";
+import { FeedbackSink } from "../web/api/FeedbackSink.ts";
 
 type PendingReview = {
   readonly messageId: number;
@@ -189,16 +189,15 @@ export const makeReviewLayer = (
           if (frameId === undefined) {
             return;
           }
+          // With a feedback sink, the sink writes the record and the labels of all alert frames.
           const sink = yield* Effect.serviceOption(FeedbackSink);
-          const at = yield* Clock.currentTimeMillis;
-          const action = data._tag === "False" ? "false_alert" : "correct_alert";
           if (Option.isSome(sink)) {
             yield* sink.value.record({
               alertId: data.visitId,
-              action,
+              action: data._tag === "False" ? "false_alert" : "correct_alert",
               channel: "telegram",
               by,
-              at,
+              at: yield* Clock.currentTimeMillis,
             });
             return;
           }
@@ -206,6 +205,7 @@ export const makeReviewLayer = (
             yield* saveHuman(frameId, "guest", "wrong", 0, by);
             return;
           }
+          // A correct alert means at least one guest. Keep a higher stored count.
           const stored = yield* labelStore.read(frameId);
           const guest = stored?.find((label) => label.zone === "guest");
           yield* saveHuman(frameId, "guest", "correct", Math.max(1, guest?.persons ?? 1), by);

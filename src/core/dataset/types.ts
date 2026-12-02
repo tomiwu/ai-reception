@@ -13,6 +13,13 @@ export type ExportClassScheme = "binary" | "count";
 
 export type AlertOutcome = "useful" | "missed";
 
+// The implicit outcome of the alert of a frame (R25).
+export type AlertFeedback = {
+  readonly outcome: AlertOutcome;
+  readonly staffArrivalSeconds: number | undefined;
+  readonly outcomeWeight: number | undefined;
+};
+
 export type ManifestRow = {
   readonly path: string;
   readonly zone: Zone;
@@ -26,6 +33,8 @@ export type ManifestRow = {
   readonly at: number;
   readonly frameId: string;
   readonly alertOutcome: AlertOutcome | "";
+  readonly staffArrivalSeconds: number | "";
+  readonly outcomeWeight: number | "";
 };
 
 export type ExportRatios = {
@@ -55,7 +64,7 @@ export type ExportCropInput = {
   readonly llmConfidence: number | undefined;
   readonly llmReused: boolean | undefined;
   readonly model: string | undefined;
-  readonly alertOutcome: AlertOutcome | undefined;
+  readonly alert: AlertFeedback | undefined;
 };
 
 export type SummaryCounts = {

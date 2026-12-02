@@ -1,6 +1,7 @@
-import type { FeedbackAction } from "./feedback.ts";
-import { type OutcomeWeightCurve, outcomeWeight } from "./feedback.ts";
+import { type FeedbackAction, type OutcomeWeightCurve, outcomeWeight } from "./feedback.ts";
 import type { ReceptionState } from "./receptionState.ts";
+
+export type ExplicitAction = Exclude<FeedbackAction, "outcome">;
 
 export type OutcomeEvent =
   | {
@@ -10,11 +11,7 @@ export type OutcomeEvent =
       readonly staff: boolean;
     }
   | { readonly kind: "state"; readonly at: number; readonly state: ReceptionState }
-  | {
-      readonly kind: "explicit";
-      readonly at: number;
-      readonly action: Exclude<FeedbackAction, "outcome">;
-    }
+  | { readonly kind: "explicit"; readonly at: number; readonly action: ExplicitAction }
   | { readonly kind: "window_end"; readonly at: number };
 
 export type OutcomeDecision =
@@ -26,7 +23,7 @@ export type OutcomeDecision =
     }
   | { readonly tag: "missed" }
   | { readonly tag: "unknown" }
-  | { readonly tag: "skipped"; readonly reason: "false_alert" };
+  | { readonly tag: "skipped" };
 
 export type OutcomeInput = {
   readonly alertStartAt: number;
@@ -35,52 +32,45 @@ export type OutcomeInput = {
   readonly events: ReadonlyArray<OutcomeEvent>;
 };
 
-const usefulAt = (
-  alertStartAt: number,
-  at: number,
-  weightCurve: OutcomeWeightCurve,
-): Extract<OutcomeDecision, { readonly tag: "useful" }> => {
-  const staffArrivalSeconds = Math.max(0, (at - alertStartAt) / 1_000);
-  return {
-    tag: "useful",
-    staffArrivalSeconds,
-    weight: outcomeWeight(staffArrivalSeconds, weightCurve),
-  };
-};
-
-// One outcome per alert. Staff zone occupied or SERVING is useful. Guest empty with no staff is missed.
+// The first event in time order that decides gives the one outcome of the alert.
+// Staff zone occupied or SERVING: useful. Guest zone empty with no staff: missed.
+// An explicit false alert: skipped (no implicit outcome). The window end: unknown.
 export const decideAlertOutcome = (input: OutcomeInput): OutcomeDecision => {
   const windowEnd = input.alertStartAt + input.windowMs;
-  const sorted = [...input.events].sort((left, right) => left.at - right.at);
-  let useful: OutcomeDecision | undefined;
-
-  for (const event of sorted) {
-    if (event.at > windowEnd) {
-      continue;
-    }
-    if (event.kind === "explicit" && event.action === "false_alert") {
-      return { tag: "skipped", reason: "false_alert" };
-    }
-    if (useful !== undefined) {
-      continue;
-    }
-    if (event.kind === "occupancy" && event.staff) {
-      useful = usefulAt(input.alertStartAt, event.at, input.weightCurve);
-      continue;
-    }
-    if (event.kind === "state" && event.state === "SERVING") {
-      useful = usefulAt(input.alertStartAt, event.at, input.weightCurve);
-      continue;
-    }
-    if (event.kind === "occupancy" && !event.guest && !event.staff) {
-      return { tag: "missed" };
+  const useful = (at: number): OutcomeDecision => {
+    const staffArrivalSeconds = Math.max(0, (at - input.alertStartAt) / 1_000);
+    return {
+      tag: "useful",
+      staffArrivalSeconds,
+      weight: outcomeWeight(staffArrivalSeconds, input.weightCurve),
+    };
+  };
+  const events = input.events
+    .filter((event) => event.kind === "window_end" || event.at <= windowEnd)
+    .sort((left, right) => left.at - right.at);
+  for (const event of events) {
+    switch (event.kind) {
+      case "explicit":
+        if (event.action === "false_alert") {
+          return { tag: "skipped" };
+        }
+        break;
+      case "occupancy":
+        if (event.staff) {
+          return useful(event.at);
+        }
+        if (!event.guest) {
+          return { tag: "missed" };
+        }
+        break;
+      case "state":
+        if (event.state === "SERVING") {
+          return useful(event.at);
+        }
+        break;
+      case "window_end":
+        return { tag: "unknown" };
     }
   }
-
-  if (useful !== undefined) {
-    return useful;
-  }
-
-  const windowEnded = sorted.some((event) => event.kind === "window_end" && event.at >= windowEnd);
-  return windowEnded ? { tag: "unknown" } : { tag: "pending" };
+  return { tag: "pending" };
 };

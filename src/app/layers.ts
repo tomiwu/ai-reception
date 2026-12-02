@@ -17,7 +17,7 @@ import { makeTelegramClientLayer } from "../notify/TelegramClient.ts";
 import { ActiveVisit, UpdatesLive } from "../notify/Updates.ts";
 import { ClientApiEventsLive } from "../web/api/ClientApiEvents.ts";
 import { ClientFeedbackLive } from "../web/api/ClientFeedback.ts";
-import { AlertFramesLive, AlertFramesNoop } from "./AlertFrames.ts";
+import { AlertFramesLive } from "./AlertFrames.ts";
 import { AlertOutcomeServiceLive, AlertOutcomeServiceNoop } from "./AlertOutcomeService.ts";
 import { FeedbackSinkLive, FeedbackSinkLogLive } from "../web/api/FeedbackSink.ts";
 import { ReceptionStateServiceLive } from "./ReceptionStateService.ts";
@@ -55,12 +55,15 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
   );
   const frameSourceLayer = makeDahuaSnapshotSource();
   const reviewLayer = ReviewLive.pipe(Layer.provide(Layer.mergeAll(ImageOpsLive, LabelStoreLive)));
+  // With the label store off, feedback presses are only logged.
   const feedbackServices = Layer.unwrap(
-    Effect.map(SettingsConfig, (settings) =>
-      settings.labelStore === "off"
-        ? Layer.mergeAll(AlertFramesNoop, AlertOutcomeServiceNoop, FeedbackSinkLogLive)
-        : Layer.mergeAll(AlertFramesLive, AlertOutcomeServiceLive, FeedbackSinkLive),
-    ),
+    Effect.map(SettingsConfig, (settings) => {
+      if (settings.labelStore === "off") {
+        return Layer.mergeAll(AlertFramesLive, AlertOutcomeServiceNoop, FeedbackSinkLogLive);
+      }
+      const outcome = AlertOutcomeServiceLive.pipe(Layer.provideMerge(AlertFramesLive));
+      return FeedbackSinkLive.pipe(Layer.provideMerge(outcome), Layer.provide(LabelStoreLive));
+    }),
   );
   return Layer.mergeAll(
     ImageOpsLive,

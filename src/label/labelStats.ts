@@ -29,47 +29,30 @@ const countLabels = (
 const cropCount = (frames: ReadonlyArray<LabelStoreFrameRecord>, zone: "guest" | "staff"): number =>
   frames.filter((row) => row.crops[zone] !== undefined).length;
 
-const feedbackCounts = (
-  feedback: ReadonlyArray<StoredFeedback>,
-): {
-  readonly byAction: ReadonlyArray<readonly [string, number]>;
-  readonly byChannel: ReadonlyArray<readonly [string, number]>;
-  readonly byOutcome: ReadonlyArray<readonly [string, number]>;
-  readonly medianStaffArrivalSeconds: number | undefined;
-} => {
-  const action = new Map<string, number>();
-  const channel = new Map<string, number>();
-  const outcome = new Map<string, number>();
-  const arrivals: Array<number> = [];
+// Feedback counts by action, channel and outcome, as sorted output lines.
+const feedbackLines = (feedback: ReadonlyArray<StoredFeedback>): ReadonlyArray<string> => {
+  const counts = new Map<string, number>();
   for (const row of feedback) {
-    action.set(row.action, (action.get(row.action) ?? 0) + 1);
-    channel.set(row.channel, (channel.get(row.channel) ?? 0) + 1);
-    if (row.outcome !== undefined) {
-      outcome.set(row.outcome, (outcome.get(row.outcome) ?? 0) + 1);
-    }
-    if (row.staffArrivalSeconds !== undefined) {
-      arrivals.push(row.staffArrivalSeconds);
+    const keys = [`action ${row.action}`, `channel ${row.channel}`];
+    for (const key of row.outcome === undefined ? keys : [...keys, `outcome ${row.outcome}`]) {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
     }
   }
-  arrivals.sort((left, right) => left - right);
-  const median = (() => {
-    if (arrivals.length === 0) {
-      return undefined;
-    }
-    if (arrivals.length % 2 === 1) {
-      return arrivals[(arrivals.length - 1) / 2];
-    }
-    const mid = arrivals.length / 2;
-    const lower = arrivals[mid - 1];
-    const upper = arrivals[mid];
-    return lower === undefined || upper === undefined ? undefined : (lower + upper) / 2;
-  })();
-  return {
-    byAction: [...action.entries()].sort(([left], [right]) => left.localeCompare(right)),
-    byChannel: [...channel.entries()].sort(([left], [right]) => left.localeCompare(right)),
-    byOutcome: [...outcome.entries()].sort(([left], [right]) => left.localeCompare(right)),
-    medianStaffArrivalSeconds: median,
-  };
+  const lines = [...counts.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, count]) => `  feedback ${key} count ${count}`);
+  const arrivals = feedback
+    .flatMap((row) => (row.staffArrivalSeconds === undefined ? [] : [row.staffArrivalSeconds]))
+    .sort((left, right) => left - right);
+  if (arrivals.length === 0) {
+    return lines;
+  }
+  const middle = Math.floor(arrivals.length / 2);
+  const median =
+    arrivals.length % 2 === 1
+      ? (arrivals[middle] ?? 0)
+      : ((arrivals[middle - 1] ?? 0) + (arrivals[middle] ?? 0)) / 2;
+  return [...lines, `  feedback median_staff_arrival_seconds ${median}`];
 };
 
 const verdictCounts = (
@@ -104,24 +87,12 @@ export const printLabelStats = Effect.gen(function* () {
       continue;
     }
     const verdicts = verdictCounts(day.human);
-    const feedback = feedbackCounts(day.feedback);
     lines.push(`day ${day.day}`);
     lines.push(`  frames ${day.frames.length}`);
     lines.push(`  crops guest ${cropCount(day.frames, "guest")}`);
     lines.push(`  crops staff ${cropCount(day.frames, "staff")}`);
     lines.push(`  human correct ${verdicts.correct} wrong ${verdicts.wrong}`);
-    for (const [key, count] of feedback.byAction) {
-      lines.push(`  feedback action ${key} count ${count}`);
-    }
-    for (const [key, count] of feedback.byChannel) {
-      lines.push(`  feedback channel ${key} count ${count}`);
-    }
-    for (const [key, count] of feedback.byOutcome) {
-      lines.push(`  feedback outcome ${key} count ${count}`);
-    }
-    if (feedback.medianStaffArrivalSeconds !== undefined) {
-      lines.push(`  feedback median_staff_arrival_seconds ${feedback.medianStaffArrivalSeconds}`);
-    }
+    lines.push(...feedbackLines(day.feedback));
     lines.push(`  size_bytes ${day.bytes}`);
     for (const [key, count] of countLabels(day.frames)) {
       lines.push(`  label ${key} count ${count}`);

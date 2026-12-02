@@ -32,7 +32,5 @@ export const shouldExportCrop = (
       );
     case "person_filter":
       return false;
-    default:
-      return false;
   }
 };

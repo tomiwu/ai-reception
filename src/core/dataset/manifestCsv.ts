@@ -19,6 +19,8 @@ const ManifestRowSchema = Schema.Struct({
   at: CsvNumber,
   frameId: Schema.String,
   alertOutcome: Schema.Literals(["useful", "missed", ""] as const),
+  staffArrivalSeconds: CsvOptionalNumber,
+  outcomeWeight: CsvOptionalNumber,
 });
 
 const PredictionRowSchema = Schema.Struct({
@@ -40,6 +42,8 @@ const MANIFEST_COLUMNS = [
   "at",
   "frameId",
   "alertOutcome",
+  "staffArrivalSeconds",
+  "outcomeWeight",
 ] as const;
 
 const PREDICTION_COLUMNS = ["path", "class", "confidence"] as const;
@@ -101,8 +105,6 @@ export const parsePredictionsCsv = (text: string): ReadonlyArray<PredictionRow> 
   parseCsv(text, PREDICTION_COLUMNS, Schema.decodeUnknownOption(PredictionRowSchema));
 
 export const formatManifestCsv = (rows: ReadonlyArray<ManifestRow>): string => {
-  const body = rows.map((row) =>
-    MANIFEST_COLUMNS.map((name) => csvCell(row[name as keyof ManifestRow] ?? "")).join(","),
-  );
+  const body = rows.map((row) => MANIFEST_COLUMNS.map((name) => csvCell(row[name])).join(","));
   return `${[MANIFEST_HEADER, ...body].join("\n")}\n`;
 };

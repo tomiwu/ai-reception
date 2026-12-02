@@ -1,59 +1,44 @@
-import { Clock, Context, Effect, Layer, Option, Ref, Stream } from "effect";
+import { Clock, Context, Effect, Layer, Ref, Stream } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
-import { decideAlertOutcome, type OutcomeEvent } from "../core/alertOutcome.ts";
 import {
-  alertStartFromId,
-  defaultOutcomeWeightCurve,
-  type FeedbackAction,
-  type FeedbackOutcome,
-  type StoredFeedback,
-} from "../core/feedback.ts";
+  decideAlertOutcome,
+  type ExplicitAction,
+  type OutcomeDecision,
+  type OutcomeEvent,
+} from "../core/alertOutcome.ts";
 import { LabelStore } from "../label/LabelStore.ts";
-import { ReceptionStateService } from "./ReceptionStateService.ts";
-import type { ZoneChangeEvent } from "./ReceptionStateService.ts";
 import { AlertFrames } from "./AlertFrames.ts";
-import { VisitNotifyGate } from "./VisitNotifyGate.ts";
+import { ReceptionStateService, type ZoneChangeEvent } from "./ReceptionStateService.ts";
 
-type OpenOutcome = {
+type OpenAlert = {
   readonly alertId: string;
   readonly alertStartAt: number;
-  readonly eventsRef: Ref.Ref<Array<OutcomeEvent>>;
+  readonly events: ReadonlyArray<OutcomeEvent>;
 };
 
-const outcomeRecord = (
-  alertId: string,
-  frameIds: ReadonlyArray<string>,
-  at: number,
-  outcome: FeedbackOutcome,
-  staffArrivalSeconds: number | undefined,
-  outcomeWeight: number | undefined,
-): StoredFeedback => ({
-  alertId,
-  frameIds: [...frameIds],
-  action: "outcome",
-  source: "human_implicit",
-  channel: "service",
-  by: "service",
-  at,
-  outcome,
-  ...(staffArrivalSeconds === undefined ? {} : { staffArrivalSeconds }),
-  ...(outcomeWeight === undefined ? {} : { outcomeWeight }),
-});
-
+// The implicit outcome of the last alert (R25). One outcome for each alert.
 export class AlertOutcomeService extends Context.Service<
   AlertOutcomeService,
   {
-    readonly noteExplicit: (
-      alertId: string,
-      action: Exclude<FeedbackAction, "outcome">,
-    ) => Effect.Effect<void>;
+    readonly start: (alertId: string, waitSinceAt: number, alertAt: number) => Effect.Effect<void>;
+    readonly noteExplicit: (alertId: string, action: ExplicitAction) => Effect.Effect<void>;
   }
 >()("AlertOutcomeService") {}
+
+const eventsOf = ({ at, state }: ZoneChangeEvent): ReadonlyArray<OutcomeEvent> => [
+  {
+    kind: "occupancy",
+    at,
+    guest: state === "GUEST_WAITING" || state === "SERVING",
+    staff: state === "STAFF_ONLY" || state === "SERVING",
+  },
+  { kind: "state", at, state },
+];
 
 export const AlertOutcomeServiceLive: Layer.Layer<
   AlertOutcomeService,
   never,
-  SettingsConfig | LabelStore | AlertFrames | ReceptionStateService | VisitNotifyGate
+  SettingsConfig | LabelStore | AlertFrames | ReceptionStateService
 > = Layer.effect(
   AlertOutcomeService,
   Effect.gen(function* () {
@@ -61,169 +46,111 @@ export const AlertOutcomeServiceLive: Layer.Layer<
     const labelStore = yield* LabelStore;
     const alertFrames = yield* AlertFrames;
     const reception = yield* ReceptionStateService;
-    const visitGate = yield* VisitNotifyGate;
-    const openRef = yield* Ref.make<Option.Option<OpenOutcome>>(Option.none());
-    const windowMs = (settings.outcomeWindowSeconds ?? 300) * 1_000;
+    const scope = yield* Effect.scope;
+    const windowSeconds = settings.outcomeWindowSeconds ?? 300;
+    const windowMs = windowSeconds * 1_000;
     const weightCurve = {
-      ...defaultOutcomeWeightCurve(settings.outcomeWindowSeconds ?? 300),
+      windowSeconds,
       fullSeconds: settings.outcomeWeightFullSeconds ?? 60,
       minWeight: settings.outcomeWeightMin ?? 0.2,
     };
+    const openRef = yield* Ref.make<OpenAlert | undefined>(undefined);
 
-    const pushEvent = (open: OpenOutcome, event: OutcomeEvent) =>
-      Ref.update(open.eventsRef, (events) => [...events, event]);
-
-    const finalize = (alertId: string, eventsRef: Ref.Ref<Array<OutcomeEvent>>) =>
+    const save = (alertId: string, decision: OutcomeDecision) =>
       Effect.gen(function* () {
-        const alertStartAt = alertStartFromId(alertId);
-        if (alertStartAt === undefined) {
-          return;
-        }
-        const events = yield* Ref.get(eventsRef);
-        const frameIds = yield* alertFrames.takeFrameIds(alertId);
-        const at = yield* Clock.currentTimeMillis;
-        const decision = decideAlertOutcome({
-          alertStartAt,
-          windowMs,
-          weightCurve,
-          events: [...events, { kind: "window_end", at: alertStartAt + windowMs }],
-        });
         if (decision.tag === "pending" || decision.tag === "skipped") {
-          yield* alertFrames.clear(alertId);
           return;
         }
-        if (decision.tag === "useful") {
-          yield* labelStore.saveFeedback(
-            outcomeRecord(
-              alertId,
-              frameIds,
-              at,
-              "useful",
-              decision.staffArrivalSeconds,
-              decision.weight,
-            ),
-          );
-          for (const frameId of frameIds) {
-            yield* labelStore.saveHuman({
-              frameId,
-              zone: "guest",
-              verdict: "correct",
-              persons: 1,
-              by: "service",
-              source: "human_implicit",
-              channel: "service",
-              at,
-            });
-          }
-        } else {
-          const outcome: FeedbackOutcome = decision.tag === "missed" ? "missed" : "unknown";
-          yield* labelStore.saveFeedback(
-            outcomeRecord(alertId, frameIds, at, outcome, undefined, undefined),
-          );
-        }
-        yield* alertFrames.clear(alertId);
-      });
-
-    const shouldClose = (alertStartAt: number, events: ReadonlyArray<OutcomeEvent>) => {
-      const decision = decideAlertOutcome({
-        alertStartAt,
-        windowMs,
-        weightCurve,
-        events,
-      });
-      return decision.tag === "useful" || decision.tag === "missed" || decision.tag === "skipped";
-    };
-
-    const closeOpen = (extra?: OutcomeEvent) =>
-      Effect.gen(function* () {
-        const open = yield* Ref.get(openRef);
-        if (Option.isNone(open)) {
-          return;
-        }
-        if (extra !== undefined) {
-          yield* pushEvent(open.value, extra);
-        }
-        yield* finalize(open.value.alertId, open.value.eventsRef);
-        yield* Ref.set(openRef, Option.none());
-      });
-
-    const startForAlert = (alertId: string) =>
-      Effect.gen(function* () {
-        yield* closeOpen();
-        const alertStartAt = alertStartFromId(alertId);
-        if (alertStartAt === undefined) {
-          return;
-        }
-        const eventsRef = yield* Ref.make<Array<OutcomeEvent>>([]);
-        yield* Ref.set(openRef, Option.some({ alertId, alertStartAt, eventsRef }));
-      });
-
-    const onChange = (change: ZoneChangeEvent) =>
-      Effect.gen(function* () {
-        const open = yield* Ref.get(openRef);
-        if (Option.isNone(open)) {
-          return;
-        }
-        const snapshot = yield* reception.current;
-        yield* pushEvent(open.value, {
-          kind: "occupancy",
-          at: change.at,
-          guest: snapshot.guest,
-          staff: snapshot.staff,
-        });
-        yield* pushEvent(open.value, { kind: "state", at: change.at, state: change.state });
-        const events = yield* Ref.get(open.value.eventsRef);
-        const now = yield* Clock.currentTimeMillis;
-        if (shouldClose(open.value.alertStartAt, events)) {
-          yield* closeOpen();
-          return;
-        }
-        if (now >= open.value.alertStartAt + windowMs) {
-          yield* closeOpen();
-        }
-      });
-
-    yield* Stream.runForEach(reception.changes, onChange).pipe(Effect.forkChild);
-
-    yield* Effect.forever(
-      Effect.gen(function* () {
-        const state = yield* Ref.get(visitGate);
-        const alertId =
-          state._tag === "Waiting" || state._tag === "Leaving" ? state.visitId : undefined;
-        const open = yield* Ref.get(openRef);
-        if (alertId !== undefined && Option.isNone(open)) {
-          yield* startForAlert(alertId);
-        }
-        if (alertId === undefined && Option.isSome(open)) {
-          yield* closeOpen();
-        }
-        const now = yield* Clock.currentTimeMillis;
-        if (Option.isSome(open) && now >= open.value.alertStartAt + windowMs) {
-          yield* closeOpen();
-        }
-        yield* Effect.sleep("250 millis");
-      }),
-    ).pipe(Effect.forkChild);
-
-    const noteExplicit = (alertId: string, action: Exclude<FeedbackAction, "outcome">) =>
-      Effect.gen(function* () {
-        const open = yield* Ref.get(openRef);
-        if (Option.isNone(open) || open.value.alertId !== alertId) {
-          return;
-        }
+        const frameIds = yield* alertFrames.frameIds(alertId);
         const at = yield* Clock.currentTimeMillis;
-        yield* pushEvent(open.value, { kind: "explicit", at, action });
-        const events = yield* Ref.get(open.value.eventsRef);
-        if (shouldClose(open.value.alertStartAt, events)) {
-          yield* closeOpen();
+        yield* labelStore.saveFeedback({
+          alertId,
+          frameIds,
+          action: "outcome",
+          source: "human_implicit",
+          channel: "service",
+          by: "service",
+          at,
+          outcome: decision.tag,
+          ...(decision.tag === "useful"
+            ? { staffArrivalSeconds: decision.staffArrivalSeconds, outcomeWeight: decision.weight }
+            : {}),
+        });
+        if (decision.tag !== "useful") {
+          return;
+        }
+        for (const frameId of frameIds) {
+          yield* labelStore.saveHuman({
+            frameId,
+            zone: "guest",
+            verdict: "correct",
+            persons: 1,
+            by: "service",
+            source: "human_implicit",
+            channel: "service",
+            at,
+          });
         }
       });
 
-    return { noteExplicit };
+    // Adds events to the open alert. The first final decision closes the alert.
+    const add = (events: ReadonlyArray<OutcomeEvent>, alertId?: string) =>
+      Effect.gen(function* () {
+        const closed = yield* Ref.modify(
+          openRef,
+          (
+            open,
+          ): readonly [readonly [string, OutcomeDecision] | undefined, OpenAlert | undefined] => {
+            if (open === undefined || (alertId !== undefined && alertId !== open.alertId)) {
+              return [undefined, open];
+            }
+            const next = { ...open, events: [...open.events, ...events] };
+            const decision = decideAlertOutcome({
+              alertStartAt: open.alertStartAt,
+              windowMs,
+              weightCurve,
+              events: next.events,
+            });
+            return decision.tag === "pending"
+              ? [undefined, next]
+              : [[open.alertId, decision], undefined];
+          },
+        );
+        if (closed !== undefined) {
+          yield* save(...closed);
+        }
+      });
+
+    yield* Stream.runForEach(reception.changes, (change) => add(eventsOf(change))).pipe(
+      Effect.forkScoped,
+    );
+
+    const start = (alertId: string, waitSinceAt: number, alertAt: number) =>
+      Effect.gen(function* () {
+        yield* alertFrames.markAlert(alertId, waitSinceAt, alertAt);
+        // A new alert ends the window of the last alert.
+        const last = yield* Ref.getAndSet(openRef, { alertId, alertStartAt: alertAt, events: [] });
+        if (last !== undefined) {
+          yield* save(last.alertId, { tag: "unknown" });
+        }
+        const now = yield* Clock.currentTimeMillis;
+        const windowEnd = alertAt + windowMs;
+        yield* Effect.sleep(Math.max(0, windowEnd - now)).pipe(
+          Effect.andThen(add([{ kind: "window_end", at: windowEnd }], alertId)),
+          Effect.forkIn(scope),
+        );
+      });
+
+    const noteExplicit = (alertId: string, action: ExplicitAction) =>
+      Effect.flatMap(Clock.currentTimeMillis, (at) =>
+        add([{ kind: "explicit", at, action }], alertId),
+      );
+
+    return { start, noteExplicit };
   }),
 );
 
 export const AlertOutcomeServiceNoop: Layer.Layer<AlertOutcomeService> = Layer.succeed(
   AlertOutcomeService,
-  { noteExplicit: () => Effect.void },
+  { start: () => Effect.void, noteExplicit: () => Effect.void },
 );

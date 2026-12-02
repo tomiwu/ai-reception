@@ -9,12 +9,12 @@ import {
 import { Notifier } from "../notify/Notifier.ts";
 import { Review } from "../notify/Review.ts";
 import type { TelegramError } from "../notify/TelegramClient.ts";
-import { ActiveVisit, Updates } from "../notify/Updates.ts";
+import { ActiveVisit, type ButtonTap, Updates } from "../notify/Updates.ts";
 import type { NotifierEditKind } from "../notify/Visit.ts";
 import { ClientApiEvents } from "../web/api/ClientApiEvents.ts";
 import { ClientFeedback } from "../web/api/ClientFeedback.ts";
 import { FeedbackSink } from "../web/api/FeedbackSink.ts";
-import { AlertFrames } from "./AlertFrames.ts";
+import { AlertOutcomeService } from "./AlertOutcomeService.ts";
 import { type CameraSignal, commandStream, runVisitMachine } from "./VisitMachine.ts";
 import { VisitNotifyGate } from "./VisitNotifyGate.ts";
 
@@ -40,12 +40,11 @@ const handleCommand = (
   notifyGate: Ref.Ref<VisitState>,
   waitMs: number,
   clientApi: ClientApiEvents["Service"] | undefined,
+  outcome: AlertOutcomeService["Service"] | undefined,
 ) =>
   Effect.gen(function* () {
     const notifier = yield* Notifier;
     const review = yield* Review;
-    const alertFrames = Option.getOrUndefined(yield* Effect.serviceOption(AlertFrames));
-    const feedbackSink = Option.getOrUndefined(yield* Effect.serviceOption(FeedbackSink));
     const now = yield* Clock.currentTimeMillis;
 
     if (command._tag === "SendReminder") {
@@ -73,8 +72,8 @@ const handleCommand = (
       // The alert feedback buttons label that frame.
       const waitSinceAt = command.startedAt - waitMs;
       yield* review.registerAlertFrame(command.visitId, String(waitSinceAt));
-      if (alertFrames !== undefined) {
-        yield* alertFrames.startCollecting(command.visitId, waitSinceAt, command.startedAt);
+      if (outcome !== undefined) {
+        yield* outcome.start(command.visitId, waitSinceAt, command.startedAt);
       }
       yield* runNotify(
         notifier.sendWait({
@@ -108,15 +107,6 @@ const handleCommand = (
             ? { _tag: "CameraUnavailable" }
             : { _tag: "GuestLeft", waitedSeconds };
     yield* runNotify(notifier.edit(visit, editKind));
-    if (command.kind === "coming" && feedbackSink !== undefined) {
-      yield* feedbackSink.record({
-        alertId: command.visitId,
-        action: "coming",
-        channel: "telegram",
-        by: command.by ?? "staff",
-        at: now,
-      });
-    }
     if (command.kind === "left") {
       yield* Ref.set(activeVisit, Option.none());
       yield* Ref.update(startedAtRef, (items) => {
@@ -129,20 +119,31 @@ const handleCommand = (
 
 export const runReception = (
   options: ReceptionOptions,
-): Effect.Effect<
-  void,
-  never,
-  ActiveVisit | AlertFrames | FeedbackSink | Notifier | Review | Updates | VisitNotifyGate
-> =>
+): Effect.Effect<void, never, ActiveVisit | Notifier | Review | Updates | VisitNotifyGate> =>
   Effect.gen(function* () {
     const commandQueue = yield* Queue.bounded<Command>(64);
     const updates = yield* Updates;
     const activeVisit = yield* ActiveVisit;
     const notifyGate = yield* VisitNotifyGate;
     const startedAtRef = yield* Ref.make(new Map<string, number>());
-    // The client API is optional. Tests of the visit flow run without it.
+    // The client API and the feedback services are optional. Tests of the visit flow run without them.
     const clientApi = Option.getOrUndefined(yield* Effect.serviceOption(ClientApiEvents));
     const barFeedback = Option.getOrUndefined(yield* Effect.serviceOption(ClientFeedback));
+    const outcome = Option.getOrUndefined(yield* Effect.serviceOption(AlertOutcomeService));
+    const feedbackSink = Option.getOrUndefined(yield* Effect.serviceOption(FeedbackSink));
+    // Each "I am coming" tap in Telegram is an alert answer.
+    const recordTap = (tap: ButtonTap) =>
+      feedbackSink === undefined
+        ? Effect.void
+        : Effect.flatMap(Clock.currentTimeMillis, (at) =>
+            feedbackSink.record({
+              alertId: tap.visitId,
+              action: "coming",
+              channel: "telegram",
+              by: tap.from,
+              at,
+            }),
+          );
 
     yield* updates.run.pipe(Effect.forkChild);
     yield* commandStream(commandQueue).pipe(
@@ -154,6 +155,7 @@ export const runReception = (
           notifyGate,
           options.settings.waitMs,
           clientApi,
+          outcome,
         ),
       ),
       Effect.forkChild,
@@ -165,6 +167,7 @@ export const runReception = (
         occupancy: options.occupancy,
         acknowledges: Stream.merge(
           updates.taps.pipe(
+            Stream.tap(recordTap),
             Stream.map((tap) => ({
               visitId: tap.visitId,
               by: tap.from,

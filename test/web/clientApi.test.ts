@@ -20,7 +20,6 @@ import {
   Stream,
 } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
-import { AlertFramesNoop } from "../../src/app/AlertFrames.ts";
 import { runReception } from "../../src/app/reception.ts";
 import { ReceptionStateServiceLive } from "../../src/app/ReceptionStateService.ts";
 import { visitSettingsFrom } from "../../src/app/service.ts";
@@ -116,7 +115,6 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
     LatestFrameLive,
     ClientApiEventsLive,
     ClientFeedbackLive,
-    AlertFramesNoop,
     FeedbackSinkLogLive,
     NotifierTestLive,
     ReviewNoop,
@@ -414,8 +412,9 @@ describe("client API", () => {
           expect(eventsOf(sse, "alert")).toHaveLength(2);
           expect(eventsOf(sse, "alert-end")).toHaveLength(1);
 
-          const presses = logs.filter((line) => line.includes("bar_app_feedback"));
+          const presses = logs.filter((line) => line.includes("alert_feedback"));
           expect(presses).toHaveLength(1);
+          expect(presses[0]).toContain("bar_app");
           // The request log works, and no log line has the token (T10).
           expect(logs.some((line) => line.includes("/api/v1/alerts/"))).toBe(true);
           expect(logs.filter((line) => line.includes(clientToken))).toEqual([]);
