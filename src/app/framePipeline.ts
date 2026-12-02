@@ -1,14 +1,18 @@
-import { Effect, Option, Ref, Stream } from "effect";
-import { type Settings, SettingsConfig } from "../config/Config.ts";
-import { LatestFrame } from "../frames/LatestFrame.ts";
+import { Clock, Effect, Option, Ref, Stream } from "effect";
+import { type Settings, SettingsConfig, usesLocalShadow } from "../config/Config.ts";
 import { configuredZones } from "../core/zones.ts";
 import type { Frame, FrameSourceError } from "../frames/FrameSource.ts";
-import { ImageOps } from "../frames/ImageOps.ts";
+import { ImageOps, type ZoneCrop } from "../frames/ImageOps.ts";
+import { LatestFrame } from "../frames/LatestFrame.ts";
 import { GatedLabeler } from "../label/GatedLabeler.ts";
 import { LabelStore } from "../label/LabelStore.ts";
+import { LocalClassifier } from "../label/LocalClassifier.ts";
+import { ShadowStore } from "../label/ShadowStore.ts";
 import { Review } from "../notify/Review.ts";
 import { AlertFrames } from "./AlertFrames.ts";
 import { ReceptionStateService } from "./ReceptionStateService.ts";
+
+const LOCAL_WARN_MS = 60_000;
 
 // One crop for each zone in the settings.
 export const cropZones = (settings: Settings, frame: Frame) =>
@@ -39,6 +43,30 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
     const review = yield* Review;
     const latestFrame = yield* LatestFrame;
     const alertFrames = Option.getOrUndefined(yield* Effect.serviceOption(AlertFrames));
+    const localClassifier = yield* LocalClassifier;
+    const shadowStore = yield* ShadowStore;
+    const shadowMode = usesLocalShadow(settings.localMode);
+    const lastLocalWarnAt = yield* Ref.make<number | undefined>(undefined);
+
+    // A skip is already logged. Other local errors log once per minute.
+    const localLabels = (crops: ReadonlyArray<ZoneCrop>) =>
+      localClassifier.label(crops).pipe(
+        Effect.catchTag("LocalClassifierError", (error) =>
+          Effect.gen(function* () {
+            if (error.logged === true) {
+              return undefined;
+            }
+            const now = yield* Clock.currentTimeMillis;
+            const last = yield* Ref.get(lastLocalWarnAt);
+            if (last !== undefined && now - last < LOCAL_WARN_MS) {
+              return undefined;
+            }
+            yield* Ref.set(lastLocalWarnAt, now);
+            yield* Effect.logWarning({ event: "local_classifier_failed", reason: error.reason });
+            return undefined;
+          }),
+        ),
+      );
 
     const storeZones =
       settings.staffZone === undefined
@@ -62,8 +90,19 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
         });
         // The gated labeler can give old labels again. The frame time moves the debounce on.
         yield* reception.observe(labels.map((label) => ({ ...label, at: frame.at })));
-        const { recentChanges } = yield* reception.current;
-        const change = recentChanges.find((event) => event.at === frame.at);
+        const snapshot = yield* reception.current;
+        if (shadowMode) {
+          const local = yield* localLabels(crops);
+          yield* shadowStore.save({
+            frameId: String(frame.at),
+            at: frame.at,
+            receptionState: snapshot.state,
+            llm: labels,
+            local,
+            filter: outcome.filter,
+          });
+        }
+        const change = snapshot.recentChanges.find((event) => event.at === frame.at);
         yield* review.consider({
           frame,
           labels,

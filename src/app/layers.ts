@@ -1,25 +1,27 @@
 import { Effect, Layer, Option, Ref } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { SettingsConfig } from "../config/Config.ts";
+import { SettingsConfig, usesLocalShadow } from "../config/Config.ts";
 import { makeDahuaSnapshotSource } from "../frames/dahua/DahuaSnapshotSource.ts";
 import { FrameStreamStatusLive } from "../frames/FrameStreamStatus.ts";
-import { LatestFrameLive } from "../frames/LatestFrame.ts";
 import { ImageOpsLive } from "../frames/ImageOps.ts";
+import { LatestFrameLive } from "../frames/LatestFrame.ts";
 import { GatedLabelerLive } from "../label/GatedLabeler.ts";
-import { LabelStoreLive } from "../label/LabelStore.ts";
 import { GeminiLabelerLive } from "../label/gemini/GeminiLabeler.ts";
 import type { Labeler } from "../label/Labeler.ts";
-import { makeOnnxPersonDetector } from "../label/OnnxPersonDetector.ts";
+import { LabelStoreLive } from "../label/LabelStore.ts";
 import { type LlmUsage, LlmUsageLive } from "../label/LlmUsage.ts";
+import { LocalClassifierNoop, makeLocalClassifier } from "../label/LocalClassifier.ts";
+import { makeOnnxPersonDetector } from "../label/OnnxPersonDetector.ts";
+import { ShadowStoreLive } from "../label/ShadowStore.ts";
 import { NotifierLive } from "../notify/Notifier.ts";
 import { ReviewLive } from "../notify/Review.ts";
 import { makeTelegramClientLayer } from "../notify/TelegramClient.ts";
 import { ActiveVisit, UpdatesLive } from "../notify/Updates.ts";
 import { ClientApiEventsLive } from "../web/api/ClientApiEvents.ts";
 import { ClientFeedbackLive } from "../web/api/ClientFeedback.ts";
+import { FeedbackSinkLive, FeedbackSinkLogLive } from "../web/api/FeedbackSink.ts";
 import { AlertFramesLive } from "./AlertFrames.ts";
 import { AlertOutcomeServiceLive, AlertOutcomeServiceNoop } from "./AlertOutcomeService.ts";
-import { FeedbackSinkLive, FeedbackSinkLogLive } from "../web/api/FeedbackSink.ts";
 import { ReceptionStateServiceLive } from "./ReceptionStateService.ts";
 import { VisitNotifyGateLive } from "./VisitNotifyGate.ts";
 
@@ -65,12 +67,19 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
       return FeedbackSinkLive.pipe(Layer.provideMerge(outcome), Layer.provide(LabelStoreLive));
     }),
   );
+  const localClassifierLayer = Layer.unwrap(
+    Effect.map(SettingsConfig, (settings) =>
+      usesLocalShadow(settings.localMode) ? makeLocalClassifier() : LocalClassifierNoop,
+    ),
+  );
   return Layer.mergeAll(
     ImageOpsLive,
     LabelStoreLive,
+    ShadowStoreLive,
     LatestFrameLive,
     FrameStreamStatusLive,
     frameSourceLayer,
+    localClassifierLayer,
     GatedLabelerLive.pipe(
       Layer.provide(
         Layer.mergeAll(options.labelerLayer ?? GeminiLabelerLive, makeOnnxPersonDetector()),
