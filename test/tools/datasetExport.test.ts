@@ -74,6 +74,7 @@ const exportOptions = (outDir: string): ExportCliOptions => ({
   outDir,
   seed: 11,
   blockMs: 60_000,
+  classScheme: "binary",
   selection: {
     zones: new Set(["guest"]),
     fromAt: undefined,
@@ -249,6 +250,7 @@ describe("dataset export arguments", () => {
       outDir: "/tmp/out",
       seed: 7,
       blockMs: 300_000,
+      classScheme: "binary",
       selection: {
         zones: new Set(["staff"]),
         fromAt: Date.UTC(2026, 10, 1),
@@ -261,12 +263,26 @@ describe("dataset export arguments", () => {
     });
   });
 
+  it("parses count class export", () => {
+    const options = parseExportArgs(["--out", "x", "--classes", "0,1,2+"]);
+    expect(options).toEqual({
+      outDir: "x",
+      seed: 42,
+      blockMs: 600_000,
+      classScheme: "count",
+      selection: expect.objectContaining({
+        zones: new Set(["guest", "staff"]),
+      }),
+    });
+  });
+
   it("uses the defaults", () => {
     const options = parseExportArgs(["--out", "x", "--no-include-implicit"]);
     expect(options).toEqual({
       outDir: "x",
       seed: 42,
       blockMs: 600_000,
+      classScheme: "binary",
       selection: expect.objectContaining({
         zones: new Set(["guest", "staff"]),
         fromAt: undefined,
@@ -287,6 +303,9 @@ describe("dataset export arguments", () => {
     );
     expect(parseExportArgs(["--out", "x", "--seed", "abc", "--zones", "lobby"])).toBe(
       "bad value for --seed: abc\nbad value for --zones: lobby",
+    );
+    expect(parseExportArgs(["--out", "x", "--classes", "empty,person"])).toBe(
+      "bad value for --classes: empty,person",
     );
   });
 });
