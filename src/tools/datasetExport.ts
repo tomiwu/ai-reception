@@ -1,77 +1,34 @@
-import { copyFile, link, mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { copyFile, link, mkdir, readdir } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { Console, Effect } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
-import { buildManifestRows } from "../core/dataset/build.ts";
-import { exportCropsForFrame, mergedLabelsForFrame } from "../core/dataset/frame.ts";
-import type { FrameExportRecord } from "../core/dataset/frame.ts";
-import { alertOutcomeByFrame, parseFeedbackJsonl } from "../core/dataset/feedback.ts";
+import { buildManifestRows, exportFileName } from "../core/dataset/build.ts";
+import { alertOutcomeByFrame } from "../core/dataset/feedback.ts";
+import { exportCropsForFrame } from "../core/dataset/frame.ts";
 import { formatManifestCsv } from "../core/dataset/manifestCsv.ts";
 import { DEFAULT_BLOCK_MS, DEFAULT_SPLIT_SEED } from "../core/dataset/split.ts";
 import { buildSummary } from "../core/dataset/summary.ts";
-import type { ExportCropInput, ExportSelection } from "../core/dataset/types.ts";
-import { utcDayKey } from "../core/utcDay.ts";
+import type { ExportCropInput, ExportSelection, ManifestRow } from "../core/dataset/types.ts";
+import { utcDayKey, utcDayStart } from "../core/utcDay.ts";
 import type { Zone } from "../core/zones.ts";
-import { runEntry } from "../entry.ts";
 import { LabelStoreWriteError, labelStoreFs, readLabelDirectory } from "../label/LabelStore.ts";
+import { isDirectRun, readArg, runTool } from "./cli.ts";
 
 export type ExportCliOptions = {
   readonly outDir: string;
-  readonly fromDay: string | undefined;
-  readonly toDay: string | undefined;
-  readonly zones: ReadonlySet<Zone>;
-  readonly humanOnly: boolean;
-  readonly includeReused: boolean;
-  readonly includeImplicitTrain: boolean;
-  readonly includeImplicitVal: boolean;
   readonly seed: number;
   readonly blockMs: number;
+  readonly selection: Omit<ExportSelection, "minConfidence">;
 };
 
-const dayStartMs = (day: string): number | undefined => {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
-  if (match === null) {
-    return undefined;
-  }
-  const year = match[1];
-  const month = match[2];
-  const dayNum = match[3];
-  if (year === undefined || month === undefined || dayNum === undefined) {
-    return undefined;
-  }
-  return Date.UTC(Number(year), Number(month) - 1, Number(dayNum));
-};
-
-const dayEndMs = (day: string): number | undefined => {
-  const start = dayStartMs(day);
-  if (start === undefined) {
-    return undefined;
-  }
-  return start + 86_400_000 - 1;
-};
-
-const inDayRange = (
-  day: string,
-  fromDay: string | undefined,
-  toDay: string | undefined,
-): boolean => {
-  if (fromDay !== undefined && day < fromDay) {
-    return false;
-  }
-  if (toDay !== undefined && day > toDay) {
-    return false;
-  }
-  return true;
-};
+const DAY_MS = 86_400_000;
 
 const toWriteError = (error: unknown) =>
-  new LabelStoreWriteError({
-    reason: error instanceof Error ? error.message : String(error),
-  });
+  new LabelStoreWriteError({ reason: error instanceof Error ? error.message : String(error) });
 
+// A hard link when the data set is on the same disk, else a copy.
 const linkOrCopy = async (source: string, target: string) => {
-  await mkdir(join(target, ".."), { recursive: true });
+  await mkdir(dirname(target), { recursive: true });
   try {
     await link(source, target);
   } catch {
@@ -79,155 +36,145 @@ const linkOrCopy = async (source: string, target: string) => {
   }
 };
 
+// Old files from an earlier export with another seed would put one crop in two splits.
+const requireEmptyDir = (dir: string) =>
+  Effect.promise(() => readdir(dir).catch((): ReadonlyArray<string> => [])).pipe(
+    Effect.filterOrFail(
+      (names) => names.length === 0,
+      () => new LabelStoreWriteError({ reason: `out folder is not empty: ${dir}` }),
+    ),
+  );
+
+const readCrops = (dataDir: string) =>
+  Effect.gen(function* () {
+    const crops: Array<ExportCropInput> = [];
+    for (const day of yield* readLabelDirectory(dataDir)) {
+      if (day.frames === undefined || day.human === undefined) {
+        yield* Effect.logWarning({ event: "dataset_export_bad_day", day: day.day });
+        continue;
+      }
+      const feedback = yield* labelStoreFs.readText(join(dataDir, day.day, "feedback.jsonl"));
+      const outcomes = alertOutcomeByFrame(feedback);
+      for (const frame of day.frames) {
+        crops.push(...exportCropsForFrame(frame, day.human, outcomes.get(frame.frameId)));
+      }
+    }
+    return crops;
+  });
+
 export const runDatasetExport = (
   options: ExportCliOptions,
-): Effect.Effect<void, never, SettingsConfig> =>
+): Effect.Effect<void, LabelStoreWriteError, SettingsConfig> =>
   Effect.gen(function* () {
     const settings = yield* SettingsConfig;
     const dataDir = settings.dataDir ?? "./data";
-    const minConfidence = settings.minConfidence ?? 0.5;
-    const days = yield* readLabelDirectory(dataDir);
-    const selection: ExportSelection = {
-      zones: options.zones,
-      fromAt: options.fromDay === undefined ? undefined : dayStartMs(options.fromDay),
-      toAt: options.toDay === undefined ? undefined : dayEndMs(options.toDay),
-      minConfidence,
-      humanOnly: options.humanOnly,
-      includeReused: options.includeReused,
-      includeImplicitTrain: options.includeImplicitTrain,
-      includeImplicitVal: options.includeImplicitVal,
-    };
+    const selection = { ...options.selection, minConfidence: settings.minConfidence ?? 0.5 };
+    yield* requireEmptyDir(options.outDir);
+    const crops = yield* readCrops(dataDir);
 
-    const crops: Array<ExportCropInput> = [];
-    for (const day of days) {
-      if (!inDayRange(day.day, options.fromDay, options.toDay)) {
-        continue;
-      }
-      if (day.frames === undefined || day.human === undefined) {
-        continue;
-      }
-      const folder = join(dataDir, day.day);
-      const feedbackText = yield* labelStoreFs.readText(join(folder, "feedback.jsonl"));
-      const outcomes = alertOutcomeByFrame(parseFeedbackJsonl(feedbackText));
-      for (const frame of day.frames) {
-        const exportFrame: FrameExportRecord = {
-          frameId: frame.frameId,
-          at: frame.at,
-          crops: frame.crops,
-          llmLabels: frame.labels,
-        };
-        const merged = mergedLabelsForFrame(exportFrame, day.human);
-        crops.push(...exportCropsForFrame(exportFrame, merged, outcomes.get(frame.frameId)));
-      }
-    }
-
-    const manifestRows = buildManifestRows(crops, selection, options.seed, options.blockMs);
-    const summary = buildSummary(manifestRows);
-    yield* Effect.tryPromise({
-      try: () => mkdir(options.outDir, { recursive: true }),
-      catch: toWriteError,
-    });
-
-    for (const row of manifestRows) {
-      const dayFolder = join(dataDir, utcDayKey(row.at));
-      const source = join(dayFolder, "crops", `${row.frameId}-${row.zone}.jpg`);
-      const target = join(options.outDir, row.path);
-      yield* Effect.tryPromise({
-        try: () => linkOrCopy(source, target),
+    const rows: Array<ManifestRow> = [];
+    for (const row of buildManifestRows(crops, selection, options.seed, options.blockMs)) {
+      const source = join(
+        dataDir,
+        utcDayKey(row.at),
+        "crops",
+        exportFileName(row.frameId, row.zone),
+      );
+      const copied = yield* Effect.tryPromise({
+        try: () => linkOrCopy(source, join(options.outDir, row.path)),
         catch: toWriteError,
       }).pipe(
+        Effect.as(true),
         Effect.catch(() =>
           Effect.logWarning({
             event: "dataset_export_missing_crop",
             frameId: row.frameId,
             zone: row.zone,
-          }),
+          }).pipe(Effect.as(false)),
         ),
       );
+      if (copied) {
+        rows.push(row);
+      }
     }
 
-    const manifestPath = join(options.outDir, "manifest.csv");
-    const summaryPath = join(options.outDir, "summary.json");
-    yield* Effect.tryPromise({
-      try: async () => {
-        await writeFile(manifestPath, formatManifestCsv(manifestRows), "utf8");
-        await writeFile(
-          summaryPath,
-          `${JSON.stringify({ ...summary, seed: options.seed, blockMs: options.blockMs }, null, 2)}\n`,
-          "utf8",
-        );
-      },
-      catch: toWriteError,
-    });
-
-    yield* Console.log(
-      `dataset export: rows ${manifestRows.length} out ${options.outDir} manifest ${manifestPath}`,
+    const summary = { ...buildSummary(rows), seed: options.seed, blockMs: options.blockMs };
+    yield* labelStoreFs.writeText(join(options.outDir, "manifest.csv"), formatManifestCsv(rows));
+    yield* labelStoreFs.writeText(
+      join(options.outDir, "summary.json"),
+      `${JSON.stringify(summary, null, 2)}\n`,
     );
-  }).pipe(
-    Effect.catchTag("LabelStoreWriteError", (error) =>
-      Console.error(`dataset export failed: ${error.reason}`),
-    ),
-  );
+    yield* Console.log(`dataset export: rows ${rows.length} out ${options.outDir}`);
+  });
 
-const readArg = (args: ReadonlyArray<string>, name: string): string | undefined => {
-  const index = args.indexOf(name);
-  if (index < 0) {
-    return undefined;
-  }
-  return args[index + 1];
-};
+const ALL_ZONES: ReadonlySet<Zone> = new Set(["guest", "staff"]);
 
-const parseZones = (value: string | undefined): ReadonlySet<Zone> => {
-  if (value === undefined) {
-    return new Set(["guest", "staff"]);
-  }
-  const zones = value
-    .split(",")
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-  const set = new Set<Zone>();
-  for (const zone of zones) {
-    if (zone === "guest" || zone === "staff") {
-      set.add(zone);
+const parseZones = (text: string): ReadonlySet<Zone> | undefined => {
+  const zones = new Set<Zone>();
+  for (const part of text.split(",")) {
+    const zone = part.trim();
+    if (zone !== "guest" && zone !== "staff") {
+      return undefined;
     }
+    zones.add(zone);
   }
-  return set.size === 0 ? new Set(["guest", "staff"]) : set;
+  return zones;
 };
 
-const parseCli = (args: ReadonlyArray<string>): ExportCliOptions | undefined => {
+const positive = (text: string): number | undefined => {
+  const value = Number(text);
+  return Number.isFinite(value) && value > 0 ? value : undefined;
+};
+
+const integer = (text: string): number | undefined => {
+  const value = Number(text);
+  return text.trim().length > 0 && Number.isSafeInteger(value) ? value : undefined;
+};
+
+// Gives the options, or the error text for a missing or bad argument.
+export const parseExportArgs = (args: ReadonlyArray<string>): ExportCliOptions | string => {
+  const errors: Array<string> = [];
+  const optional = <A>(name: string, parse: (text: string) => A | undefined): A | undefined => {
+    const text = readArg(args, name);
+    const value = text === undefined ? undefined : parse(text);
+    if (text !== undefined && value === undefined) {
+      errors.push(`bad value for ${name}: ${text}`);
+    }
+    return value;
+  };
   const outDir = readArg(args, "--out");
   if (outDir === undefined) {
-    return undefined;
+    errors.push("missing --out <dir>");
   }
-  const seedText = readArg(args, "--seed");
-  const seed = seedText === undefined ? DEFAULT_SPLIT_SEED : Number(seedText);
-  const blockText = readArg(args, "--block-minutes");
-  const blockMs = blockText === undefined ? DEFAULT_BLOCK_MS : Number(blockText) * 60 * 1_000;
+  const fromAt = optional("--from", utcDayStart);
+  const toDayStart = optional("--to", utcDayStart);
+  const seed = optional("--seed", integer) ?? DEFAULT_SPLIT_SEED;
+  const blockMinutes = optional("--block-minutes", positive);
+  const zones = optional("--zones", parseZones) ?? ALL_ZONES;
+  if (outDir === undefined || errors.length > 0) {
+    return errors.join("\n");
+  }
   return {
     outDir,
-    fromDay: readArg(args, "--from"),
-    toDay: readArg(args, "--to"),
-    zones: parseZones(readArg(args, "--zones")),
-    humanOnly: args.includes("--human-only"),
-    includeReused: args.includes("--include-reused"),
-    includeImplicitTrain: !args.includes("--no-include-implicit"),
-    includeImplicitVal: args.includes("--include-implicit"),
-    seed: Number.isFinite(seed) ? seed : DEFAULT_SPLIT_SEED,
-    blockMs: Number.isFinite(blockMs) ? blockMs : DEFAULT_BLOCK_MS,
+    seed,
+    blockMs: blockMinutes === undefined ? DEFAULT_BLOCK_MS : blockMinutes * 60_000,
+    selection: {
+      zones,
+      fromAt,
+      toAt: toDayStart === undefined ? undefined : toDayStart + DAY_MS - 1,
+      humanOnly: args.includes("--human-only"),
+      includeReused: args.includes("--include-reused"),
+      includeImplicitTrain: !args.includes("--no-include-implicit"),
+      includeImplicitVal: args.includes("--include-implicit"),
+    },
   };
 };
 
-const isDirectRun =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
-
-if (isDirectRun) {
-  const options = parseCli(process.argv.slice(2));
-  if (options === undefined) {
-    process.stderr.write(
-      "usage: dataset:export -- --out <dir> [--from YYYY-MM-DD] [--to YYYY-MM-DD]\n",
-    );
-    process.exitCode = 1;
-  } else {
-    runEntry(runDatasetExport(options));
-  }
+if (isDirectRun(import.meta.url)) {
+  runTool(
+    "dataset:export",
+    "dataset:export -- --out <dir> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--zones guest,staff] [--human-only] [--include-reused] [--include-implicit | --no-include-implicit] [--seed <int>] [--block-minutes <n>]",
+    parseExportArgs(process.argv.slice(2)),
+    runDatasetExport,
+  );
 }

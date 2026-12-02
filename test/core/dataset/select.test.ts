@@ -17,7 +17,6 @@ const crop = (overrides: Partial<ExportCropInput>): ExportCropInput => ({
   frameId: "1",
   at: 150,
   zone: "guest",
-  cropRel: "crops/1-guest.jpg",
   mergedPersons: 1,
   labelSource: "llm",
   llmPersons: 1,

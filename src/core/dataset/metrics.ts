@@ -22,132 +22,93 @@ export type ComparedRow = {
   readonly confidence: number;
 };
 
-const emptyConfusion = (): ConfusionCounts => ({ tp: 0, fp: 0, tn: 0, fn: 0 });
-
-export const addPair = (counts: ConfusionCounts, truth: DatasetClass, pred: DatasetClass) => {
-  const positive = truth === "person";
-  const predicted = pred === "person";
-  if (positive && predicted) {
-    return { ...counts, tp: counts.tp + 1 };
-  }
-  if (!positive && predicted) {
-    return { ...counts, fp: counts.fp + 1 };
-  }
-  if (positive && !predicted) {
-    return { ...counts, fn: counts.fn + 1 };
-  }
-  return { ...counts, tn: counts.tn + 1 };
+export type ThresholdRow = {
+  readonly threshold: number;
+  readonly count: number;
+  readonly accuracy: number;
 };
 
-export const metricsForPerson = (confusion: ConfusionCounts): ClassMetrics => {
-  const total = confusion.tp + confusion.fp + confusion.tn + confusion.fn;
-  const accuracy = total === 0 ? 0 : (confusion.tp + confusion.tn) / total;
-  const precisionDenom = confusion.tp + confusion.fp;
-  const recallDenom = confusion.tp + confusion.fn;
-  const precision = precisionDenom === 0 ? 0 : confusion.tp / precisionDenom;
-  const recall = recallDenom === 0 ? 0 : confusion.tp / recallDenom;
-  const f1Denom = precision + recall;
-  const f1 = f1Denom === 0 ? 0 : (2 * precision * recall) / f1Denom;
-  return { accuracy, precision, recall, f1, confusion };
+type Prediction = { readonly class: DatasetClass; readonly confidence: number };
+
+export const DEFAULT_THRESHOLDS: ReadonlyArray<number> = [0.5, 0.6, 0.7, 0.8, 0.9, 0.95];
+
+const ratio = (part: number, whole: number): number => (whole === 0 ? 0 : part / whole);
+
+const humanTruth =
+  (truth: TruthMode) =>
+  (row: ManifestRow): DatasetClass | undefined =>
+    row.labelSource === "human_explicit" ||
+    (truth === "human" && row.labelSource === "human_implicit")
+      ? row.class
+      : undefined;
+
+const llmPrediction = (row: ManifestRow): Prediction | undefined =>
+  row.llmPersons === "" || row.llmConfidence === ""
+    ? undefined
+    : { class: personsToClass(row.llmPersons), confidence: row.llmConfidence };
+
+const modelPrediction = (predictions: ReadonlyArray<PredictionRow>) => {
+  const byPath = new Map(predictions.map((row) => [row.path, row]));
+  return (row: ManifestRow): Prediction | undefined => byPath.get(row.path);
 };
 
-export const isGroundTruthRow = (row: ManifestRow, truth: TruthMode): boolean => {
-  if (truth === "explicit") {
-    return row.labelSource === "human_explicit";
-  }
-  return row.labelSource === "human_explicit" || row.labelSource === "human_implicit";
-};
+// Rows without a reference class or without a prediction are skipped.
+const compare = (
+  manifest: ReadonlyArray<ManifestRow>,
+  reference: (row: ManifestRow) => DatasetClass | undefined,
+  predict: (row: ManifestRow) => Prediction | undefined,
+): ReadonlyArray<ComparedRow> =>
+  manifest.flatMap((row) => {
+    const truth = reference(row);
+    const pred = predict(row);
+    return truth === undefined || pred === undefined
+      ? []
+      : [{ truth, pred: pred.class, confidence: pred.confidence }];
+  });
 
-export const truthClass = (row: ManifestRow): DatasetClass => personsToClass(row.persons);
-
-export const llmClass = (row: ManifestRow): DatasetClass | undefined => {
-  if (row.llmPersons === "") {
-    return undefined;
-  }
-  return personsToClass(row.llmPersons);
-};
-
-export const comparePredictions = (
+export const compareModelToTruth = (
   manifest: ReadonlyArray<ManifestRow>,
   predictions: ReadonlyArray<PredictionRow>,
   truth: TruthMode,
-  filter?: (row: ManifestRow) => boolean,
-): ReadonlyArray<ComparedRow> => {
-  const byPath = new Map(predictions.map((row) => [row.path, row]));
-  const compared: Array<ComparedRow> = [];
-  for (const row of manifest) {
-    if (filter !== undefined && !filter(row)) {
-      continue;
-    }
-    if (!isGroundTruthRow(row, truth)) {
-      continue;
-    }
-    const pred = byPath.get(row.path);
-    if (pred === undefined) {
-      continue;
-    }
-    compared.push({
-      truth: truthClass(row),
-      pred: pred.class,
-      confidence: pred.confidence,
-    });
-  }
-  return compared;
-};
+): ReadonlyArray<ComparedRow> => compare(manifest, humanTruth(truth), modelPrediction(predictions));
+
+export const compareModelToLlm = (
+  manifest: ReadonlyArray<ManifestRow>,
+  predictions: ReadonlyArray<PredictionRow>,
+): ReadonlyArray<ComparedRow> =>
+  compare(manifest, (row) => llmPrediction(row)?.class, modelPrediction(predictions));
 
 export const compareLlmToTruth = (
   manifest: ReadonlyArray<ManifestRow>,
   truth: TruthMode,
-  filter?: (row: ManifestRow) => boolean,
-): ReadonlyArray<{ readonly truth: DatasetClass; readonly pred: DatasetClass }> => {
-  const compared: Array<{ truth: DatasetClass; pred: DatasetClass }> = [];
-  for (const row of manifest) {
-    if (filter !== undefined && !filter(row)) {
-      continue;
-    }
-    if (!isGroundTruthRow(row, truth)) {
-      continue;
-    }
-    const pred = llmClass(row);
-    if (pred === undefined) {
-      continue;
-    }
-    compared.push({ truth: truthClass(row), pred });
+): ReadonlyArray<ComparedRow> => compare(manifest, humanTruth(truth), llmPrediction);
+
+// Metrics of the class `person`.
+export const personMetrics = (pairs: ReadonlyArray<ComparedRow>): ClassMetrics => {
+  const confusion = { tp: 0, fp: 0, tn: 0, fn: 0 };
+  for (const { truth, pred } of pairs) {
+    const positive = pred === "person";
+    const key = truth === "person" ? (positive ? "tp" : "fn") : positive ? "fp" : "tn";
+    confusion[key] += 1;
   }
-  return compared;
+  const precision = ratio(confusion.tp, confusion.tp + confusion.fp);
+  const recall = ratio(confusion.tp, confusion.tp + confusion.fn);
+  return {
+    accuracy: ratio(confusion.tp + confusion.tn, pairs.length),
+    precision,
+    recall,
+    f1: ratio(2 * precision * recall, precision + recall),
+    confusion,
+  };
 };
 
-export const confusionFromPairs = (
-  pairs: ReadonlyArray<{ readonly truth: DatasetClass; readonly pred: DatasetClass }>,
-): ClassMetrics => {
-  let counts = emptyConfusion();
-  for (const pair of pairs) {
-    counts = addPair(counts, pair.truth, pair.pred);
-  }
-  return metricsForPerson(counts);
-};
-
+// Accuracy of the rows with a confidence at or above each threshold.
 export const thresholdAgreement = (
   compared: ReadonlyArray<ComparedRow>,
-  thresholds: ReadonlyArray<number>,
-): ReadonlyArray<{
-  readonly threshold: number;
-  readonly count: number;
-  readonly accuracy: number;
-}> => {
-  const rows: Array<{ threshold: number; count: number; accuracy: number }> = [];
-  for (const threshold of thresholds) {
+  thresholds: ReadonlyArray<number> = DEFAULT_THRESHOLDS,
+): ReadonlyArray<ThresholdRow> =>
+  thresholds.map((threshold) => {
     const picked = compared.filter((row) => row.confidence >= threshold);
-    let correct = 0;
-    for (const row of picked) {
-      if (row.truth === row.pred) {
-        correct += 1;
-      }
-    }
-    const accuracy = picked.length === 0 ? 0 : correct / picked.length;
-    rows.push({ threshold, count: picked.length, accuracy });
-  }
-  return rows;
-};
-
-export const DEFAULT_THRESHOLDS = [0.5, 0.6, 0.7, 0.8, 0.9, 0.95] as const;
+    const correct = picked.filter((row) => row.truth === row.pred).length;
+    return { threshold, count: picked.length, accuracy: ratio(correct, picked.length) };
+  });

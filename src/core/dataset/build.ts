@@ -1,16 +1,9 @@
 import { personsToClass } from "./class.ts";
-import { splitForAt } from "./split.ts";
 import { shouldExportCrop } from "./select.ts";
+import { splitForAt } from "./split.ts";
 import type { ExportCropInput, ExportSelection, ManifestRow } from "./types.ts";
 
 export const exportFileName = (frameId: string, zone: string): string => `${frameId}-${zone}.jpg`;
-
-export const exportRelativePath = (
-  zone: string,
-  split: string,
-  className: string,
-  fileName: string,
-): string => `${zone}/${split}/${className}/${fileName}`;
 
 export const buildManifestRows = (
   crops: ReadonlyArray<ExportCropInput>,
@@ -25,9 +18,8 @@ export const buildManifestRows = (
       continue;
     }
     const className = personsToClass(crop.mergedPersons);
-    const fileName = exportFileName(crop.frameId, crop.zone);
     rows.push({
-      path: exportRelativePath(crop.zone, split, className, fileName),
+      path: `${crop.zone}/${split}/${className}/${exportFileName(crop.frameId, crop.zone)}`,
       zone: crop.zone,
       split,
       class: className,
@@ -41,6 +33,5 @@ export const buildManifestRows = (
       alertOutcome: crop.alertOutcome ?? "",
     });
   }
-  rows.sort((left, right) => left.at - right.at || left.path.localeCompare(right.path));
-  return rows;
+  return rows.sort((left, right) => left.at - right.at || left.path.localeCompare(right.path));
 };

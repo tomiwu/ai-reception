@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
   compareLlmToTruth,
-  comparePredictions,
-  confusionFromPairs,
+  compareModelToLlm,
+  compareModelToTruth,
+  personMetrics,
 } from "../../../src/core/dataset/metrics.ts";
 import type { ManifestRow } from "../../../src/core/dataset/types.ts";
 
 const manifestRow = (overrides: Partial<ManifestRow>): ManifestRow => ({
-  path: overrides.path ?? "guest/train/person/1000-guest.jpg",
+  path: "guest/train/person/1000-guest.jpg",
   zone: "guest",
   split: "train",
   class: "person",
@@ -24,52 +25,79 @@ const manifestRow = (overrides: Partial<ManifestRow>): ManifestRow => ({
 
 describe("dataset metrics", () => {
   it("matches hand-computed confusion for person class", () => {
-    const metrics = confusionFromPairs([
-      { truth: "person", pred: "person" },
-      { truth: "empty", pred: "person" },
-      { truth: "person", pred: "empty" },
-      { truth: "empty", pred: "empty" },
-    ]);
-    expect(metrics.confusion).toEqual({ tp: 1, fp: 1, tn: 1, fn: 1 });
-    expect(metrics.accuracy).toBe(0.5);
-    expect(metrics.precision).toBe(0.5);
-    expect(metrics.recall).toBe(0.5);
-    expect(metrics.f1).toBe(0.5);
+    const metrics = personMetrics(
+      [
+        ["person", "person"],
+        ["empty", "person"],
+        ["person", "empty"],
+        ["empty", "empty"],
+        ["person", "person"],
+      ].map(([truth, pred]) => ({
+        truth: truth === "person" ? "person" : "empty",
+        pred: pred === "person" ? "person" : "empty",
+        confidence: 1,
+      })),
+    );
+    // tp 2, fp 1, tn 1, fn 1: precision 2/3, recall 2/3, f1 2/3, accuracy 3/5.
+    expect(metrics.confusion).toEqual({ tp: 2, fp: 1, tn: 1, fn: 1 });
+    expect(metrics.accuracy).toBeCloseTo(0.6);
+    expect(metrics.precision).toBeCloseTo(2 / 3);
+    expect(metrics.recall).toBeCloseTo(2 / 3);
+    expect(metrics.f1).toBeCloseTo(2 / 3);
   });
 
-  it("uses only human_explicit as ground truth by default", () => {
+  it("gives zero metrics for no pairs", () => {
+    expect(personMetrics([])).toEqual({
+      accuracy: 0,
+      precision: 0,
+      recall: 0,
+      f1: 0,
+      confusion: { tp: 0, fp: 0, tn: 0, fn: 0 },
+    });
+  });
+
+  it("uses only human_explicit as ground truth by default, and human_implicit with human", () => {
     const manifest = [
       manifestRow({ path: "a", labelSource: "human_explicit", persons: 1 }),
       manifestRow({ path: "b", labelSource: "human_implicit", persons: 0, class: "empty" }),
       manifestRow({ path: "c", labelSource: "llm", persons: 1 }),
     ];
-    const predictions = [
-      { path: "a", class: "person" as const, confidence: 0.9 },
-      { path: "b", class: "empty" as const, confidence: 0.9 },
-      { path: "c", class: "person" as const, confidence: 0.9 },
-    ];
-    const pairs = comparePredictions(manifest, predictions, "explicit");
-    expect(pairs).toHaveLength(1);
-    expect(pairs[0]?.truth).toBe("person");
+    const predictions = ["a", "b", "c"].map((path) => ({
+      path,
+      class: "person" as const,
+      confidence: 0.9,
+    }));
+    expect(compareModelToTruth(manifest, predictions, "explicit")).toEqual([
+      { truth: "person", pred: "person", confidence: 0.9 },
+    ]);
+    expect(compareModelToTruth(manifest, predictions, "human")).toHaveLength(2);
   });
 
   it("reports llm accuracy against human_explicit labels", () => {
     const manifest = [
-      manifestRow({ labelSource: "human_explicit", persons: 0, class: "empty", llmPersons: 1 }),
-      manifestRow({
-        path: "guest/train/empty/2000-guest.jpg",
-        frameId: "2000",
-        labelSource: "human_explicit",
-        persons: 0,
-        class: "empty",
-        llmPersons: 0,
-      }),
+      manifestRow({ persons: 0, class: "empty", llmPersons: 1 }),
+      manifestRow({ path: "b", persons: 0, class: "empty", llmPersons: 0 }),
+      manifestRow({ path: "c", llmPersons: "", llmConfidence: "" }),
     ];
-    const llmPairs = compareLlmToTruth(manifest, "explicit");
-    const metrics = confusionFromPairs(llmPairs);
-    expect(metrics.confusion.tp).toBe(0);
-    expect(metrics.confusion.fp).toBe(1);
-    expect(metrics.confusion.tn).toBe(1);
+    const metrics = personMetrics(compareLlmToTruth(manifest, "explicit"));
+    expect(metrics.confusion).toEqual({ tp: 0, fp: 1, tn: 1, fn: 0 });
     expect(metrics.accuracy).toBe(0.5);
+  });
+
+  it("compares the model with the llm labels, also on rows without a human label", () => {
+    const manifest = [
+      manifestRow({ path: "a", labelSource: "llm", llmPersons: 2 }),
+      manifestRow({ path: "b", labelSource: "llm", persons: 0, class: "empty", llmPersons: 0 }),
+      manifestRow({ path: "c", llmPersons: "", llmConfidence: "" }),
+    ];
+    const predictions = [
+      { path: "a", class: "person" as const, confidence: 0.7 },
+      { path: "b", class: "person" as const, confidence: 0.6 },
+      { path: "c", class: "person" as const, confidence: 0.9 },
+    ];
+    const metrics = personMetrics(compareModelToLlm(manifest, predictions));
+    expect(metrics.confusion).toEqual({ tp: 1, fp: 1, tn: 0, fn: 0 });
+    expect(metrics.precision).toBe(0.5);
+    expect(metrics.recall).toBe(1);
   });
 });

@@ -43,7 +43,6 @@ export type ExportCropInput = {
   readonly frameId: string;
   readonly at: number;
   readonly zone: Zone;
-  readonly cropRel: string;
   readonly mergedPersons: number;
   readonly labelSource: LabelSource;
   readonly llmPersons: number | undefined;
