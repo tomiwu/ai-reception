@@ -21,6 +21,7 @@ import {
   mergeZoneLabels,
 } from "../core/labelMerge.ts";
 import type { GateDecisionReason } from "../core/motionGate.ts";
+import type { PersonFilterResult } from "../core/personFilter.ts";
 import { utcDayKey } from "../core/utcDay.ts";
 import type { Zone, ZoneShape } from "../core/zones.ts";
 import type { Frame } from "../frames/FrameSource.ts";
@@ -45,10 +46,7 @@ export type LabelStoreSaveInput = {
   readonly labels: ReadonlyArray<GatedZoneLabel>;
   readonly gate: { readonly reason: GateDecisionReason };
   readonly zones: LabelStoreZones;
-  readonly filter?: {
-    readonly decision: "call_llm" | "reuse" | "skip_empty";
-    readonly periodicSample: boolean;
-  };
+  readonly filter?: PersonFilterResult | undefined;
 };
 
 export type LabelStoreHumanInput = {

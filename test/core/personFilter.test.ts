@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { decidePersonFilter, type PersonFilterInput } from "../../src/core/personFilter.ts";
+import {
+  decidePersonFilter,
+  type PersonFilterInput,
+  personsInZone,
+} from "../../src/core/personFilter.ts";
 import type { NamedZoneShape } from "../../src/core/zones.ts";
 
 const guestRect: NamedZoneShape = {
@@ -93,6 +97,36 @@ describe("decidePersonFilter", () => {
       periodicSample: false,
     },
     {
+      name: "staff-only person under the cap",
+      input: base({ zones: [guestRect, staffRect], boxes: [box(0.05, 0.05, 0.9)] }),
+      decision: "call_llm",
+      periodicSample: false,
+    },
+    {
+      name: "first frame without an LLM call is a sample",
+      input: base({ lastRealLlmAt: undefined }),
+      decision: "call_llm",
+      periodicSample: true,
+    },
+    {
+      name: "calls older than 24 hours do not count to the cap",
+      input: base({
+        boxes: [box(0.05, 0.05, 0.9)],
+        zones: [guestRect, staffRect],
+        now: 90_000_000,
+        lastRealLlmAt: 89_900_000,
+        llmCallTimes: Array.from({ length: 500 }, (_, index) => 1_000 + index),
+      }),
+      decision: "call_llm",
+      periodicSample: false,
+    },
+    {
+      name: "box overlaps the zone but its centre is outside",
+      input: base({ boxes: [box(0.22, 0.1, 0.9, 0.2, 0.3)], lastRealLlmAt: 100_000, now: 500_000 }),
+      decision: "skip_empty",
+      periodicSample: false,
+    },
+    {
       name: "low confidence box is ignored",
       input: base({
         boxes: [box(0.35, 0.35, 0.2)],
@@ -106,5 +140,12 @@ describe("decidePersonFilter", () => {
 
   it.each(cases)("$name", ({ input, decision, periodicSample }) => {
     expect(decidePersonFilter(input)).toEqual({ decision, periodicSample });
+  });
+});
+
+describe("personsInZone", () => {
+  it("counts boxes with the centre in the zone and enough confidence", () => {
+    const boxes = [box(0.35, 0.35, 0.9), box(0.45, 0.4, 0.6), box(0.35, 0.35, 0.3), box(0, 0, 0.9)];
+    expect(personsInZone(boxes, guestRect.shape, 0.5)).toBe(2);
   });
 });

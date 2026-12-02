@@ -1,5 +1,5 @@
 import type { GateDecisionReason } from "./motionGate.ts";
-import { type NamedZoneShape, pointInZone } from "./zones.ts";
+import { type NamedZoneShape, pointInZone, type ZoneShape } from "./zones.ts";
 
 export type PersonBox = {
   readonly x: number;
@@ -30,78 +30,45 @@ export type PersonFilterInput = {
 
 const DAY_MS = 86_400_000;
 
-const centre = (box: PersonBox): { readonly x: number; readonly y: number } => ({
-  x: box.x + box.w / 2,
-  y: box.y + box.h / 2,
+const result = (decision: PersonFilterDecision, periodicSample = false): PersonFilterResult => ({
+  decision,
+  periodicSample,
 });
 
-const boxInZone = (
-  box: PersonBox,
-  shape: NamedZoneShape["shape"],
-  minConfidence: number,
-): boolean => box.confidence >= minConfidence && pointInZone(shape, centre(box).x, centre(box).y);
-
-type ZonePresence = {
-  readonly guest: boolean;
-  readonly staff: boolean;
-};
-
-const presenceInZones = (
+// A box is in a zone when its centre is in the zone.
+export const personsInZone = (
   boxes: ReadonlyArray<PersonBox>,
-  zones: ReadonlyArray<NamedZoneShape>,
+  shape: ZoneShape,
   minConfidence: number,
-): ZonePresence => {
-  let guest = false;
-  let staff = false;
-  for (const box of boxes) {
-    for (const zone of zones) {
-      if (!boxInZone(box, zone.shape, minConfidence)) {
-        continue;
-      }
-      if (zone.zone === "guest") {
-        guest = true;
-      } else {
-        staff = true;
-      }
-    }
-  }
-  return { guest, staff };
-};
-
-const callsInLastDay = (llmCallTimes: ReadonlyArray<number>, now: number): number =>
-  llmCallTimes.filter((at) => now - at < DAY_MS).length;
-
-const sampleDue = (
-  lastRealLlmAt: number | undefined,
-  now: number,
-  sampleIntervalMs: number,
-): boolean => (lastRealLlmAt === undefined ? true : now - lastRealLlmAt >= sampleIntervalMs);
-
-export const decidePersonFilter = (input: PersonFilterInput): PersonFilterResult => {
-  if (input.motionReason === "unchanged") {
-    return { decision: "reuse", periodicSample: false };
-  }
-
-  const atCap = callsInLastDay(input.llmCallTimes, input.now) >= input.maxCallsPerDay;
-  const presence = presenceInZones(input.boxes, input.zones, input.minConfidence);
-  const periodicSample = sampleDue(input.lastRealLlmAt, input.now, input.sampleIntervalMs);
-
-  if (presence.guest) {
-    return { decision: "call_llm", periodicSample: false };
-  }
-  if (presence.staff) {
-    if (atCap) {
-      return { decision: "skip_empty", periodicSample: false };
-    }
-    return { decision: "call_llm", periodicSample: false };
-  }
-  if (periodicSample && !atCap) {
-    return { decision: "call_llm", periodicSample: true };
-  }
-  return { decision: "skip_empty", periodicSample: false };
-};
+): number =>
+  boxes.filter(
+    (box) =>
+      box.confidence >= minConfidence && pointInZone(shape, box.x + box.w / 2, box.y + box.h / 2),
+  ).length;
 
 export const trimLlmCallTimes = (
   llmCallTimes: ReadonlyArray<number>,
   now: number,
 ): ReadonlyArray<number> => llmCallTimes.filter((at) => now - at < DAY_MS);
+
+export const decidePersonFilter = (input: PersonFilterInput): PersonFilterResult => {
+  if (input.motionReason === "unchanged") {
+    return result("reuse");
+  }
+  const occupied = input.zones
+    .filter((zone) => personsInZone(input.boxes, zone.shape, input.minConfidence) > 0)
+    .map((zone) => zone.zone);
+  // The wait alert needs guest labels, so the daily cap does not stop a guest-zone call.
+  if (occupied.includes("guest")) {
+    return result("call_llm");
+  }
+  if (trimLlmCallTimes(input.llmCallTimes, input.now).length >= input.maxCallsPerDay) {
+    return result("skip_empty");
+  }
+  if (occupied.length > 0) {
+    return result("call_llm");
+  }
+  const sampleDue =
+    input.lastRealLlmAt === undefined || input.now - input.lastRealLlmAt >= input.sampleIntervalMs;
+  return sampleDue ? result("call_llm", true) : result("skip_empty");
+};

@@ -7,6 +7,7 @@ The optional CPU person pre-filter uses a small COCO detector in ONNX format. Th
 - Name: YOLOX-Nano (person class from COCO)
 - Licence: Apache-2.0
 - Runtime: `onnxruntime-node` 1.31.1 (MIT), CPU only
+- Input and output: the official YOLOX ONNX export. Input `1×3×416×416`, BGR, values 0-255, grey padding at the right and bottom. Output `1×3549×85`, not decoded in the model. The service decodes the grid in `src/core/yolox.ts`. Another output shape gives a detector error, and the service then calls the LLM as before.
 
 Download on the deploy host (example URL — verify before use):
 

@@ -155,7 +155,8 @@ describe("pointInZone", () => {
   it.each([
     { x: 0.5, y: 0.8, inside: true, label: "inside polygon" },
     { x: 0.9, y: 0.1, inside: false, label: "outside polygon" },
-    { x: 0.5, y: 0.5, inside: true, label: "on polygon edge" },
+    { x: 0.25, y: 0.5, inside: true, label: "on left polygon edge" },
+    { x: 0.75, y: 0.5, inside: false, label: "on right polygon edge" },
   ])("$label", ({ x, y, inside }) => {
     expect(pointInZone(triangle, x, y)).toBe(inside);
   });

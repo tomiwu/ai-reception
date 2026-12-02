@@ -55,7 +55,7 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
           labels,
           gate: outcome.gate,
           zones: storeZones,
-          ...(outcome.filter === undefined ? {} : { filter: outcome.filter }),
+          filter: outcome.filter,
         });
         // The gated labeler can give old labels again. The frame time moves the debounce on.
         yield* reception.observe(labels.map((label) => ({ ...label, at: frame.at })));

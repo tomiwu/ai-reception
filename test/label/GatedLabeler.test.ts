@@ -368,15 +368,16 @@ describe("GatedLabeler", () => {
       yield* TestClock.adjust(901_000);
       yield* labeler.label(labelInput([crop("guest", thumb(2))]));
       expect(yield* recorder.callCount).toBe(2);
-      yield* TestClock.adjust(120_000);
+      // A sample is due again, but the daily cap stops it.
+      yield* TestClock.adjust(901_000);
       const skipped = yield* labeler.label(labelInput([crop("guest", thumb(3))]));
-      expect(skipped.filter?.decision).toBe("skip_empty");
+      expect(skipped.filter).toEqual({ decision: "skip_empty", periodicSample: false });
       yield* labeler.label(labelInput([crop("guest", thumb(4))]));
       expect(yield* recorder.callCount).toBe(3);
     }).pipe(
       Effect.provide(
         testLayer(
-          [guestLabels(0), guestLabels(901_000), guestLabels(1_021_000), guestLabels(1_022_000)],
+          [guestLabels(0), guestLabels(901_000), guestLabels(1_802_000)],
           baseSettings({
             personFilter: "on",
             motionThreshold: 0,
@@ -415,6 +416,124 @@ describe("GatedLabeler", () => {
         testLayer([guestLabels(0)], baseSettings({ personFilter: "off", motionThreshold: 0 }), [
           [],
         ]),
+      ),
+    ),
+  );
+
+  it.effect("reuses the detector labels while an empty scene does not change", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      yield* labeler.label(labelInput([crop("guest", thumb(10))]));
+      // The LLM label is too old now, so the detector runs and the frame is skipped.
+      yield* TestClock.adjust(62_000);
+      const skipped = yield* labeler.label(labelInput([crop("guest", thumb(10))]));
+      expect(skipped.filter?.decision).toBe("skip_empty");
+      yield* TestClock.adjust(2_000);
+      const still = yield* labeler.label(labelInput([crop("guest", thumb(10))]));
+      expect(still.gate.reason).toBe("unchanged");
+      expect(still.labels).toEqual([
+        {
+          zone: "guest",
+          persons: 0,
+          confidence: 1,
+          model: "yolox-nano-onnx",
+          at: 0,
+          reused: true,
+          source: "person_filter",
+        },
+      ]);
+      expect(yield* recorder.callCount).toBe(1);
+    }).pipe(Effect.provide(testLayer([guestLabels(0)], baseSettings({ personFilter: "on" })))),
+  );
+
+  it.effect("counts a failed LLM call to the daily cap", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      const failed = yield* labeler.label(labelInput([crop("guest", thumb(1))])).pipe(Effect.flip);
+      expect(failed._tag).toBe("LabelerBadResponse");
+      yield* TestClock.adjust(901_000);
+      const skipped = yield* labeler.label(labelInput([crop("guest", thumb(50))]));
+      expect(skipped.filter?.decision).toBe("skip_empty");
+      expect(yield* recorder.callCount).toBe(1);
+    }).pipe(
+      Effect.provide(
+        testLayer(
+          [new LabelerBadResponse({ reason: "bad json" })],
+          baseSettings({ personFilter: "on", llmMaxCallsPerDay: 1, llmSampleSeconds: 900 }),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("labels a staff-zone person from the detector when the daily cap is reached", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      yield* labeler.label(labelInput([crop("guest", thumb(1)), crop("staff", thumb(1))]));
+      yield* TestClock.adjust(120_000);
+      const outcome = yield* labeler.label(
+        labelInput([crop("guest", thumb(50), 120_000), crop("staff", thumb(50), 120_000)]),
+      );
+      expect(outcome.filter?.decision).toBe("skip_empty");
+      expect(outcome.labels.map((label) => [label.zone, label.persons, label.source])).toEqual([
+        ["guest", 0, "person_filter"],
+        ["staff", 1, "person_filter"],
+      ]);
+    }).pipe(
+      Effect.provide(
+        testLayer(
+          [guestLabels(0)],
+          baseSettings({
+            personFilter: "on",
+            llmMaxCallsPerDay: 1,
+            staffZone: { _tag: "Rect", x: 0, y: 0, w: 0.25, h: 0.25 },
+          }),
+          [[], [{ x: 0.05, y: 0.05, w: 0.1, h: 0.1, confidence: 0.9 }]],
+        ),
+      ),
+    ),
+  );
+
+  it.effect("logs a detector error once per minute without image bytes or secrets", () =>
+    Effect.gen(function* () {
+      const lines: Array<string> = [];
+      const frameJpeg = new Uint8Array([0xff, 0xd8, 0x42, 0x42, 0xff, 0xd9]);
+      yield* Effect.gen(function* () {
+        const labeler = yield* GatedLabeler;
+        for (const [step, wait] of [0, 1_000, 61_000].entries()) {
+          yield* TestClock.adjust(wait);
+          yield* labeler.label({ frameJpeg, crops: [crop("guest", thumb(step * 50))] });
+        }
+      }).pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make<unknown, void>((options) => {
+              lines.push(JSON.stringify(options.message));
+            }),
+          ]),
+        ),
+      );
+      const warnings = lines.filter((line) => line.includes("person_detector_unavailable"));
+      expect(warnings).toHaveLength(2);
+      expect(warnings[0]).toContain("model file missing");
+      for (const line of lines) {
+        for (const secret of ["example-password", "example-token", "example-gemini-key"]) {
+          expect(line).not.toContain(secret);
+        }
+        expect(line).not.toContain('"0":255');
+        expect(line).not.toContain(Buffer.from(frameJpeg).toString("base64"));
+      }
+    }).pipe(
+      Effect.provide(
+        testLayer(
+          [guestLabels(0), guestLabels(1_000), guestLabels(62_000)],
+          baseSettings({ personFilter: "on" }),
+          Array.from(
+            { length: 3 },
+            () => new PersonDetectorError({ reason: "model file missing" }),
+          ),
+        ),
       ),
     ),
   );

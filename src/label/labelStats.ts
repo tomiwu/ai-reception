@@ -9,36 +9,8 @@ const DAY_MS = 86_400_000;
 
 const personsBucket = (count: number): string => (count >= 2 ? "2+" : String(count));
 
-const filterStats = (
-  frames: ReadonlyArray<LabelStoreFrameRecord>,
-  now: number,
-): {
-  readonly llmCalls24h: number;
-  readonly skipEmpty: number;
-  readonly periodicSamples: number;
-} => {
-  let llmCalls24h = 0;
-  let skipEmpty = 0;
-  let periodicSamples = 0;
-  for (const row of frames) {
-    if (row.filter?.decision === "skip_empty") {
-      skipEmpty += 1;
-    }
-    if (row.filter?.periodicSample === true) {
-      periodicSamples += 1;
-    }
-    if (row.at < now - DAY_MS) {
-      continue;
-    }
-    const realLlm = row.labels.some(
-      (label) => label.reused === false && (label.source === undefined || label.source === "llm"),
-    );
-    if (realLlm) {
-      llmCalls24h += 1;
-    }
-  }
-  return { llmCalls24h, skipEmpty, periodicSamples };
-};
+const isRealLlmCall = (row: LabelStoreFrameRecord): boolean =>
+  row.labels.some((label) => !label.reused && label.source !== "person_filter");
 
 const countLabels = (
   frames: ReadonlyArray<LabelStoreFrameRecord>,
@@ -99,10 +71,10 @@ export const printLabelStats = Effect.gen(function* () {
     }
     allFrames.push(...day.frames);
   }
-  const totals = filterStats(allFrames, now);
-  lines.push(`llm_calls_24h ${totals.llmCalls24h}`);
-  lines.push(`skip_empty_frames ${totals.skipEmpty}`);
-  lines.push(`periodic_samples ${totals.periodicSamples}`);
+  const count = (test: (row: LabelStoreFrameRecord) => boolean) => allFrames.filter(test).length;
+  lines.push(`llm_calls_24h ${count((row) => row.at >= now - DAY_MS && isRealLlmCall(row))}`);
+  lines.push(`skip_empty_frames ${count((row) => row.filter?.decision === "skip_empty")}`);
+  lines.push(`periodic_samples ${count((row) => row.filter?.periodicSample === true)}`);
   lines.push(`total_size_bytes ${totalBytes}`);
   yield* Console.log(lines.join("\n"));
 }).pipe(

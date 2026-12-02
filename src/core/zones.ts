@@ -250,16 +250,14 @@ const pointInPolygonEvenOdd = (x: number, y: number, points: ReadonlyArray<Point
   return inside;
 };
 
-const containsRelative = (shape: ZoneShape, x: number, y: number): boolean => {
+// x and y are normalised (0-1), same as the zone settings. A point on a rectangle edge is inside.
+// A polygon uses the even-odd rule: a point on a left edge is inside, on a right edge it is not.
+export const pointInZone = (shape: ZoneShape, x: number, y: number): boolean => {
   if (shape._tag === "Rect") {
     return x >= shape.x && x <= shape.x + shape.w && y >= shape.y && y <= shape.y + shape.h;
   }
   return pointInPolygonEvenOdd(x, y, shape.points);
 };
-
-// Normalised coordinates, same range as zone settings (0..1).
-export const pointInZone = (shape: ZoneShape, x: number, y: number): boolean =>
-  containsRelative(shape, x, y);
 
 export const polygonMask = (
   shape: ZoneShape,
@@ -272,7 +270,7 @@ export const polygonMask = (
     for (let col = 0; col < box.width; col++) {
       const x = (box.left + col + 0.5) / imageWidth;
       const y = (box.top + row + 0.5) / imageHeight;
-      if (containsRelative(shape, x, y)) {
+      if (pointInZone(shape, x, y)) {
         mask[row * box.width + col] = 1;
       }
     }
