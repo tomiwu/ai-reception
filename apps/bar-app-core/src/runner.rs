@@ -1,199 +1,147 @@
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crate::alert_state::AppInput;
 use crate::backoff::BackoffState;
-use crate::client::{ClientError, ServiceClient, StreamEvent};
-use crate::events::AlertEndEventData;
+use crate::client::{EventData, ServiceClient};
 
 pub enum RunnerControl {
     Stop,
 }
 
-/// Inputs for the UI thread. Maps from the core state machine inputs.
-#[derive(Debug, Clone, PartialEq)]
-pub enum RunnerInput {
-    ConnectionLost,
-    ConnectionBack,
-    SseState(crate::events::StateEventData),
-    SseAlert(crate::events::Alert),
-    SseAlertEnd(AlertEndEventData),
-}
-
-impl From<RunnerInput> for AppInput {
-    fn from(value: RunnerInput) -> Self {
-        match value {
-            RunnerInput::ConnectionLost => AppInput::ConnectionLost,
-            RunnerInput::ConnectionBack => AppInput::ConnectionBack,
-            RunnerInput::SseState(data) => AppInput::SseState(data),
-            RunnerInput::SseAlert(alert) => AppInput::SseAlert(alert),
-            RunnerInput::SseAlertEnd(_) => AppInput::SseAlertEnd,
-        }
-    }
-}
-
-struct Shared {
-    last_event_id: Option<String>,
-    backoff: BackoffState,
-    connected_since: Option<Instant>,
-}
-
+/// Runs the SSE connection on a thread and sends inputs for the alert state machine.
+/// The thread stops on `RunnerControl::Stop`, or when the UI drops a channel end.
 pub fn spawn_connection_runner(
     client: ServiceClient,
-    jitter: impl Fn() -> u64 + Send + Sync + 'static,
-) -> (Receiver<RunnerInput>, JoinHandle<()>, Sender<RunnerControl>) {
+    jitter: impl Fn() -> u64 + Send + 'static,
+) -> (Receiver<AppInput>, JoinHandle<()>, Sender<RunnerControl>) {
     let (ui_tx, ui_rx) = mpsc::channel();
     let (stop_tx, stop_rx) = mpsc::channel();
-    let shared = Arc::new(Mutex::new(Shared {
-        last_event_id: None,
-        backoff: BackoffState::new(),
-        connected_since: None,
-    }));
-    let join = thread::spawn(move || run_loop(client, ui_tx, stop_rx, shared, jitter));
+    let join = thread::spawn(move || run(&client, &ui_tx, &stop_rx, jitter));
     (ui_rx, join, stop_tx)
 }
 
-fn run_loop(
-    client: ServiceClient,
-    ui_tx: Sender<RunnerInput>,
-    stop_rx: Receiver<RunnerControl>,
-    shared: Arc<Mutex<Shared>>,
+fn run(
+    client: &ServiceClient,
+    ui_tx: &Sender<AppInput>,
+    stop_rx: &Receiver<RunnerControl>,
     jitter: impl Fn() -> u64,
 ) {
+    let mut last_event_id: Option<String> = None;
+    let mut backoff = BackoffState::new();
     loop {
-        if stop_rx.try_recv().is_ok() {
-            break;
-        }
-        let last_id = {
-            let guard = shared.lock().expect("lock");
-            guard.last_event_id.clone()
-        };
-        match client.open_events(last_id.as_deref()) {
-            Ok(mut stream) => {
-                let _ = ui_tx.send(RunnerInput::ConnectionBack);
-                {
-                    let mut guard = shared.lock().expect("lock");
-                    guard.connected_since = Some(Instant::now());
+        if let Ok(mut stream) = client.open_events(last_event_id.as_deref()) {
+            let connected_at = Instant::now();
+            if ui_tx.send(AppInput::ConnectionBack).is_err() {
+                return;
+            }
+            while let Ok(Some(event)) = stream.next_event() {
+                if !matches!(stop_rx.try_recv(), Err(TryRecvError::Empty)) {
+                    return;
                 }
-                loop {
-                    if stop_rx.try_recv().is_ok() {
-                        return;
-                    }
-                    match stream.next_event() {
-                        Ok(Some(ev)) => dispatch_event(&ui_tx, &shared, ev),
-                        Ok(None) => break,
-                        Err(ClientError::Unauthorized) => {
-                            let _ = ui_tx.send(RunnerInput::ConnectionLost);
-                            break;
-                        }
-                        Err(_) => {
-                            let _ = ui_tx.send(RunnerInput::ConnectionLost);
-                            break;
-                        }
-                    }
+                if event.id.is_some() {
+                    last_event_id = event.id;
+                }
+                if ui_tx.send(to_input(event.data)).is_err() {
+                    return;
                 }
             }
-            Err(_) => {
-                let _ = ui_tx.send(RunnerInput::ConnectionLost);
-            }
+            let connected_ms =
+                u64::try_from(connected_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            backoff = backoff.on_connection_ended(connected_ms);
         }
-        let delay_ms = {
-            let mut guard = shared.lock().expect("lock");
-            if let Some(since) = guard.connected_since.take() {
-                let ms = since.elapsed().as_millis().min(u64::MAX as u128) as u64;
-                guard.backoff = guard.backoff.on_connection_ended(ms);
-            }
-            let wait = guard.backoff.delay_ms(jitter());
-            guard.backoff = guard.backoff.on_disconnect();
-            wait
-        };
-        thread::sleep(Duration::from_millis(delay_ms));
+        if ui_tx.send(AppInput::ConnectionLost).is_err() {
+            return;
+        }
+        let delay = Duration::from_millis(backoff.delay_ms(jitter()));
+        backoff = backoff.on_disconnect();
+        if !matches!(stop_rx.recv_timeout(delay), Err(RecvTimeoutError::Timeout)) {
+            return;
+        }
     }
 }
 
-fn dispatch_event(ui_tx: &Sender<RunnerInput>, shared: &Mutex<Shared>, ev: StreamEvent) {
-    let event_id = match &ev {
-        StreamEvent::State { id, .. }
-        | StreamEvent::Alert { id, .. }
-        | StreamEvent::AlertEnd { id, .. } => id.clone(),
-    };
-    match ev {
-        StreamEvent::State { data, .. } => {
-            let _ = ui_tx.send(RunnerInput::SseState(data));
-        }
-        StreamEvent::Alert { data, .. } => {
-            let _ = ui_tx.send(RunnerInput::SseAlert(data));
-        }
-        StreamEvent::AlertEnd { data, .. } => {
-            let _ = ui_tx.send(RunnerInput::SseAlertEnd(data));
-        }
-    }
-    if let Some(id) = event_id {
-        let mut guard = shared.lock().expect("lock");
-        guard.last_event_id = Some(id);
+fn to_input(data: EventData) -> AppInput {
+    match data {
+        EventData::State(state) => AppInput::SseState(state),
+        EventData::Alert(alert) => AppInput::SseAlert(alert),
+        EventData::AlertEnd(end) => AppInput::SseAlertEnd(end),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::events::parse_state_json;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
-    use std::sync::atomic::{AtomicU32, Ordering};
 
     const TOKEN: &str = "example-bar-api-token-24chars-min";
+    const WAIT: Duration = Duration::from_secs(5);
 
-    #[test]
-    fn runner_reconnects_after_drop() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let port = listener.local_addr().expect("a").port();
-        let connects = Arc::new(AtomicU32::new(0));
-        let connects2 = Arc::clone(&connects);
-        thread::spawn(move || {
-            for stream in listener.incoming().take(2) {
-                let mut stream = stream.expect("accept");
-                let n = connects2.fetch_add(1, Ordering::SeqCst) + 1;
-                let body = format!(
-                    "id: {n}\r\nevent: state\r\ndata: {{\"state\":\"EMPTY\",\"since\":\"2026-01-15T10:00:00Z\",\"alert\":null}}\r\n\r\n"
-                );
-                write_sse(&mut stream, body.as_bytes());
-                if n == 1 {
-                    let _ = stream.shutdown(std::net::Shutdown::Both);
-                }
-            }
-        });
-        let client = ServiceClient::new(format!("http://127.0.0.1:{port}"), TOKEN, "bar");
-        let (rx, join, _stop) = spawn_connection_runner(client, || 10);
-        assert!(matches!(
-            rx.recv_timeout(Duration::from_secs(2)).expect("conn"),
-            RunnerInput::ConnectionBack
-        ));
-        let _ = rx.recv_timeout(Duration::from_secs(2)).expect("state");
-        let _ = rx.recv_timeout(Duration::from_secs(2)).expect("lost");
-        thread::sleep(Duration::from_millis(30));
-        assert!(connects.load(Ordering::SeqCst) >= 2);
-        drop(join);
-    }
-
-    fn write_sse(stream: &mut TcpStream, body: &[u8]) {
-        let header = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n",
+    fn write_sse(stream: &mut TcpStream, body: &str) {
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         );
-        let _ = stream.write_all(header.as_bytes());
-        let _ = stream.write_all(body);
+        let _ = stream.write_all(response.as_bytes());
         let _ = stream.flush();
     }
 
+    fn read_head(stream: &mut TcpStream) -> String {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+            head.push(byte[0]);
+        }
+        String::from_utf8_lossy(&head).to_ascii_lowercase()
+    }
+
     #[test]
-    fn runner_input_converts_to_app_input() {
-        let state =
-            parse_state_json(r#"{"state":"EMPTY","since":"2026-01-15T10:00:00Z","alert":null}"#)
-                .expect("state");
-        let app: AppInput = RunnerInput::SseState(state).into();
-        assert!(matches!(app, AppInput::SseState(_)));
+    fn reconnects_after_a_drop_with_the_last_event_id() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let (head_tx, head_rx) = mpsc::channel();
+        thread::spawn(move || {
+            for (n, stream) in listener.incoming().take(2).enumerate() {
+                let mut stream = stream.expect("accept");
+                let _ = head_tx.send(read_head(&mut stream));
+                let body = format!(
+                    "id: run-{n}\nevent: state\ndata: {{\"state\":\"EMPTY\",\"since\":\"2026-01-15T10:00:00Z\",\"alert\":null}}\n\n"
+                );
+                write_sse(&mut stream, &body);
+            }
+        });
+        let client = ServiceClient::new(format!("http://127.0.0.1:{port}"), TOKEN, "bar");
+        let (rx, join, stop) = spawn_connection_runner(client, || 0);
+        let next = || rx.recv_timeout(WAIT).expect("input");
+        assert_eq!(next(), AppInput::ConnectionBack);
+        assert!(matches!(next(), AppInput::SseState(_)));
+        assert_eq!(next(), AppInput::ConnectionLost);
+        assert_eq!(next(), AppInput::ConnectionBack);
+        assert!(matches!(next(), AppInput::SseState(_)));
+        let first = head_rx.recv_timeout(WAIT).expect("first request");
+        assert!(!first.contains("last-event-id"));
+        let second = head_rx.recv_timeout(WAIT).expect("second request");
+        assert!(second.contains("last-event-id: run-0\r\n"));
+        stop.send(RunnerControl::Stop).expect("stop");
+        join.join().expect("join");
+    }
+
+    #[test]
+    fn stops_during_the_backoff_wait() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        let client = ServiceClient::new(format!("http://127.0.0.1:{port}"), TOKEN, "bar");
+        let (rx, join, stop) = spawn_connection_runner(client, || 0);
+        assert_eq!(
+            rx.recv_timeout(WAIT).expect("lost"),
+            AppInput::ConnectionLost
+        );
+        let started = Instant::now();
+        stop.send(RunnerControl::Stop).expect("stop");
+        join.join().expect("join");
+        assert!(started.elapsed() < Duration::from_millis(900));
     }
 }
