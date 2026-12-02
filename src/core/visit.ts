@@ -7,6 +7,7 @@ export type VisitSettings = {
 
 export type Occupancy = {
   readonly guest: boolean;
+  readonly serving: boolean;
   readonly at: number;
 };
 
@@ -17,17 +18,26 @@ export type VisitInput =
       readonly _tag: "Acknowledge";
       readonly visitId: string;
       readonly by: string;
-    };
+    }
+  | { readonly _tag: "Served"; readonly at: number };
+
+export type PresentState = {
+  readonly _tag: "Present";
+  readonly guestSince: number;
+  readonly waitingSince: number | undefined;
+  readonly serving: boolean;
+};
 
 export type VisitState =
   | { readonly _tag: "Idle" }
-  | { readonly _tag: "Present"; readonly occupiedSince: number }
+  | PresentState
   | {
       readonly _tag: "Waiting";
       readonly visitId: string;
       readonly startedAt: number;
       readonly remindersSent: number;
       readonly acknowledged: boolean;
+      readonly served: boolean;
     }
   | {
       readonly _tag: "Leaving";
@@ -36,6 +46,7 @@ export type VisitState =
       readonly emptySince: number;
       readonly remindersSent: number;
       readonly acknowledged: boolean;
+      readonly served: boolean;
     };
 
 export type Command =
@@ -53,8 +64,9 @@ export type Command =
   | {
       readonly _tag: "EditMessage";
       readonly visitId: string;
-      readonly kind: "coming" | "left";
+      readonly kind: "coming" | "left" | "serving";
       readonly by?: string;
+      readonly waitedSeconds?: number;
     };
 
 export type StepResult = {
@@ -74,6 +86,7 @@ const beginWaiting = (startedAt: number): VisitState => ({
   startedAt,
   remindersSent: 0,
   acknowledged: false,
+  served: false,
 });
 
 const resumeWaiting = (state: OpenVisit): VisitState => ({
@@ -82,10 +95,25 @@ const resumeWaiting = (state: OpenVisit): VisitState => ({
   startedAt: state.startedAt,
   remindersSent: state.remindersSent,
   acknowledged: state.acknowledged,
+  served: state.served,
 });
 
+const presentAt = (
+  guestSince: number,
+  serving: boolean,
+  waitingSince: number | undefined,
+): PresentState => ({
+  _tag: "Present",
+  guestSince,
+  waitingSince: serving ? undefined : waitingSince,
+  serving,
+});
+
+const presentFromGuest = (at: number, serving: boolean): PresentState =>
+  presentAt(at, serving, serving ? undefined : at);
+
 const nextReminderAt = (settings: VisitSettings, state: OpenVisit): number | undefined => {
-  if (state.acknowledged || state.remindersSent >= settings.maxReminders) {
+  if (state.acknowledged || state.served || state.remindersSent >= settings.maxReminders) {
     return undefined;
   }
   return state.startedAt + (state.remindersSent + 1) * settings.reminderMs;
@@ -112,13 +140,16 @@ const withReminder = (settings: VisitSettings, state: OpenVisit, now: number): S
 
 const maybeStartWaiting = (
   settings: VisitSettings,
-  occupiedSince: number,
+  present: PresentState,
   now: number,
 ): StepResult => {
-  if (now - occupiedSince < settings.waitMs) {
-    return stay({ _tag: "Present", occupiedSince });
+  if (present.serving || present.waitingSince === undefined) {
+    return stay(present);
   }
-  const startedAt = occupiedSince + settings.waitMs;
+  if (now - present.waitingSince < settings.waitMs) {
+    return stay(present);
+  }
+  const startedAt = present.waitingSince + settings.waitMs;
   return {
     state: beginWaiting(startedAt),
     commands: [
@@ -131,13 +162,28 @@ const maybeStartWaiting = (
   };
 };
 
-const onGuest = (settings: VisitSettings, state: VisitState, at: number): StepResult => {
+const guestWaitingAgain = (at: number): StepResult => ({
+  state: presentFromGuest(at, false),
+  commands: [],
+});
+
+const onGuest = (
+  settings: VisitSettings,
+  state: VisitState,
+  serving: boolean,
+  at: number,
+): StepResult => {
   switch (state._tag) {
     case "Idle":
-      return stay({ _tag: "Present", occupiedSince: at });
-    case "Present":
-      return maybeStartWaiting(settings, state.occupiedSince, at);
+      return stay(presentFromGuest(at, serving));
+    case "Present": {
+      const waitingSince = serving ? undefined : (state.waitingSince ?? at);
+      return maybeStartWaiting(settings, presentAt(state.guestSince, serving, waitingSince), at);
+    }
     case "Waiting":
+      if (state.served) {
+        return serving ? stay(state) : guestWaitingAgain(at);
+      }
       return withReminder(settings, state, at);
     case "Leaving":
       return stay(resumeWaiting(state));
@@ -157,6 +203,7 @@ const onEmpty = (state: VisitState, at: number): StepResult => {
         emptySince: at,
         remindersSent: state.remindersSent,
         acknowledged: state.acknowledged,
+        served: state.served,
       });
     case "Leaving":
       return stay(state);
@@ -168,7 +215,7 @@ const onTick = (settings: VisitSettings, state: VisitState, now: number): StepRe
     case "Idle":
       return stay(state);
     case "Present":
-      return maybeStartWaiting(settings, state.occupiedSince, now);
+      return maybeStartWaiting(settings, state, now);
     case "Waiting":
       return withReminder(settings, state, now);
     case "Leaving": {
@@ -196,14 +243,39 @@ const onAcknowledge = (state: VisitState, visitId: string, by: string): StepResu
   };
 };
 
+const onServed = (state: VisitState, at: number): StepResult => {
+  if (state._tag !== "Waiting" && state._tag !== "Leaving") {
+    return stay(state);
+  }
+  if (state.served) {
+    return stay(state);
+  }
+  const waitedSeconds = at - state.startedAt;
+  return {
+    state: { ...state, served: true },
+    commands: [
+      {
+        _tag: "EditMessage",
+        visitId: state.visitId,
+        kind: "serving",
+        waitedSeconds,
+      },
+    ],
+  };
+};
+
 export const step = (settings: VisitSettings, state: VisitState, input: VisitInput): StepResult => {
   switch (input._tag) {
     case "Occupancy":
-      return input.guest ? onGuest(settings, state, input.at) : onEmpty(state, input.at);
+      return input.guest
+        ? onGuest(settings, state, input.serving, input.at)
+        : onEmpty(state, input.at);
     case "Tick":
       return onTick(settings, state, input.now);
     case "Acknowledge":
       return onAcknowledge(state, input.visitId, input.by);
+    case "Served":
+      return onServed(state, input.at);
   }
 };
 
@@ -212,7 +284,10 @@ export const nextWakeUp = (settings: VisitSettings, state: VisitState): number |
     case "Idle":
       return undefined;
     case "Present":
-      return state.occupiedSince + settings.waitMs;
+      if (state.serving || state.waitingSince === undefined) {
+        return undefined;
+      }
+      return state.waitingSince + settings.waitMs;
     case "Waiting":
       return nextReminderAt(settings, state);
     case "Leaving": {

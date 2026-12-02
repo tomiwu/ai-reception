@@ -14,6 +14,21 @@ const settings: VisitSettings = {
 const collectCommands = (queue: Queue.Queue<Command>, count: number) =>
   commandStream(queue).pipe(Stream.take(count), Stream.runCollect);
 
+const guestOnly = (guest: boolean, at: number, serving = false) => ({
+  guest,
+  serving,
+  at,
+});
+
+const machineOpts = (
+  occupancy: Stream.Stream<{ guest: boolean; serving: boolean; at: number }>,
+) => ({
+  settings,
+  occupancy,
+  acknowledges: Stream.empty,
+  served: Stream.empty,
+});
+
 describe("VisitMachine", () => {
   it.effect(
     "sends a wait message after WAIT_SECONDS from occupancy",
@@ -21,12 +36,15 @@ describe("VisitMachine", () => {
       Effect.gen(function* () {
         const commandQueue = yield* Queue.bounded<Command>(16);
         const occupancy = Stream.fromIterable([
-          { guest: true, at: 0 },
-          { guest: true, at: 0 },
+          { guest: true, serving: false, at: 0 },
+          { guest: true, serving: false, at: 0 },
         ]);
 
         const machine = yield* Effect.forkDetach(
-          runVisitMachine({ settings, occupancy, acknowledges: Stream.empty }, commandQueue),
+          runVisitMachine(
+            { settings, occupancy, acknowledges: Stream.empty, served: Stream.empty },
+            commandQueue,
+          ),
         );
 
         yield* Effect.yieldNow;
@@ -49,10 +67,13 @@ describe("VisitMachine", () => {
     () =>
       Effect.gen(function* () {
         const commandQueue = yield* Queue.bounded<Command>(16);
-        const occupancy = Stream.fromIterable([{ guest: true, at: 0 }]);
+        const occupancy = Stream.fromIterable([{ guest: true, serving: false, at: 0 }]);
 
         const machine = yield* Effect.forkDetach(
-          runVisitMachine({ settings, occupancy, acknowledges: Stream.empty }, commandQueue),
+          runVisitMachine(
+            { settings, occupancy, acknowledges: Stream.empty, served: Stream.empty },
+            commandQueue,
+          ),
         );
 
         yield* Effect.yieldNow;
@@ -76,18 +97,18 @@ describe("VisitMachine", () => {
     () =>
       Effect.gen(function* () {
         const commandQueue = yield* Queue.bounded<Command>(16);
-        const occupancy = Stream.fromIterable([{ guest: true, at: 0 }]).pipe(
+        const occupancy = Stream.fromIterable([guestOnly(true, 0)]).pipe(
           Stream.concat(
             Stream.fromEffect(
               Effect.sleep(Duration.millis(20_000)).pipe(
-                Effect.map(() => ({ guest: false, at: 20_000 })),
+                Effect.map(() => guestOnly(false, 20_000)),
               ),
             ),
           ),
         );
 
         const machine = yield* Effect.forkDetach(
-          runVisitMachine({ settings, occupancy, acknowledges: Stream.empty }, commandQueue),
+          runVisitMachine(machineOpts(occupancy), commandQueue),
         );
 
         yield* Effect.yieldNow;
@@ -111,7 +132,7 @@ describe("VisitMachine", () => {
     () =>
       Effect.gen(function* () {
         const commandQueue = yield* Queue.bounded<Command>(16);
-        const occupancy = Stream.fromIterable([{ guest: true, at: 0 }]);
+        const occupancy = Stream.fromIterable([guestOnly(true, 0)]);
         const acknowledges = Stream.fromEffect(
           Effect.sleep(Duration.millis(10_500)).pipe(
             Effect.map(() => ({ visitId: "visit-10000", by: "staff-b" })),
@@ -119,7 +140,7 @@ describe("VisitMachine", () => {
         );
 
         const machine = yield* Effect.forkDetach(
-          runVisitMachine({ settings, occupancy, acknowledges }, commandQueue),
+          runVisitMachine({ ...machineOpts(occupancy), acknowledges }, commandQueue),
         );
 
         yield* Effect.yieldNow;
@@ -147,18 +168,16 @@ describe("VisitMachine", () => {
     () =>
       Effect.gen(function* () {
         const commandQueue = yield* Queue.bounded<Command>(16);
-        const occupancy = Stream.fromIterable([{ guest: true, at: 0 }]).pipe(
+        const occupancy = Stream.fromIterable([guestOnly(true, 0)]).pipe(
           Stream.concat(
             Stream.fromEffect(
-              Effect.sleep(Duration.millis(5_000)).pipe(
-                Effect.map(() => ({ guest: false, at: 5_000 })),
-              ),
+              Effect.sleep(Duration.millis(5_000)).pipe(Effect.map(() => guestOnly(false, 5_000))),
             ),
           ),
         );
 
         const machine = yield* Effect.forkDetach(
-          runVisitMachine({ settings, occupancy, acknowledges: Stream.empty }, commandQueue),
+          runVisitMachine(machineOpts(occupancy), commandQueue),
         );
 
         yield* Effect.yieldNow;
@@ -175,10 +194,13 @@ describe("VisitMachine", () => {
     () =>
       Effect.gen(function* () {
         const commandQueue = yield* Queue.bounded<Command>(16);
-        const occupancy = Stream.fromIterable([{ guest: true, at: 0 }]);
+        const occupancy = Stream.fromIterable([{ guest: true, serving: false, at: 0 }]);
 
         const machine = yield* Effect.forkDetach(
-          runVisitMachine({ settings, occupancy, acknowledges: Stream.empty }, commandQueue),
+          runVisitMachine(
+            { settings, occupancy, acknowledges: Stream.empty, served: Stream.empty },
+            commandQueue,
+          ),
         );
 
         yield* Effect.yieldNow;
@@ -204,32 +226,30 @@ describe("VisitMachine", () => {
     () =>
       Effect.gen(function* () {
         const commandQueue = yield* Queue.bounded<Command>(16);
-        const occupancy = Stream.fromIterable([{ guest: true, at: 0 }]).pipe(
+        const occupancy = Stream.fromIterable([guestOnly(true, 0)]).pipe(
           Stream.concat(
             Stream.fromEffect(
               Effect.sleep(Duration.millis(20_000)).pipe(
-                Effect.map(() => ({ guest: false, at: 20_000 })),
+                Effect.map(() => guestOnly(false, 20_000)),
               ),
             ),
           ),
           Stream.concat(
             Stream.fromEffect(
-              Effect.sleep(Duration.millis(5_000)).pipe(
-                Effect.map(() => ({ guest: true, at: 25_000 })),
-              ),
+              Effect.sleep(Duration.millis(5_000)).pipe(Effect.map(() => guestOnly(true, 25_000))),
             ),
           ),
           Stream.concat(
             Stream.fromEffect(
               Effect.sleep(Duration.millis(10_000)).pipe(
-                Effect.map(() => ({ guest: false, at: 35_000 })),
+                Effect.map(() => guestOnly(false, 35_000)),
               ),
             ),
           ),
         );
 
         const machine = yield* Effect.forkDetach(
-          runVisitMachine({ settings, occupancy, acknowledges: Stream.empty }, commandQueue),
+          runVisitMachine(machineOpts(occupancy), commandQueue),
         );
 
         yield* Effect.yieldNow;
@@ -244,6 +264,123 @@ describe("VisitMachine", () => {
           visitId: "visit-10000",
           kind: "left",
         });
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "stops reminders and edits serving when staff arrives during a wait",
+    () =>
+      Effect.gen(function* () {
+        const commandQueue = yield* Queue.bounded<Command>(16);
+        const occupancy = Stream.fromIterable([guestOnly(true, 0)]);
+        const served = Stream.fromEffect(
+          Effect.sleep(Duration.millis(20_000)).pipe(Effect.map(() => ({ at: 20_000 }))),
+        );
+
+        const machine = yield* Effect.forkDetach(
+          runVisitMachine({ ...machineOpts(occupancy), served }, commandQueue),
+        );
+
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(10_000);
+        yield* Queue.take(commandQueue);
+        yield* TestClock.adjust(10_000);
+        const serving = yield* Queue.take(commandQueue);
+        yield* TestClock.adjust(120_000);
+        const pending = yield* Queue.poll(commandQueue);
+        yield* Fiber.interrupt(machine);
+
+        assert.deepStrictEqual(serving, {
+          _tag: "EditMessage",
+          visitId: "visit-10000",
+          kind: "serving",
+          waitedSeconds: 10_000,
+        });
+        assert.strictEqual(Option.isNone(pending), true);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "does not send a wait message when the guest arrives while staff is serving",
+    () =>
+      Effect.gen(function* () {
+        const commandQueue = yield* Queue.bounded<Command>(16);
+        const occupancy = Stream.fromIterable([guestOnly(true, 0, true)]);
+
+        const machine = yield* Effect.forkDetach(
+          runVisitMachine(machineOpts(occupancy), commandQueue),
+        );
+
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(120_000);
+        const pending = yield* Queue.poll(commandQueue);
+        yield* Fiber.interrupt(machine);
+
+        assert.strictEqual(Option.isNone(pending), true);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "sends a new wait message after staff leaves and the guest waits again",
+    () =>
+      Effect.gen(function* () {
+        const commandQueue = yield* Queue.bounded<Command>(16);
+        const occupancy = Stream.fromIterable([guestOnly(true, 0)]).pipe(
+          Stream.concat(
+            Stream.fromEffect(
+              Effect.sleep(Duration.millis(30_000)).pipe(
+                Effect.map(() => guestOnly(true, 30_000, false)),
+              ),
+            ),
+          ),
+        );
+        const served = Stream.fromEffect(
+          Effect.sleep(Duration.millis(20_000)).pipe(Effect.map(() => ({ at: 20_000 }))),
+        );
+
+        const machine = yield* Effect.forkDetach(
+          runVisitMachine({ ...machineOpts(occupancy), served }, commandQueue),
+        );
+
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(10_000);
+        yield* Queue.take(commandQueue);
+        yield* TestClock.adjust(20_000);
+        yield* Queue.take(commandQueue);
+        yield* TestClock.adjust(10_000);
+        yield* TestClock.adjust(10_000);
+        const secondWait = yield* Queue.take(commandQueue);
+        yield* Fiber.interrupt(machine);
+
+        assert.deepStrictEqual(secondWait, {
+          _tag: "SendWaitMessage",
+          visitId: "visit-40000",
+          startedAt: 40_000,
+        });
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "does not react to served without a staff zone",
+    () =>
+      Effect.gen(function* () {
+        const commandQueue = yield* Queue.bounded<Command>(16);
+        const occupancy = Stream.fromIterable([guestOnly(true, 0)]);
+        const served = Stream.fromIterable([{ at: 20_000 }]);
+
+        const machine = yield* Effect.forkDetach(
+          runVisitMachine({ ...machineOpts(occupancy), served }, commandQueue),
+        );
+
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(10_000);
+        yield* Queue.take(commandQueue);
+        yield* TestClock.adjust(10_000);
+        yield* TestClock.adjust(60_000);
+        const reminder = yield* Queue.take(commandQueue);
+        yield* Fiber.interrupt(machine);
+
+        assert.strictEqual(reminder._tag, "SendReminder");
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
 });

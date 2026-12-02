@@ -123,10 +123,10 @@ const reminderSeconds = (calls: ReadonlyArray<RecordedNotifierCall>): Array<numb
 
 const guestAt = (leaveAt: number) =>
   Stream.concat(
-    Stream.fromIterable([{ guest: true, at: 0 }]),
+    Stream.fromIterable([{ guest: true, serving: false, at: 0 }]),
     Stream.fromEffect(
       Effect.sleep(Duration.millis(leaveAt)).pipe(
-        Effect.map(() => ({ guest: false, at: leaveAt })),
+        Effect.map(() => ({ guest: false, serving: false, at: leaveAt })),
       ),
     ),
   );
@@ -144,7 +144,8 @@ describe("reception", () => {
       });
       const fiber = yield* runReception({
         settings,
-        occupancy: Stream.fromIterable([{ guest: true, at: 4_000 }]),
+        occupancy: Stream.fromIterable([{ guest: true, serving: false, at: 4_000 }]),
+        served: Stream.empty,
       }).pipe(
         Effect.provide(
           Layer.mergeAll(NotifierTestLive, updatesLayer(activeVisit, blockingClient(), review)),
@@ -167,7 +168,8 @@ describe("reception", () => {
           const recorder = yield* NotifierTestRecorder;
           const fiber = yield* runReception({
             settings,
-            occupancy: Stream.fromIterable([{ guest: true, at: 0 }]),
+            occupancy: Stream.fromIterable([{ guest: true, serving: false, at: 0 }]),
+            served: Stream.empty,
           }).pipe(Effect.forkDetach);
 
           yield* Effect.yieldNow;
@@ -205,6 +207,7 @@ describe("reception", () => {
           const fiber = yield* runReception({
             settings,
             occupancy: guestAt(200_000),
+            served: Stream.empty,
           }).pipe(Effect.forkDetach);
 
           yield* Effect.yieldNow;
@@ -296,6 +299,7 @@ describe("reception", () => {
           const fiber = yield* runReception({
             settings,
             occupancy: guestAt(200_000),
+            served: Stream.empty,
           }).pipe(Effect.forkDetach);
 
           yield* Effect.yieldNow;

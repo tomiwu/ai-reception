@@ -7,9 +7,14 @@ import { ActiveVisit, Updates } from "../notify/Updates.ts";
 import type { NotifierEditKind } from "../notify/Visit.ts";
 import { commandStream, runVisitMachine } from "./VisitMachine.ts";
 
+export type ServedAt = {
+  readonly at: number;
+};
+
 export type ReceptionOptions = {
   readonly settings: VisitSettings;
   readonly occupancy: Stream.Stream<Occupancy>;
+  readonly served: Stream.Stream<ServedAt>;
 };
 
 const millisToSeconds = (millis: number): number => Math.max(0, Math.floor(millis / 1000));
@@ -65,7 +70,12 @@ const handleCommand = (
     const editKind: NotifierEditKind =
       command.kind === "coming"
         ? { _tag: "Coming", name: command.by ?? "Staff", atMillis: now }
-        : { _tag: "GuestLeft", waitedSeconds: millisToSeconds(now - startedAtMillis) };
+        : command.kind === "serving"
+          ? {
+              _tag: "Serving",
+              waitedSeconds: millisToSeconds(command.waitedSeconds ?? now - startedAtMillis),
+            }
+          : { _tag: "GuestLeft", waitedSeconds: millisToSeconds(now - startedAtMillis) };
     yield* runNotify(notifier.edit(visit, editKind));
     if (command.kind === "left") {
       yield* Ref.set(activeVisit, Option.none());
@@ -98,6 +108,7 @@ export const runReception = (
       {
         settings: options.settings,
         occupancy: options.occupancy,
+        served: options.served,
         acknowledges: updates.taps.pipe(
           Stream.map((tap) => ({
             visitId: tap.visitId,

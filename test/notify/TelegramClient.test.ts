@@ -149,7 +149,7 @@ describe("TelegramClient", () => {
                 message_id: 42,
                 chat: { id: 111111111, type: "private" },
                 date: 1,
-                text: "Serving.",
+                text: "Serving (waited 45 s).",
               },
             },
           },
@@ -182,7 +182,7 @@ describe("TelegramClient", () => {
         ]);
         const updates = yield* Effect.gen(function* () {
           const client = yield* TelegramClient;
-          yield* client.editMessageText({ messageId: 42, text: "Serving." });
+          yield* client.editMessageText({ messageId: 42, text: "Serving (waited 45 s)." });
           yield* client.answerCallbackQuery({ callbackQueryId: "cq1" });
           return yield* client.getUpdates({ offset: 10 });
         }).pipe(Effect.provide(telegramLayer(fake.baseUrl)));
@@ -203,7 +203,7 @@ describe("TelegramClient", () => {
         expect(fake.requests[0]?.method).toBe("editMessageText");
         expect(edit.chat_id).toBe(111111111);
         expect(edit.message_id).toBe(42);
-        expect(edit.text).toBe("Serving.");
+        expect(edit.text).toBe("Serving (waited 45 s).");
         const answer = JSON.parse(fake.requests[1]?.body ?? "{}") as Record<string, unknown>;
         expect(fake.requests[1]?.method).toBe("answerCallbackQuery");
         expect(answer.callback_query_id).toBe("cq1");

@@ -14,16 +14,27 @@ export type AcknowledgeEvent = {
   readonly by: string;
 };
 
+export type ServedEvent = {
+  readonly at: number;
+};
+
 export type VisitMachineOptions = {
   readonly settings: VisitSettings;
   readonly occupancy: Stream.Stream<Occupancy>;
   readonly acknowledges: Stream.Stream<AcknowledgeEvent>;
+  readonly served: Stream.Stream<ServedEvent>;
 };
 
 const occupancyInput = (occupancy: Occupancy): VisitInput => ({
   _tag: "Occupancy",
   guest: occupancy.guest,
+  serving: occupancy.serving,
   at: occupancy.at,
+});
+
+const servedInput = (event: ServedEvent): VisitInput => ({
+  _tag: "Served",
+  at: event.at,
 });
 
 const acknowledgeInput = (event: AcknowledgeEvent): VisitInput => ({
@@ -73,8 +84,11 @@ export const runVisitMachine = (
     );
 
     const inputs = Stream.merge(
-      options.occupancy.pipe(Stream.map(occupancyInput)),
-      options.acknowledges.pipe(Stream.map(acknowledgeInput)),
+      Stream.merge(
+        options.occupancy.pipe(Stream.map(occupancyInput)),
+        options.acknowledges.pipe(Stream.map(acknowledgeInput)),
+      ),
+      options.served.pipe(Stream.map(servedInput)),
     );
 
     yield* scheduler.pipe(Effect.forkChild);
