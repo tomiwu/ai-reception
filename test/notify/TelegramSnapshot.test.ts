@@ -216,13 +216,13 @@ describe("Telegram wait snapshot", () => {
         yield* Ref.set(yield* LatestFrame, Option.some({ jpeg: tinyJpeg, at: 1 }));
         const notifier = yield* Notifier;
         yield* notifier.sendWait(visit);
-        yield* notifier.edit(visit, { _tag: "Serving" });
+        yield* notifier.edit(visit, { _tag: "Serving", waitedSeconds: 45 });
       }).pipe(Effect.provide(layers), Effect.provide(latest));
       expect(methods(telegram)).toEqual(["sendPhoto", "sendMessage", "editMessageText"]);
       const text = JSON.parse(telegram.requests[1]?.body ?? "{}") as { text?: string };
       expect(text.text).toBe("Guest waiting at the reception (since 11:03:05).");
       const edit = JSON.parse(telegram.requests[2]?.body ?? "{}") as { text?: string };
-      expect(edit.text).toBe("Serving.");
+      expect(edit.text).toBe("Serving (waited 45 s).");
     }),
   );
 
@@ -238,14 +238,14 @@ describe("Telegram wait snapshot", () => {
         const notifier = yield* Notifier;
         yield* notifier.sendWait(visit);
         yield* notifier.sendReminder(visit, 1, 70);
-        yield* notifier.edit(visit, { _tag: "Serving" });
+        yield* notifier.edit(visit, { _tag: "Serving", waitedSeconds: 45 });
       }).pipe(Effect.provide(layers), Effect.provide(latest));
       expect(methods(telegram)).toEqual(["sendPhoto", "sendMessage", "editMessageCaption"]);
       const reminder = JSON.parse(telegram.requests[1]?.body ?? "{}") as { text?: string };
       expect(reminder.text).toBe("Reminder 1/5: guest still waiting (1 min 10 s).");
       expect(telegram.requests[1]?.contentType).toContain("application/json");
       const edit = JSON.parse(telegram.requests[2]?.body ?? "{}") as { caption?: string };
-      expect(edit.caption).toBe("Serving.");
+      expect(edit.caption).toBe("Serving (waited 45 s).");
     }),
   );
 

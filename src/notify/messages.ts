@@ -38,7 +38,7 @@ export const editMessageText = (kind: NotifierEditKind, timeZone: string): strin
     case "GuestLeft":
       return `Guest left (waited ${formatWaitedDuration(kind.waitedSeconds)}).`;
     case "Serving":
-      return "Serving.";
+      return `Serving (waited ${formatWaitedDuration(kind.waitedSeconds)}).`;
   }
 };
 

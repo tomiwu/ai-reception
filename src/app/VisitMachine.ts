@@ -23,6 +23,7 @@ export type VisitMachineOptions = {
 const occupancyInput = (occupancy: Occupancy): VisitInput => ({
   _tag: "Occupancy",
   guest: occupancy.guest,
+  staff: occupancy.staff,
   at: occupancy.at,
 });
 

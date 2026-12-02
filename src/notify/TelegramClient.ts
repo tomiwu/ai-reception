@@ -4,7 +4,7 @@ import {
   Data,
   Duration,
   Effect,
-  Exit,
+  type Exit,
   Layer,
   Option,
   Redacted,

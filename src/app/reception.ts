@@ -62,10 +62,11 @@ const handleCommand = (
       return;
     }
 
+    const waitedSeconds = millisToSeconds(command.waitedSeconds ?? now - startedAtMillis);
     const editKind: NotifierEditKind =
       command.kind === "coming"
         ? { _tag: "Coming", name: command.by ?? "Staff", atMillis: now }
-        : { _tag: "GuestLeft", waitedSeconds: millisToSeconds(now - startedAtMillis) };
+        : { _tag: command.kind === "serving" ? "Serving" : "GuestLeft", waitedSeconds };
     yield* runNotify(notifier.edit(visit, editKind));
     if (command.kind === "left") {
       yield* Ref.set(activeVisit, Option.none());

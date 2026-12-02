@@ -68,7 +68,7 @@ describe("Notifier", () => {
         const notifier = yield* Notifier;
         yield* notifier.sendWait(visit);
         yield* notifier.sendReminder(visit, 2, 130);
-        yield* notifier.edit(visit, { _tag: "Serving" });
+        yield* notifier.edit(visit, { _tag: "Serving", waitedSeconds: 45 });
       }).pipe(Effect.provide(layers));
       const first = JSON.parse(fake.requests[0]?.body ?? "{}") as Record<string, unknown>;
       expect(first.chat_id).toBe(111111111);
@@ -91,7 +91,7 @@ describe("Notifier", () => {
       const serving = JSON.parse(fake.requests[2]?.body ?? "{}") as Record<string, unknown>;
       expect(serving.chat_id).toBe(111111111);
       expect(serving.message_id).toBe(100);
-      expect(serving.text).toBe("Serving.");
+      expect(serving.text).toBe("Serving (waited 45 s).");
       yield* Effect.promise(() => fake.close());
     }),
   );
@@ -123,7 +123,7 @@ describe("Notifier", () => {
         const notifier = yield* Notifier;
         yield* notifier.sendWait(visit);
         yield* notifier.sendReminder(visit, 1, 70);
-        yield* notifier.edit(visit, { _tag: "Serving" });
+        yield* notifier.edit(visit, { _tag: "Serving", waitedSeconds: 70 });
       }).pipe(Effect.provide(layers));
       const sends = fake.requests
         .filter((request) => request.method === "sendMessage")

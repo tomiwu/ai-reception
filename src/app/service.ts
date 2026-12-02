@@ -51,17 +51,16 @@ export const runService = Effect.gen(function* () {
   yield* logStartup(settings);
   const { stream } = yield* makeFrameStream(settings.frameSeconds ?? 2);
   const reception = yield* ReceptionStateService;
-  // Until #12: a guest waits only when no staff person is at the desk.
-  const occupancy = reception.occupancy.pipe(
-    Stream.map(({ guest, staff, at }) => ({ guest: guest && !staff, at })),
-  );
   yield* Effect.all(
     [
       logReceptionChanges,
       logLlmUsage,
       runFramePipeline(stream),
       labelStoreRetention,
-      runReception({ settings: visitSettingsFrom(settings), occupancy }),
+      runReception({
+        settings: visitSettingsFrom(settings),
+        occupancy: reception.occupancy,
+      }),
     ],
     { concurrency: "unbounded", discard: true },
   );
