@@ -14,7 +14,7 @@ RequestExecutionLevel user
 
 Section "Install"
     SetOutPath "$INSTDIR"
-    File "..\..\target\release\bar-app.exe"
+    File "..\..\..\target\release\bar-app.exe"
     WriteUninstaller "$INSTDIR\uninstall.exe"
     CreateDirectory "$SMPROGRAMS\ai-reception"
     CreateShortCut "$SMPROGRAMS\ai-reception\Bar app.lnk" "$INSTDIR\bar-app.exe"

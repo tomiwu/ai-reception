@@ -1,6 +1,4 @@
 use serde::Deserialize;
-use std::fs;
-use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -58,13 +56,11 @@ pub fn parse_alert_end_json(text: &str) -> Result<AlertEndEventData, serde_json:
     serde_json::from_str(text)
 }
 
-pub fn load_fixture_if_present(path: &Path) -> Option<String> {
-    fs::read_to_string(path).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::path::Path;
 
     const STATE_FIXTURE: &str = r#"{
   "state": "GUEST_WAITING",
@@ -89,20 +85,20 @@ mod tests {
     const ALERT_END_FIXTURE: &str = r#"{
   "alertId": "visit-1",
   "reason": "served",
-  "by": "Ada",
+  "by": "bar-staff",
   "at": "2026-01-15T10:05:00Z"
 }"#;
 
-    fn fixture_dir() -> Option<std::path::PathBuf> {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/client-api");
-        if root.is_dir() { Some(root) } else { None }
+    fn fixture_or(name: &str, fallback: &str) -> String {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test/fixtures/client-api")
+            .join(name);
+        fs::read_to_string(path).unwrap_or_else(|_| fallback.to_string())
     }
 
     #[test]
     fn parses_state_event_from_inline_or_fixture() {
-        let text = fixture_dir()
-            .and_then(|d| load_fixture_if_present(&d.join("state-guest-waiting.json")))
-            .unwrap_or_else(|| STATE_FIXTURE.to_string());
+        let text = fixture_or("state-guest-waiting.json", STATE_FIXTURE);
         let parsed = parse_state_json(&text).expect("state");
         assert_eq!(parsed.state, ReceptionState::GuestWaiting);
         assert!(parsed.alert.is_some());
@@ -110,18 +106,55 @@ mod tests {
 
     #[test]
     fn parses_alert_and_alert_end() {
-        let alert_text = fixture_dir()
-            .and_then(|d| load_fixture_if_present(&d.join("alert.json")))
-            .unwrap_or_else(|| ALERT_FIXTURE.to_string());
+        let alert_text = fixture_or("alert.json", ALERT_FIXTURE);
         let alert = parse_alert_json(&alert_text).expect("alert");
         assert_eq!(alert.alert_id, "visit-1");
         assert_eq!(alert.reminders, 1);
 
-        let end_text = fixture_dir()
-            .and_then(|d| load_fixture_if_present(&d.join("alert-end-served.json")))
-            .unwrap_or_else(|| ALERT_END_FIXTURE.to_string());
+        let end_text = fixture_or("alert-end-served.json", ALERT_END_FIXTURE);
         let end = parse_alert_end_json(&end_text).expect("alert-end");
         assert_eq!(end.reason, AlertEndReason::Served);
-        assert_eq!(end.by.as_deref(), Some("Ada"));
+        assert_eq!(end.by.as_deref(), Some("bar-staff"));
+    }
+
+    #[test]
+    fn parses_each_state_and_end_reason() {
+        for (name, state) in [
+            ("EMPTY", ReceptionState::Empty),
+            ("STAFF_ONLY", ReceptionState::StaffOnly),
+            ("GUEST_WAITING", ReceptionState::GuestWaiting),
+            ("SERVING", ReceptionState::Serving),
+        ] {
+            let text =
+                format!(r#"{{"state":"{name}","since":"2026-01-15T10:00:00Z","alert":null}}"#);
+            let parsed = parse_state_json(&text).expect(name);
+            assert_eq!(parsed.state, state);
+            assert!(parsed.alert.is_none());
+        }
+        for (name, reason) in [
+            ("acknowledged", AlertEndReason::Acknowledged),
+            ("served", AlertEndReason::Served),
+            ("left", AlertEndReason::Left),
+            ("dismissed", AlertEndReason::Dismissed),
+        ] {
+            let text = format!(
+                r#"{{"alertId":"visit-1","reason":"{name}","by":null,"at":"2026-01-15T10:05:00Z"}}"#
+            );
+            let parsed = parse_alert_end_json(&text).expect(name);
+            assert_eq!(parsed.reason, reason);
+            assert_eq!(parsed.by, None);
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_state_and_snake_case_alert_fields() {
+        assert!(
+            parse_state_json(r#"{"state":"WAITING","since":"2026-01-15T10:00:00Z","alert":null}"#)
+                .is_err()
+        );
+        assert!(parse_alert_json(
+            r#"{"alert_id":"visit-1","startedAt":"2026-01-15T10:00:00Z","waitSeconds":1,"reminders":0}"#
+        )
+        .is_err());
     }
 }

@@ -8,6 +8,9 @@ pub struct SseMessage {
 #[derive(Debug, Default)]
 pub struct SseParser {
     buffer: String,
+    id: Option<String>,
+    event: Option<String>,
+    data: Vec<String>,
 }
 
 impl SseParser {
@@ -18,50 +21,63 @@ impl SseParser {
     pub fn push(&mut self, chunk: &str) -> Vec<SseMessage> {
         self.buffer.push_str(chunk);
         let mut out = Vec::new();
-        while let Some(split) = find_event_boundary(&self.buffer) {
-            let (raw, rest) = self.buffer.split_at(split);
-            let event_text = raw.trim_end_matches(['\r', '\n']);
-            if !event_text.is_empty() {
-                out.push(parse_one_event(event_text));
+        while let Some((line_end, next)) = line_span(&self.buffer) {
+            let line = self.buffer[..line_end].to_string();
+            self.buffer.replace_range(..next, "");
+            if line.is_empty() {
+                if let Some(message) = self.dispatch() {
+                    out.push(message);
+                }
+                continue;
             }
-            self.buffer = rest.to_string();
+            if line.starts_with(':') {
+                continue;
+            }
+            self.apply_field(&line);
         }
         out
     }
-}
 
-fn find_event_boundary(buf: &str) -> Option<usize> {
-    buf.find("\n\n")
-        .map(|i| i + 2)
-        .or_else(|| buf.find("\r\n\r\n").map(|i| i + 4))
-}
+    fn dispatch(&mut self) -> Option<SseMessage> {
+        let data = std::mem::take(&mut self.data);
+        let event = self.event.take();
+        if !has_data(&data) {
+            return None;
+        }
+        Some(SseMessage {
+            id: self.id.clone(),
+            event,
+            data,
+        })
+    }
 
-fn parse_one_event(block: &str) -> SseMessage {
-    let mut id = None;
-    let mut event = None;
-    let mut data = Vec::new();
-    let normalized = block.replace("\r\n", "\n");
-    for line in normalized.lines() {
-        if line.is_empty() {
-            continue;
-        }
-        if let Some(comment) = line.strip_prefix(':') {
-            let _ = comment;
-            continue;
-        }
-        if let Some(value) = line.strip_prefix("id:") {
-            id = Some(value.trim_start().to_string());
-            continue;
-        }
-        if let Some(value) = line.strip_prefix("event:") {
-            event = Some(value.trim_start().to_string());
-            continue;
-        }
-        if let Some(value) = line.strip_prefix("data:") {
-            data.push(value.trim_start().to_string());
+    fn apply_field(&mut self, line: &str) {
+        let (name, raw) = line.split_once(':').unwrap_or((line, ""));
+        let value = raw.strip_prefix(' ').unwrap_or(raw);
+        match name {
+            "id" => self.id = Some(value.to_string()),
+            "event" => self.event = Some(value.to_string()),
+            "data" => self.data.push(value.to_string()),
+            _ => {}
         }
     }
-    SseMessage { id, event, data }
+}
+
+fn has_data(lines: &[String]) -> bool {
+    lines.len() > 1 || lines.iter().any(|line| !line.is_empty())
+}
+
+fn line_span(buffer: &str) -> Option<(usize, usize)> {
+    let bytes = buffer.as_bytes();
+    let end = bytes
+        .iter()
+        .position(|byte| *byte == b'\n' || *byte == b'\r')?;
+    let next = if bytes[end] == b'\r' && bytes.get(end + 1) == Some(&b'\n') {
+        end + 2
+    } else {
+        end + 1
+    };
+    Some((end, next))
 }
 
 #[cfg(test)]
@@ -70,9 +86,9 @@ mod tests {
 
     #[test]
     fn parses_basic_event_with_crlf() {
-        let mut p = SseParser::new();
+        let mut parser = SseParser::new();
         let chunk = "id: 1\r\nevent: state\r\ndata: {\"state\":\"EMPTY\"}\r\n\r\n";
-        let msgs = p.push(chunk);
+        let msgs = parser.push(chunk);
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].id.as_deref(), Some("1"));
         assert_eq!(msgs[0].event.as_deref(), Some("state"));
@@ -81,15 +97,69 @@ mod tests {
 
     #[test]
     fn splits_chunks_and_skips_comments() {
-        let mut p = SseParser::new();
-        let a = p.push("id: 2\r\nevent: alert\r\n");
-        assert!(a.is_empty());
-        let b = p.push(": keep-alive\r\ndata: {}\r\n\r\nid: 3\r\ndata: x\r\n");
-        assert_eq!(b.len(), 1);
-        assert_eq!(b[0].id.as_deref(), Some("2"));
-        let c = p.push("\r\n");
-        assert_eq!(c.len(), 1);
-        assert_eq!(c[0].id.as_deref(), Some("3"));
-        assert_eq!(c[0].data, vec!["x".to_string()]);
+        let mut parser = SseParser::new();
+        let first = parser.push("id: 2\r\nevent: alert\r\n");
+        assert!(first.is_empty());
+        let second = parser.push(": keep-alive\r\ndata: {}\r\n\r\nid: 3\r\ndata: x\r\n");
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].id.as_deref(), Some("2"));
+        assert_eq!(second[0].event.as_deref(), Some("alert"));
+        let third = parser.push("\r\n");
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].id.as_deref(), Some("3"));
+        assert_eq!(third[0].data, vec!["x".to_string()]);
+    }
+
+    #[test]
+    fn splits_a_crlf_across_chunks() {
+        let mut parser = SseParser::new();
+        assert!(parser.push("data: z\r").is_empty());
+        let msgs = parser.push("\n\r\n");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].data, vec!["z".to_string()]);
+    }
+
+    #[test]
+    fn blank_line_of_lf_and_crlf_ends_the_event() {
+        let mut parser = SseParser::new();
+        let msgs = parser.push("data: q\n\r\n");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].data, vec!["q".to_string()]);
+    }
+
+    #[test]
+    fn does_not_merge_events_across_a_blank_line() {
+        let mut parser = SseParser::new();
+        let msgs = parser.push("event: state\r\n\r\ndata: {}\n\n");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].event, None);
+        assert_eq!(msgs[0].data, vec!["{}".to_string()]);
+    }
+
+    #[test]
+    fn skips_comment_only_blocks_and_keeps_the_id() {
+        let mut parser = SseParser::new();
+        assert!(parser.push(": keep-alive\n\n").is_empty());
+        let msgs = parser.push("id: 4\n\ndata: b\n\n");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].id.as_deref(), Some("4"));
+        assert_eq!(msgs[0].data, vec!["b".to_string()]);
+    }
+
+    #[test]
+    fn strips_one_leading_space_from_a_field() {
+        let mut parser = SseParser::new();
+        let msgs = parser.push("data:  hi\n\n");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].data, vec![" hi".to_string()]);
+    }
+
+    #[test]
+    fn keeps_each_data_line_and_skips_an_empty_one() {
+        let mut parser = SseParser::new();
+        assert!(parser.push("data:\n\n").is_empty());
+        let msgs = parser.push("data: a\ndata: b\n\n");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].data, vec!["a".to_string(), "b".to_string()]);
     }
 }

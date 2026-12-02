@@ -123,6 +123,10 @@ jobs:
         run: |
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) {
             choco install nsis -y
+            $nsisDir = Join-Path ${env:ProgramFiles(x86)} "NSIS"
+            if (Test-Path (Join-Path $nsisDir "makensis.exe")) {
+              Add-Content -Path $env:GITHUB_PATH -Value $nsisDir
+            }
           }
       - name: Build installer
         working-directory: apps/bar-app/installer
