@@ -55,6 +55,27 @@ const expectNoSecret = (text: string): void => {
 };
 
 describe("loadSettings", () => {
+  it.effect("reads the optional client token as a secret with at least 24 characters", () =>
+    Effect.gen(function* () {
+      const token = "example-bar-api-token-24chars-min";
+      expect((yield* loadSettings({ ...validEnv })).clientToken).toBeUndefined();
+
+      const settings = yield* loadSettings({ ...validEnv, [`${PREFIX}_CLIENT_TOKEN`]: token });
+      expect(settings.clientToken === undefined ? "" : Redacted.value(settings.clientToken)).toBe(
+        token,
+      );
+      expect(JSON.stringify(settings)).not.toContain(token);
+      expect(String(settings)).not.toContain(token);
+
+      const short = "example-short-token";
+      const error = yield* Effect.flip(
+        loadSettings({ ...validEnv, [`${PREFIX}_CLIENT_TOKEN`]: short }),
+      );
+      expect(error.keys).toEqual([`${PREFIX}_CLIENT_TOKEN`]);
+      expect(JSON.stringify(error)).not.toContain(short);
+    }),
+  );
+
   it.effect("applies defaults when optional keys are missing", () =>
     loadSettings({ ...validEnv }).pipe(
       Effect.tap((settings) =>

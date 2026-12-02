@@ -6,6 +6,8 @@ import { ReceptionStateService } from "../app/ReceptionStateService.ts";
 import { SettingsConfig } from "../config/Config.ts";
 import type { FrameStreamStatusService } from "../frames/FrameStreamStatus.ts";
 import type { GatedLabeler } from "../label/GatedLabeler.ts";
+import { ClientApiRoutes } from "./api/routes.ts";
+import { keepAlives, sseText } from "./sse.ts";
 import {
   buildDashboardState,
   buildHealthResponse,
@@ -18,14 +20,10 @@ import { dashboardPageHtml } from "./dashboardPage.ts";
 const healthJson = HttpServerResponse.schemaJson(HealthResponseSchema);
 const stateJson = HttpServerResponse.schemaJson(DashboardStateSchema);
 const encodeStateJson = Schema.encodeUnknownEffect(Schema.toCodecJson(DashboardStateSchema));
-const textEncoder = new TextEncoder();
-const keepAlive = textEncoder.encode(": keep-alive\n\n");
 
 const stateEvent = (state: DashboardState) =>
   encodeStateJson(state).pipe(
-    Effect.map((encoded) =>
-      textEncoder.encode(`event: state\ndata: ${JSON.stringify(encoded)}\n\n`),
-    ),
+    Effect.map((encoded) => sseText(`event: state\ndata: ${JSON.stringify(encoded)}\n\n`)),
   );
 
 // Subscribe first so a change during the snapshot is not lost.
@@ -44,10 +42,6 @@ const eventsResponse = Effect.gen(function* () {
       return Stream.concat(Stream.make(initial), changes);
     }),
   ).pipe(Stream.mapEffect(stateEvent, { concurrency: 1 }), Stream.provideContext(context));
-  const keepAlives = Stream.tick("15 seconds").pipe(
-    Stream.drop(1),
-    Stream.map(() => keepAlive),
-  );
   return HttpServerResponse.stream(
     Stream.merge(stateEvents, keepAlives, { haltStrategy: "left" }),
     {
@@ -66,8 +60,11 @@ export const DashboardRoutes = Layer.mergeAll(
   HttpRouter.add("GET", "/events", eventsResponse),
 );
 
+// The client API paths give 404 when `AI_RECEPTION_CLIENT_TOKEN` is not set.
+export const AllRoutes = Layer.mergeAll(DashboardRoutes, ClientApiRoutes);
+
 export const dashboardServerLayer = (port: number) =>
-  HttpRouter.serve(DashboardRoutes).pipe(
+  HttpRouter.serve(AllRoutes).pipe(
     Layer.provide(NodeHttpServer.layer(createServer, { port, host: "0.0.0.0" })),
   );
 

@@ -37,6 +37,12 @@ const ack = (visitId: string, by: string): VisitInput => ({
   by,
 });
 
+const dismiss = (visitId: string, by: string): VisitInput => ({
+  _tag: "Dismiss",
+  visitId,
+  by,
+});
+
 const applyInput = (state: VisitState, input: VisitInput) => step(settings, state, input);
 
 const runAll = (start: VisitState, inputs: ReadonlyArray<VisitInput>) =>
@@ -237,6 +243,21 @@ describe("visit step", () => {
     expect(state).toMatchObject({ acknowledged: true });
     const afterAck = applyInput(state, tick(500_000));
     expect(afterAck.commands).toEqual([]);
+  });
+
+  it("stops reminders on dismiss without a coming edit", () => {
+    const waiting: VisitState = {
+      _tag: "Waiting",
+      visitId: "visit-10000",
+      startedAt: 10_000,
+      remindersSent: 1,
+      acknowledged: false,
+      served: false,
+      ...waitingDefaults,
+    };
+    const { state, commands } = applyInput(waiting, dismiss("visit-10000", "staff-a"));
+    expect(commands).toEqual([]);
+    expect(state).toMatchObject({ acknowledged: true });
   });
 
   it("flicker within EMPTY_SECONDS yields one wait message for the visit", () => {
