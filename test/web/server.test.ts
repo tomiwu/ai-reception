@@ -84,6 +84,17 @@ type LabelScriptEntry = ReadonlyArray<ZoneLabel> | LabelerBadResponse;
 
 const decodeState = Schema.decodeUnknownSync(DashboardStateSchema);
 
+const fetchText = (url: string) =>
+  Effect.promise(async () => {
+    const response = await fetch(url);
+    const text = await response.text();
+    return {
+      status: response.status,
+      text,
+      contentType: response.headers.get("content-type"),
+    };
+  });
+
 const fetchJson = (url: string) =>
   Effect.promise(async () => {
     const response = await fetch(url);
@@ -200,7 +211,31 @@ const waitUntil = (ready: Effect.Effect<boolean>) =>
     }
   }).pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("2 seconds"));
 
+const expectedDashboardSectionIds = [
+  "state-tile",
+  "wait-time",
+  "recent-events",
+  "camera-status",
+  "zone-labels",
+  "connection-status",
+] as const;
+
 describe("dashboard HTTP server", () => {
+  it.live("GET / returns the dashboard HTML with no external URLs", () =>
+    withServer([{ jpeg: tinyJpeg, at: 0 }], [[label(0, 0)]], (origin) =>
+      Effect.gen(function* () {
+        const page = yield* fetchText(`${origin}/`);
+        expect(page.status).toBe(200);
+        expect(page.contentType).toContain("text/html");
+        expect(page.text).toContain("<title>Reception</title>");
+        for (const id of expectedDashboardSectionIds) {
+          expect(page.text).toContain(`id="${id}"`);
+        }
+        expect(page.text).not.toMatch(/\bhttps?:\/\//i);
+      }),
+    ),
+  );
+
   it.live(
     "returns health, state JSON, 404, and SSE state events",
     () =>
