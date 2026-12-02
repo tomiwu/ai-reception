@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Fiber, Layer, Redacted } from "effect";
+import { Effect, Fiber, Layer, Logger, Redacted } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
@@ -22,7 +22,7 @@ const testSettings: Settings = {
   reminderSeconds: 60,
   maxReminders: 5,
   telegramBotToken: Redacted.make(secretToken),
-  telegramChatId: 111111111,
+  telegramChatIds: [111111111],
   tz: "UTC",
   httpPort: 8080,
   logLevel: "info",
@@ -49,6 +49,27 @@ const telegramLayer = (baseUrl: string) =>
     Layer.provide(settingsLayer),
     Layer.provide(FetchHttpClient.layer),
   );
+
+const mainChatId = 111111111;
+const secondChatId = 222222222;
+
+const twoChatLayer = (baseUrl: string) =>
+  makeTelegramClientLayer(baseUrl).pipe(
+    Layer.provide(
+      Layer.succeed(SettingsConfig, {
+        ...testSettings,
+        telegramChatIds: [mainChatId, secondChatId],
+      }),
+    ),
+    Layer.provide(FetchHttpClient.layer),
+  );
+
+const recordLogs = (logs: Array<string>) =>
+  Logger.layer([
+    Logger.make<unknown, void>((options) => {
+      logs.push(String(options.message));
+    }),
+  ]);
 
 const withFake = <A, E, R>(use: (fake: FakeTelegramServer) => Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
@@ -214,7 +235,7 @@ describe("TelegramClient", () => {
         >;
         expect(getUpdatesBody.timeout).toBe(30);
         expect(getUpdatesBody.offset).toBe(10);
-        expect(getUpdatesBody.allowed_updates).toEqual(["callback_query"]);
+        expect(getUpdatesBody.allowed_updates).toEqual(["callback_query", "message"]);
       }),
     ),
   );
@@ -401,6 +422,191 @@ describe("TelegramClient", () => {
           expectNoToken(JSON.stringify(error));
         }
         expect(fake.requests).toHaveLength(1);
+      }),
+    ),
+  );
+
+  it.effect("sends sendMessage to every configured chat and edits each copy", () =>
+    withFake((fake) =>
+      Effect.gen(function* () {
+        fake.setScripts([
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 10 } } },
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 20 } } },
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 10 } } },
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 20 } } },
+        ]);
+        const message = yield* Effect.gen(function* () {
+          const client = yield* TelegramClient;
+          const sent = yield* client.sendMessage({ text: "Wait." });
+          yield* client.editMessageText({ messageId: sent.messageId, text: "Serving." });
+          return sent;
+        }).pipe(Effect.provide(twoChatLayer(fake.baseUrl)));
+        expect(message.messageId).toBe(10);
+        const bodies = fake.requests.map(
+          (request) => JSON.parse(request.body ?? "{}") as Record<string, unknown>,
+        );
+        expect(bodies[0]?.chat_id).toBe(mainChatId);
+        expect(bodies[1]?.chat_id).toBe(secondChatId);
+        expect(bodies[2]?.chat_id).toBe(mainChatId);
+        expect(bodies[2]?.message_id).toBe(10);
+        expect(bodies[3]?.chat_id).toBe(secondChatId);
+        expect(bodies[3]?.message_id).toBe(20);
+      }),
+    ),
+  );
+
+  it.effect("sends sendPhoto to every configured chat and edits each caption", () =>
+    withFake((fake) =>
+      Effect.gen(function* () {
+        fake.setScripts([
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 10 } } },
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 20 } } },
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 10 } } },
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 20 } } },
+        ]);
+        yield* Effect.gen(function* () {
+          const client = yield* TelegramClient;
+          const sent = yield* client.sendPhoto({ caption: "Wait.", jpeg: new Uint8Array([1, 2]) });
+          yield* client.editMessageCaption({ messageId: sent.messageId, caption: "Serving." });
+        }).pipe(Effect.provide(twoChatLayer(fake.baseUrl)));
+        expect(fake.requests.map((request) => request.method)).toEqual([
+          "sendPhoto",
+          "sendPhoto",
+          "editMessageCaption",
+          "editMessageCaption",
+        ]);
+        expect(fake.requests[0]?.body).toContain(String(mainChatId));
+        expect(fake.requests[1]?.body).toContain(String(secondChatId));
+        const edits = fake.requests
+          .slice(2)
+          .map((request) => JSON.parse(request.body) as Record<string, unknown>);
+        expect(edits).toEqual([
+          { chat_id: mainChatId, message_id: 10, caption: "Serving." },
+          { chat_id: secondChatId, message_id: 20, caption: "Serving." },
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("keeps copies of the last 100 messages only", () =>
+    withFake((fake) =>
+      Effect.gen(function* () {
+        const first = yield* Effect.gen(function* () {
+          const client = yield* TelegramClient;
+          const sent = yield* client.sendMessage({ text: "Wait." });
+          yield* Effect.repeat(client.sendMessage({ text: "Reminder." }), { times: 98 });
+          yield* client.editMessageText({ messageId: sent.messageId, text: "Serving." });
+          yield* client.sendMessage({ text: "Reminder." });
+          yield* client.editMessageText({ messageId: sent.messageId, text: "Done." });
+          return sent;
+        }).pipe(Effect.provide(twoChatLayer(fake.baseUrl)));
+        const edits = fake.requests
+          .filter((request) => request.method === "editMessageText")
+          .map((request) => JSON.parse(request.body) as Record<string, unknown>);
+        expect(edits.map((body) => [body.chat_id, body.message_id, body.text])).toEqual([
+          [mainChatId, first.messageId, "Serving."],
+          [secondChatId, first.messageId + 1, "Serving."],
+          [mainChatId, first.messageId, "Done."],
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("logs one failure in a secondary chat and still sends to the main chat", () =>
+    withFake((fake) =>
+      Effect.gen(function* () {
+        const logs: Array<string> = [];
+        fake.setScripts([
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 1 } } },
+          {
+            kind: "json",
+            status: 400,
+            body: { ok: false, error_code: 400, description: "Bad chat" },
+          },
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 1 } } },
+        ]);
+        const message = yield* Effect.gen(function* () {
+          const client = yield* TelegramClient;
+          const sent = yield* client.sendMessage({ text: "Hi" });
+          yield* client.editMessageText({ messageId: sent.messageId, text: "Serving." });
+          return sent;
+        }).pipe(Effect.provide(twoChatLayer(fake.baseUrl)), Effect.provide(recordLogs(logs)));
+        expect(message.messageId).toBe(1);
+        expect(fake.requests.map((request) => request.method)).toEqual([
+          "sendMessage",
+          "sendMessage",
+          "editMessageText",
+        ]);
+        expect(logs).toEqual(["Telegram sendMessage failed: Bad chat"]);
+      }),
+    ),
+  );
+
+  it.effect("returns a main chat failure without a log and still sends to the other chat", () =>
+    withFake((fake) =>
+      Effect.gen(function* () {
+        const logs: Array<string> = [];
+        fake.setScripts([
+          {
+            kind: "json",
+            status: 400,
+            body: { ok: false, error_code: 400, description: "Bad chat" },
+          },
+          { kind: "json", status: 200, body: { ok: true, result: { message_id: 2 } } },
+        ]);
+        const error = yield* Effect.gen(function* () {
+          const client = yield* TelegramClient;
+          return yield* client.sendMessage({ text: "Hi" });
+        }).pipe(
+          Effect.provide(twoChatLayer(fake.baseUrl)),
+          Effect.provide(recordLogs(logs)),
+          Effect.flip,
+        );
+        expect(error).toEqual(
+          new TelegramError({ method: "sendMessage", status: 400, description: "Bad chat" }),
+        );
+        expect(fake.requests).toHaveLength(2);
+        expect(logs).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect("reads message updates with the chat id and the first name only", () =>
+    withFake((fake) =>
+      Effect.gen(function* () {
+        fake.setScripts([
+          {
+            kind: "json",
+            status: 200,
+            body: {
+              ok: true,
+              result: [
+                {
+                  update_id: 3,
+                  message: {
+                    message_id: 5,
+                    chat: { id: 333333333, type: "private" },
+                    from: { id: 3, is_bot: false, first_name: "Scout" },
+                    date: 1,
+                    text: "hello",
+                  },
+                },
+                {
+                  update_id: 4,
+                  message: { message_id: 6, chat: { id: -444, type: "group" }, date: 1 },
+                },
+              ],
+            },
+          },
+        ]);
+        const updates = yield* Effect.gen(function* () {
+          const client = yield* TelegramClient;
+          return yield* client.getUpdates({});
+        }).pipe(Effect.provide(telegramLayer(fake.baseUrl)));
+        expect(updates).toEqual([
+          { updateId: 3, message: { chatId: 333333333, firstName: "Scout" } },
+          { updateId: 4, message: { chatId: -444 } },
+        ]);
       }),
     ),
   );

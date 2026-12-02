@@ -44,7 +44,7 @@ const settingsFor = (dir: string, review: "on" | "off"): Settings => ({
   dahuaUser: "service",
   dahuaPassword: Redacted.make("example-password"),
   telegramBotToken: Redacted.make("123456:example-token"),
-  telegramChatId: CHAT_ID,
+  telegramChatIds: [CHAT_ID],
   guestZone,
   staffZone,
   geminiApiKey: Redacted.make("example-gemini-key"),

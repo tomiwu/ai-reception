@@ -33,6 +33,29 @@ export class Updates extends Context.Service<Updates, UpdatesService>()("Updates
 const logTelegramFailure = (error: TelegramError) =>
   Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`);
 
+type ParsedTap = {
+  readonly callbackQueryId: string;
+  readonly visitId: string;
+  readonly from: string;
+};
+
+const parsedTap = (update: TelegramUpdate, chatIds: ReadonlySet<number>): ParsedTap | undefined => {
+  const query = update.callbackQuery;
+  if (query?.chatId === undefined || !chatIds.has(query.chatId)) {
+    return undefined;
+  }
+  const visitId = parseAckVisitId(query.data);
+  const from = query.fromName;
+  if (visitId === undefined || from === undefined) {
+    return undefined;
+  }
+  return {
+    callbackQueryId: query.id,
+    visitId,
+    from,
+  };
+};
+
 const answerTap = (client: TelegramClientService, callbackQueryId: string, text?: string) =>
   client
     .answerCallbackQuery({
@@ -44,14 +67,25 @@ const answerTap = (client: TelegramClientService, callbackQueryId: string, text?
 // Taps from other chats are ignored (R9).
 const handleUpdate = (
   update: TelegramUpdate,
-  chatId: number,
+  chatIds: ReadonlySet<number>,
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
   review: ReviewService,
 ): Effect.Effect<ButtonTap | undefined> =>
   Effect.gen(function* () {
+    const message = update.message;
+    if (message !== undefined) {
+      if (!chatIds.has(message.chatId)) {
+        yield* Effect.logInfo({
+          event: "telegram_unknown_chat",
+          chatId: message.chatId,
+          firstName: message.firstName,
+        });
+      }
+      return undefined;
+    }
     const query = update.callbackQuery;
-    if (query === undefined || query.chatId !== chatId) {
+    if (query === undefined || query.chatId === undefined || !chatIds.has(query.chatId)) {
       return undefined;
     }
     if (isReviewCallback(query.data)) {
@@ -59,24 +93,23 @@ const handleUpdate = (
       yield* review.handleCallback(query);
       return undefined;
     }
-    const visitId = parseAckVisitId(query.data);
-    const from = query.fromName;
-    if (visitId === undefined || from === undefined) {
+    const tap = parsedTap(update, chatIds);
+    if (tap === undefined) {
       return undefined;
     }
     const active = yield* Ref.get(activeVisit);
-    if (Option.isNone(active) || active.value !== visitId) {
-      yield* answerTap(client, query.id, endedVisitText);
+    if (Option.isNone(active) || active.value !== tap.visitId) {
+      yield* answerTap(client, tap.callbackQueryId, endedVisitText);
       return undefined;
     }
-    yield* answerTap(client, query.id);
-    return { visitId, from };
+    yield* answerTap(client, tap.callbackQueryId);
+    return { visitId: tap.visitId, from: tap.from };
   });
 
 const pollLoop = (
   offsetRef: Ref.Ref<number | undefined>,
   out: Queue.Enqueue<ButtonTap>,
-  chatId: number,
+  chatIds: ReadonlySet<number>,
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
   review: ReviewService,
@@ -96,7 +129,7 @@ const pollLoop = (
         );
       for (const update of updates) {
         yield* Ref.set(offsetRef, update.updateId + 1);
-        const tap = yield* handleUpdate(update, chatId, activeVisit, client, review);
+        const tap = yield* handleUpdate(update, chatIds, activeVisit, client, review);
         if (tap !== undefined) {
           yield* Queue.offer(out, tap);
         }
@@ -117,7 +150,8 @@ export const UpdatesLive: Layer.Layer<
     const review = yield* Review;
     const offsetRef = yield* Ref.make<number | undefined>(undefined);
     const out = yield* Queue.unbounded<ButtonTap>();
-    const run = pollLoop(offsetRef, out, settings.telegramChatId, activeVisit, client, review);
+    const chatIds = new Set(settings.telegramChatIds);
+    const run = pollLoop(offsetRef, out, chatIds, activeVisit, client, review);
 
     return {
       taps: Stream.fromQueue(out),

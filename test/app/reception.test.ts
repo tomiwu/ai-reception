@@ -37,9 +37,11 @@ const settings: VisitSettings = {
   maxReminders: 5,
 };
 
+const mainChatId = 111111111;
+
 const chatSettings = {
-  telegramChatId: 111111111,
-} as Settings;
+  telegramChatIds: [mainChatId],
+} as unknown as Settings;
 
 const textOf = (message: unknown): string => {
   if (typeof message === "string") {
@@ -213,8 +215,8 @@ describe("reception", () => {
 
           yield* Queue.offer(batches, [
             callbackUpdate(1, 222222222, "ack:visit-10000", "Other"),
-            callbackUpdate(2, chatSettings.telegramChatId, "nope"),
-            callbackUpdate(3, chatSettings.telegramChatId, "ack:visit-10000"),
+            callbackUpdate(2, mainChatId, "nope"),
+            callbackUpdate(3, mainChatId, "ack:visit-10000"),
           ]);
           yield* TestClock.adjust(120_000);
 
@@ -236,9 +238,7 @@ describe("reception", () => {
           assert(left !== undefined);
           assert.deepStrictEqual(reminderSeconds(calls), [60]);
 
-          yield* Queue.offer(batches, [
-            callbackUpdate(4, chatSettings.telegramChatId, "ack:visit-10000"),
-          ]);
+          yield* Queue.offer(batches, [callbackUpdate(4, mainChatId, "ack:visit-10000")]);
           yield* TestClock.adjust(1_000);
           answered = yield* Ref.get(answers);
           assert.strictEqual(answered.length, 2);
@@ -250,6 +250,63 @@ describe("reception", () => {
           );
           return fiber;
         }).pipe(Effect.provide(receptionLayer(activeVisit, queuedClient(batches, answers))));
+
+        yield* Fiber.interrupt(fiber);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "accepts a tap from a second configured chat and stops reminders",
+    () =>
+      Effect.gen(function* () {
+        const secondChatId = 222222222;
+        const activeVisit = yield* Ref.make(Option.none<string>());
+        const batches = yield* Queue.unbounded<ReadonlyArray<TelegramUpdate>>();
+        const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
+        const multiChatSettings = {
+          ...chatSettings,
+          telegramChatIds: [mainChatId, secondChatId],
+        } as unknown as Settings;
+
+        const fiber = yield* Effect.gen(function* () {
+          const recorder = yield* NotifierTestRecorder;
+          const fiber = yield* runReception({
+            settings,
+            occupancy: guestAt(200_000),
+          }).pipe(Effect.forkDetach);
+
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(10_000);
+          yield* TestClock.adjust(60_000);
+
+          yield* Queue.offer(batches, [
+            callbackUpdate(1, secondChatId, "ack:visit-10000", "Hotel"),
+          ]);
+          yield* TestClock.adjust(120_000);
+
+          const calls = yield* recorder.calls;
+          assert.deepStrictEqual(reminderSeconds(calls), [60]);
+          const coming = calls.find((call) => call._tag === "edit" && call.kind._tag === "Coming");
+          assert(coming !== undefined);
+          if (coming?._tag === "edit" && coming.kind._tag === "Coming") {
+            assert.strictEqual(coming.kind.name, "Hotel");
+          }
+          return fiber;
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              NotifierTestLive,
+              ReviewNoop,
+              Layer.succeed(ActiveVisit, activeVisit),
+              UpdatesLive.pipe(
+                Layer.provide(Layer.succeed(TelegramClient, queuedClient(batches, answers))),
+                Layer.provide(Layer.succeed(SettingsConfig, multiChatSettings)),
+                Layer.provide(Layer.succeed(ActiveVisit, activeVisit)),
+                Layer.provide(ReviewNoop),
+              ),
+            ),
+          ),
+        );
 
         yield* Fiber.interrupt(fiber);
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
