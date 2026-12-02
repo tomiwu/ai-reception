@@ -123,7 +123,7 @@ describe("Notifier", () => {
         const notifier = yield* Notifier;
         yield* notifier.sendWait(visit);
         yield* notifier.sendReminder(visit, 1, 70);
-        yield* notifier.edit(visit, { _tag: "Serving" });
+        yield* notifier.edit(visit, { _tag: "Serving", waitedSeconds: 70 });
       }).pipe(Effect.provide(layers));
       const sends = fake.requests
         .filter((request) => request.method === "sendMessage")
