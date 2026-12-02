@@ -191,7 +191,7 @@ describe("printLabelStats", () => {
       const jpeg = yield* tinyJpeg;
       const frame = (
         at: number,
-        label: { readonly reused: boolean; readonly source: "llm" | "person_filter" },
+        label: { readonly reused: boolean; readonly source: "llm" | "person_filter" | "local" },
         filter: { readonly decision: "call_llm" | "skip_empty"; readonly periodicSample: boolean },
       ) => ({
         frame: { jpeg, at },
@@ -221,6 +221,13 @@ describe("printLabelStats", () => {
           frame(
             3_000,
             { reused: true, source: "llm" },
+            { decision: "call_llm", periodicSample: false },
+          ),
+        );
+        yield* store.save(
+          frame(
+            4_000,
+            { reused: false, source: "local" },
             { decision: "call_llm", periodicSample: false },
           ),
         );

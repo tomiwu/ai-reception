@@ -76,7 +76,7 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     Layer.provide(
       Layer.mergeAll(options.labelerLayer ?? GeminiLabelerLive, makeOnnxPersonDetector()),
     ),
-    Layer.provide(localClassifierLayer),
+    Layer.provideMerge(localClassifierLayer),
   );
   return Layer.mergeAll(
     ImageOpsLive,
@@ -85,7 +85,6 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     LatestFrameLive,
     FrameStreamStatusLive,
     frameSourceLayer,
-    localClassifierLayer,
     gatedLabelerLayer,
     reviewLayer,
     NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),

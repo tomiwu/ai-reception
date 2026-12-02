@@ -1,10 +1,10 @@
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
-  HumanStoredLabelSchema,
-  mergeZoneLabels,
   type HumanStoredLabel,
+  HumanStoredLabelSchema,
   type LlmStoredLabel,
+  mergeZoneLabels,
 } from "../../src/core/labelMerge.ts";
 
 const llmGuest = (persons: number, at: number): LlmStoredLabel => ({
@@ -65,6 +65,25 @@ describe("mergeZoneLabels", () => {
     );
     expect(merged[0]?.persons).toBe(0);
     expect(merged[0]?.at).toBe(3_000);
+  });
+
+  it("keeps a local label separate from an llm label", () => {
+    const merged = mergeZoneLabels(
+      [
+        {
+          zone: "guest",
+          persons: 1,
+          confidence: 0.9,
+          model: "local-test",
+          reused: false,
+          at: 1_000,
+          source: "local",
+        },
+      ],
+      [],
+    );
+    expect(merged[0]?.labelSource).toBe("local");
+    expect(merged[0]?.model).toBe("local-test");
   });
 
   it("keeps person_filter source separate from llm", () => {

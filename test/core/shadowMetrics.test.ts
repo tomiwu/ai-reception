@@ -161,6 +161,19 @@ describe("shadowMetrics", () => {
     expect(serving?.zones.staff?.confusion.matrix["1"]?.["0"]).toBe(1);
   });
 
+  it("leaves a local-only frame out of the agreement rate", () => {
+    const compared = record({ receptionState: "EMPTY", agree: { guest: true, staff: true } });
+    const localOnly = record({
+      frameId: "2000",
+      at: 2_000,
+      receptionState: "GUEST_WAITING",
+      llm: [],
+      agree: { guest: false },
+      chosen: "local",
+    });
+    expect(overallAgreementRate([compared, localOnly])).toBe(1);
+  });
+
   it("leaves a frame with no local labels out of the agreement rate", () => {
     const row = record({ receptionState: "EMPTY", agree: { guest: false } });
     const { local, ...withoutLocal } = row;

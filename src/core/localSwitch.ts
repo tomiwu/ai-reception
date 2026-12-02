@@ -17,32 +17,21 @@ export type LocalSwitchInput = {
   readonly personFilter: PersonFilterResult | undefined;
 };
 
-const guestOccupied = (labels: ReadonlyArray<LocalZoneLabelView>): boolean => {
+const guestHasPerson = (labels: ReadonlyArray<LocalZoneLabelView>): boolean => {
   const guest = labels.find((label) => label.zone === "guest");
   return guest !== undefined && guest.persons > 0;
 };
 
-const skipEmptyWithoutGuest = (
-  personFilter: PersonFilterResult | undefined,
-  labels: ReadonlyArray<LocalZoneLabelView>,
-): boolean => personFilter?.decision === "skip_empty" && !guestOccupied(labels);
-
 export const decideLocalSwitch = (input: LocalSwitchInput): LocalSwitchDecision => {
-  if (input.local === undefined) {
+  const labels = input.local;
+  if (labels === undefined) {
     return "ask_llm";
   }
+  // A skipped empty guest zone may keep a low local confidence. An occupied guest zone may not.
+  const allowLow = input.personFilter?.decision === "skip_empty" && !guestHasPerson(labels);
   for (const zone of input.zones) {
-    const label = input.local.find((item) => item.zone === zone);
-    if (label === undefined) {
-      return "ask_llm";
-    }
-    if (label.confidence < input.localMinConfidence) {
-      if (label.zone === "guest" && label.persons > 0) {
-        return "ask_llm";
-      }
-      if (skipEmptyWithoutGuest(input.personFilter, input.local)) {
-        continue;
-      }
+    const label = labels.find((item) => item.zone === zone);
+    if (label === undefined || (label.confidence < input.localMinConfidence && !allowLow)) {
       return "ask_llm";
     }
   }

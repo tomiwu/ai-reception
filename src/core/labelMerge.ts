@@ -79,8 +79,7 @@ const fromLlm = (label: LlmStoredLabel): MergedZoneLabel => ({
   model: label.model,
   reused: label.reused,
   at: label.at,
-  labelSource:
-    label.source === "person_filter" ? "person_filter" : label.source === "local" ? "local" : "llm",
+  labelSource: label.source === "person_filter" || label.source === "local" ? label.source : "llm",
 });
 
 // human_explicit, then human_implicit, then llm. Newest time wins inside one source.

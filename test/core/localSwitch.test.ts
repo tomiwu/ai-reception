@@ -50,10 +50,22 @@ describe("decideLocalSwitch", () => {
       want: "use_local",
     },
     {
-      name: "low staff confidence still uses local without skip_empty",
+      name: "low staff confidence asks the LLM when the filter does not skip",
       local: local({ persons: 0, confidence: 0.95 }, { persons: 0, confidence: 0.4 }),
       filter: undefined,
       want: "ask_llm",
+    },
+    {
+      name: "low confidence on an occupied guest zone with skip_empty",
+      local: local({ persons: 1, confidence: 0.5 }, { persons: 0, confidence: 0.4 }),
+      filter: { decision: "skip_empty" as const, periodicSample: false },
+      want: "ask_llm",
+    },
+    {
+      name: "confidence equal to the minimum",
+      local: local({ persons: 1, confidence: 0.8 }, { persons: 0, confidence: 0.8 }),
+      filter: undefined,
+      want: "use_local",
     },
   ] as const)("returns $want when $name", ({ local: labels, filter, want }) => {
     expect(

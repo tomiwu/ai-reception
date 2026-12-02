@@ -86,11 +86,12 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
         const crops = yield* cropZones(settings, frame);
         const outcome = yield* labeler.label({ frameJpeg: frame.jpeg, crops });
         const labels = outcome.labels;
-        if (localOn && outcome.chosen !== undefined) {
+        const chosen = outcome.chosen;
+        if (localOn && chosen !== undefined && !labels.some((label) => label.reused)) {
           yield* Effect.logInfo({
             event: "local_mode_label",
             mode: "on",
-            chosen: outcome.chosen,
+            chosen,
             confidences: labels.map((label) => ({
               zone: label.zone,
               confidence: label.confidence,
@@ -110,7 +111,7 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
         const snapshot = yield* reception.current;
         if (shadowMode) {
           const local = localOn ? outcome.local : yield* localLabels(crops);
-          const llmForShadow =
+          const llm =
             localOn && outcome.chosen === "local"
               ? []
               : localOn
@@ -120,10 +121,10 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
             frameId: String(frame.at),
             at: frame.at,
             receptionState: snapshot.state,
-            llm: llmForShadow,
+            llm,
             local,
             filter: outcome.filter,
-            chosen: (localOn ? outcome.chosen : "llm") ?? "llm",
+            ...(localOn && outcome.chosen !== undefined ? { chosen: outcome.chosen } : {}),
           });
         }
         const change = snapshot.recentChanges.find((event) => event.at === frame.at);

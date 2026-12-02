@@ -3,10 +3,11 @@ import { Effect, Fiber, Layer, Logger, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import type { ZoneCrop } from "../../src/frames/ImageOps.ts";
-import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
 import { Labeler, LabelerBadResponse, type ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
+import { LocalClassifierError, LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
+import { LocalClassifierTest } from "../../src/label/LocalClassifierTest.ts";
 import { PersonDetectorError } from "../../src/label/PersonDetector.ts";
 import {
   type PersonDetectorScriptEntry,
@@ -81,6 +82,30 @@ const testLayer = (
       LabelerTest(script),
       PersonDetectorTest(detectorScript),
       LocalClassifierNoop,
+    ),
+  );
+
+const localGuest = (persons: number, confidence: number, at = 0): ZoneLabel => ({
+  zone: "guest",
+  persons,
+  confidence,
+  model: "local-test",
+  at,
+});
+
+const localLayer = (
+  script: Parameters<typeof LocalClassifierTest>[0],
+  cfg: Settings,
+  labelScript: ReadonlyArray<ReadonlyArray<ZoneLabel> | LabelerBadResponse>,
+  detectorScript: ReadonlyArray<PersonDetectorScriptEntry> = [],
+) =>
+  Layer.provideMerge(
+    makeGatedLabeler(),
+    Layer.mergeAll(
+      Layer.succeed(SettingsConfig, cfg),
+      LabelerTest(labelScript),
+      PersonDetectorTest(detectorScript),
+      LocalClassifierTest(script),
     ),
   );
 
@@ -564,6 +589,164 @@ describe("GatedLabeler", () => {
             { length: 3 },
             () => new PersonDetectorError({ reason: "model file missing" }),
           ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("on mode reuses a local label and an LLM label without a new call", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      const local = yield* labeler.label(labelInput([crop("guest", thumb(4))]));
+      yield* TestClock.adjust(2_000);
+      const localAgain = yield* labeler.label(labelInput([crop("guest", thumb(4))]));
+      const asked = yield* labeler.label(labelInput([crop("guest", thumb(9))]));
+      yield* TestClock.adjust(2_000);
+      const askedAgain = yield* labeler.label(labelInput([crop("guest", thumb(9))]));
+      expect(local.chosen).toBe("local");
+      expect(localAgain.chosen).toBe("local");
+      expect(localAgain.labels[0]?.reused).toBe(true);
+      expect(localAgain.local?.[0]?.persons).toBe(1);
+      expect(asked.chosen).toBe("llm");
+      expect(askedAgain.chosen).toBe("llm");
+      expect(askedAgain.labels[0]?.reused).toBe(true);
+      expect(yield* recorder.callCount).toBe(1);
+    }).pipe(
+      Effect.provide(
+        localLayer(
+          [[localGuest(1, 0.95)], [localGuest(0, 0.2)]],
+          baseSettings({ localMode: "on", motionThreshold: 0 }),
+          [guestLabels(2_000, 4)],
+        ),
+      ),
+    ),
+  );
+
+  it.effect("on mode does not spend the per-minute limit on a high local confidence", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      const first = yield* labeler.label(labelInput([crop("guest", thumb(1))]));
+      const second = yield* labeler.label(labelInput([crop("guest", thumb(2))]));
+      const asked = yield* labeler.label(labelInput([crop("guest", thumb(3))]));
+      const blocked = yield* labeler.label(labelInput([crop("guest", thumb(4))]));
+      expect(first.labels[0]?.source).toBe("local");
+      expect(first.labels[0]?.persons).toBe(1);
+      expect(first.chosen).toBe("local");
+      expect(second.chosen).toBe("local");
+      expect(asked.labels[0]?.persons).toBe(2);
+      expect(asked.chosen).toBe("llm");
+      expect(blocked.labels[0]?.reused).toBe(true);
+      expect(yield* recorder.callCount).toBe(1);
+    }).pipe(
+      Effect.provide(
+        localLayer(
+          [
+            [localGuest(1, 0.95)],
+            [localGuest(1, 0.95)],
+            [localGuest(1, 0.2)],
+            [localGuest(1, 0.2)],
+          ],
+          baseSettings({ localMode: "on", llmMaxCallsPerMinute: 1, motionThreshold: 0 }),
+          [guestLabels(0, 2)],
+        ),
+      ),
+    ),
+  );
+
+  it.effect("on mode keeps local labels when the person filter would call the LLM", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      const outcome = yield* labeler.label(labelInput([crop("guest", thumb(8))]));
+      expect(outcome.filter?.periodicSample).toBe(true);
+      expect(outcome.labels[0]?.source).toBe("local");
+      expect(outcome.labels[0]?.persons).toBe(1);
+      expect(yield* recorder.callCount).toBe(0);
+    }).pipe(
+      Effect.provide(
+        localLayer(
+          [[localGuest(1, 0.95)]],
+          baseSettings({ localMode: "on", personFilter: "on", motionThreshold: 0 }),
+          [guestLabels(0, 0)],
+          [[]],
+        ),
+      ),
+    ),
+  );
+
+  it.effect("on mode asks the LLM for a low-confidence occupied guest after skip_empty", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      const asked = yield* labeler.label(labelInput([crop("guest", thumb(1))]));
+      expect(asked.chosen).toBe("llm");
+      expect(asked.labels[0]?.persons).toBe(2);
+      yield* TestClock.adjust(120_000);
+      const kept = yield* labeler.label(labelInput([crop("guest", thumb(40), 120_000)]));
+      expect(kept.filter?.decision).toBe("skip_empty");
+      expect(kept.chosen).toBe("local");
+      expect(kept.labels[0]?.persons).toBe(0);
+      expect(kept.labels[0]?.source).toBe("local");
+      yield* TestClock.adjust(120_000);
+      const guest = yield* labeler.label(labelInput([crop("guest", thumb(80), 240_000)]));
+      expect(guest.filter?.decision).toBe("skip_empty");
+      expect(guest.chosen).toBe("llm");
+      expect(guest.labels[0]?.persons).toBe(3);
+      expect(yield* recorder.callCount).toBe(2);
+    }).pipe(
+      Effect.provide(
+        localLayer(
+          [[localGuest(1, 0.4)], [localGuest(0, 0.4, 120_000)], [localGuest(1, 0.4, 240_000)]],
+          baseSettings({
+            localMode: "on",
+            personFilter: "on",
+            motionThreshold: 0,
+            llmMaxCallsPerDay: 1,
+            llmSampleSeconds: 900,
+          }),
+          [guestLabels(0, 2), guestLabels(240_000, 3)],
+          [[], [], []],
+        ),
+      ),
+    ),
+  );
+
+  it.effect("on mode does not call the LLM when the local model fails on a skipped frame", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      const fallback = yield* labeler.label(labelInput([crop("guest", thumb(3))]));
+      expect(fallback.chosen).toBe("llm_fallback");
+      expect(fallback.labels[0]?.persons).toBe(1);
+      yield* TestClock.adjust(120_000);
+      const skipped = yield* labeler.label(labelInput([crop("guest", thumb(70), 120_000)]));
+      expect(skipped.filter?.decision).toBe("skip_empty");
+      expect(skipped.labels[0]?.source).toBe("person_filter");
+      expect(skipped.labels[0]?.persons).toBe(0);
+      yield* TestClock.adjust(2_000);
+      const reused = yield* labeler.label(labelInput([crop("guest", thumb(70), 122_000)]));
+      expect(reused.labels[0]?.reused).toBe(true);
+      expect(reused.labels[0]?.source).toBe("person_filter");
+      expect(reused.chosen).toBeUndefined();
+      expect(yield* recorder.callCount).toBe(1);
+    }).pipe(
+      Effect.provide(
+        localLayer(
+          [
+            new LocalClassifierError({ reason: "broken" }),
+            new LocalClassifierError({ reason: "broken" }),
+          ],
+          baseSettings({
+            localMode: "on",
+            personFilter: "on",
+            motionThreshold: 0,
+            llmMaxCallsPerDay: 1,
+            llmSampleSeconds: 900,
+          }),
+          [guestLabels(0, 1)],
+          [[], []],
         ),
       ),
     ),
