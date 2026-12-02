@@ -1,16 +1,18 @@
 import { Effect, Layer, Option, Ref } from "effect";
 import { FetchHttpClient } from "effect/http";
-import { SettingsConfig } from "../config/Config.ts";
+import { SettingsConfig, usesLocalShadow } from "../config/Config.ts";
 import { makeDahuaSnapshotSource } from "../frames/dahua/DahuaSnapshotSource.ts";
 import { FrameStreamStatusLive } from "../frames/FrameStreamStatus.ts";
-import { LatestFrameLive } from "../frames/LatestFrame.ts";
 import { ImageOpsLive } from "../frames/ImageOps.ts";
+import { LatestFrameLive } from "../frames/LatestFrame.ts";
 import { GatedLabelerLive } from "../label/GatedLabeler.ts";
-import { LabelStoreLive } from "../label/LabelStore.ts";
 import { GeminiLabelerLive } from "../label/gemini/GeminiLabeler.ts";
 import type { Labeler } from "../label/Labeler.ts";
-import { makeOnnxPersonDetector } from "../label/OnnxPersonDetector.ts";
+import { LabelStoreLive } from "../label/LabelStore.ts";
 import { type LlmUsage, LlmUsageLive } from "../label/LlmUsage.ts";
+import { LocalClassifierNoop, makeLocalClassifier } from "../label/LocalClassifier.ts";
+import { makeOnnxPersonDetector } from "../label/OnnxPersonDetector.ts";
+import { ShadowStoreLive } from "../label/ShadowStore.ts";
 import { NotifierLive } from "../notify/Notifier.ts";
 import { ReviewLive } from "../notify/Review.ts";
 import { makeTelegramClientLayer } from "../notify/TelegramClient.ts";
@@ -53,12 +55,19 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
   );
   const frameSourceLayer = makeDahuaSnapshotSource();
   const reviewLayer = ReviewLive.pipe(Layer.provide(Layer.mergeAll(ImageOpsLive, LabelStoreLive)));
+  const localClassifierLayer = Layer.unwrap(
+    Effect.map(SettingsConfig, (settings) =>
+      usesLocalShadow(settings.localMode) ? makeLocalClassifier() : LocalClassifierNoop,
+    ),
+  );
   return Layer.mergeAll(
     ImageOpsLive,
     LabelStoreLive,
+    ShadowStoreLive,
     LatestFrameLive,
     FrameStreamStatusLive,
     frameSourceLayer,
+    localClassifierLayer,
     GatedLabelerLive.pipe(
       Layer.provide(
         Layer.mergeAll(options.labelerLayer ?? GeminiLabelerLive, makeOnnxPersonDetector()),
