@@ -189,6 +189,37 @@ describe("LabelStore", () => {
     ),
   );
 
+  it.effect("stores person-filter labels without treating them as llm", () =>
+    withTempDir((dir) =>
+      Effect.gen(function* () {
+        const jpeg = yield* tinyJpeg(50);
+        const layer = Layer.provideMerge(
+          makeLabelStore(),
+          Layer.succeed(SettingsConfig, baseSettings(dir)),
+        );
+        const merged = yield* Effect.gen(function* () {
+          const store = yield* LabelStore;
+          yield* store.save({
+            ...saveInput(jpeg, [
+              {
+                zone: "guest",
+                persons: 0,
+                confidence: 1,
+                model: "yolox-nano-onnx",
+                at: 1_000,
+                reused: false,
+                source: "person_filter",
+              },
+            ]),
+            filter: { decision: "skip_empty", periodicSample: false },
+          });
+          return yield* store.read("1000");
+        }).pipe(Effect.provide(layer));
+        expect(merged?.[0]?.labelSource).toBe("person_filter");
+      }),
+    ),
+  );
+
   it.effect("human labels override llm labels with labelSource priority", () =>
     withTempDir((dir) =>
       Effect.gen(function* () {

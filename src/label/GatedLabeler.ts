@@ -7,37 +7,57 @@ import {
   type GateState,
   remember,
 } from "../core/motionGate.ts";
+import {
+  decidePersonFilter,
+  type PersonBox,
+  type PersonFilterResult,
+  personsInZone,
+  trimLlmCallTimes,
+} from "../core/personFilter.ts";
 import { emptyRateLimitState, type RateLimitState, tryTake } from "../core/rateLimit.ts";
+import { configuredZones } from "../core/zones.ts";
 import type { ZoneCrop } from "../frames/ImageOps.ts";
 import { Labeler, type LabelerError, LabelerRateLimited, type ZoneLabel } from "./Labeler.ts";
+import { PersonDetector } from "./PersonDetector.ts";
 
-export type GatedZoneLabel = ZoneLabel & { readonly reused: boolean };
+export type GatedZoneLabel = ZoneLabel & {
+  readonly reused: boolean;
+  // "person_filter": the local detector made the label, not the LLM.
+  readonly source?: "llm" | "person_filter";
+};
 
 export type GatedLabelOutcome = {
   readonly labels: ReadonlyArray<GatedZoneLabel>;
   readonly gate: { readonly reason: GateDecisionReason };
+  readonly filter?: PersonFilterResult | undefined;
+};
+
+export type GatedLabelInput = {
+  readonly frameJpeg: Uint8Array;
+  readonly crops: ReadonlyArray<ZoneCrop>;
 };
 
 type GatedState = {
   readonly gate: GateState;
   readonly rateLimit: RateLimitState;
-  readonly last: { readonly labels: ReadonlyArray<ZoneLabel>; readonly at: number } | undefined;
+  readonly last:
+    | { readonly labels: ReadonlyArray<GatedZoneLabel>; readonly at: number }
+    | undefined;
   readonly lastRateLimitWarnAt: number | undefined;
+  readonly lastDetectorWarnAt: number | undefined;
+  // Start times of LLM calls in the last 24 hours, oldest first.
+  readonly llmCallTimes: ReadonlyArray<number>;
 };
 
 const WARN_INTERVAL_MS = 60_000;
 
-const withReused = (
-  labels: ReadonlyArray<ZoneLabel>,
-  reused: boolean,
-): ReadonlyArray<GatedZoneLabel> => labels.map((label) => ({ ...label, reused }));
+const asReused = (labels: ReadonlyArray<GatedZoneLabel>): ReadonlyArray<GatedZoneLabel> =>
+  labels.map((label) => ({ ...label, reused: true }));
 
 export class GatedLabeler extends Context.Service<
   GatedLabeler,
   {
-    readonly label: (
-      crops: ReadonlyArray<ZoneCrop>,
-    ) => Effect.Effect<GatedLabelOutcome, LabelerError>;
+    readonly label: (input: GatedLabelInput) => Effect.Effect<GatedLabelOutcome, LabelerError>;
   }
 >()("GatedLabeler") {}
 
@@ -47,11 +67,14 @@ export const makeGatedLabeler = () =>
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
       const inner = yield* Labeler;
+      const detector = yield* PersonDetector;
       const stateRef = yield* Ref.make<GatedState>({
         gate: emptyGateState(),
         rateLimit: emptyRateLimitState(),
         last: undefined,
         lastRateLimitWarnAt: undefined,
+        lastDetectorWarnAt: undefined,
+        llmCallTimes: [],
       });
       // One call at a time, so the gate and the rate limit see each call.
       const lock = yield* Semaphore.make(1);
@@ -61,21 +84,82 @@ export const makeGatedLabeler = () =>
       };
       const maxCallsPerMinute = settings.llmMaxCallsPerMinute ?? 12;
       const maxAgeMs = gateSettings.maxLabelAgeSeconds * 1_000;
+      const filterOn = settings.personFilter === "on";
+      const zones = configuredZones(settings);
+      const sampleIntervalMs = (settings.llmSampleSeconds ?? 900) * 1_000;
+      const maxCallsPerDay = settings.llmMaxCallsPerDay ?? 500;
+      const minConfidence = settings.personMinConfidence ?? 0.5;
 
       const reuseOrFail = (
-        fresh: ReadonlyArray<ZoneLabel> | undefined,
+        fresh: ReadonlyArray<GatedZoneLabel> | undefined,
         error: LabelerError,
-        reason: GateDecisionReason,
+        gate: GatedLabelOutcome["gate"],
       ): Effect.Effect<GatedLabelOutcome, LabelerError> =>
         fresh === undefined
           ? Effect.fail(error)
-          : Effect.succeed({ labels: withReused(fresh, true), gate: { reason } });
+          : Effect.succeed({ labels: asReused(fresh), gate });
 
-      const label = (
-        crops: ReadonlyArray<ZoneCrop>,
-      ): Effect.Effect<GatedLabelOutcome, LabelerError> =>
+      const warnOncePerMinute = (
+        key: "lastRateLimitWarnAt" | "lastDetectorWarnAt",
+        now: number,
+        message: Record<string, string>,
+      ) =>
+        Ref.modify(stateRef, (state): readonly [boolean, GatedState] => {
+          const last = state[key];
+          const due = last === undefined || now - last >= WARN_INTERVAL_MS;
+          return [due, due ? { ...state, [key]: now } : state];
+        }).pipe(Effect.flatMap((due) => (due ? Effect.logWarning(message) : Effect.void)));
+
+      // Gives undefined when the filter is off or the detector fails: then the LLM path is as before.
+      const runFilter = (
+        frameJpeg: Uint8Array,
+        motionReason: GateDecisionReason,
+        llmCallTimes: ReadonlyArray<number>,
+        now: number,
+      ) =>
+        filterOn
+          ? detector.detect(frameJpeg).pipe(
+              Effect.map((boxes) => ({
+                boxes,
+                result: decidePersonFilter({
+                  motionReason,
+                  boxes,
+                  zones,
+                  minConfidence,
+                  lastRealLlmAt: llmCallTimes.at(-1),
+                  llmCallTimes,
+                  now,
+                  sampleIntervalMs,
+                  maxCallsPerDay,
+                }),
+              })),
+              Effect.catchTag("PersonDetectorError", (error) =>
+                warnOncePerMinute("lastDetectorWarnAt", now, {
+                  event: "person_detector_unavailable",
+                  reason: error.reason,
+                }).pipe(Effect.as(undefined)),
+              ),
+            )
+          : Effect.succeed(undefined);
+
+      const detectorLabels = (
+        boxes: ReadonlyArray<PersonBox>,
+        at: number,
+      ): ReadonlyArray<GatedZoneLabel> =>
+        zones.map(({ zone, shape }) => ({
+          zone,
+          persons: personsInZone(boxes, shape, minConfidence),
+          confidence: 1,
+          model: detector.modelName,
+          at,
+          reused: false,
+          source: "person_filter",
+        }));
+
+      const label = (input: GatedLabelInput): Effect.Effect<GatedLabelOutcome, LabelerError> =>
         lock.withPermit(
           Effect.gen(function* () {
+            const { crops } = input;
             const now = yield* Clock.currentTimeMillis;
             const state = yield* Ref.get(stateRef);
             const fresh =
@@ -84,22 +168,40 @@ export const makeGatedLabeler = () =>
                 : undefined;
 
             const decision = decide(state.gate, crops, now, gateSettings);
+            const gate = { reason: decision.reason };
             if (fresh !== undefined && !decision.call) {
-              return { labels: withReused(fresh, true), gate: { reason: decision.reason } };
+              return { labels: asReused(fresh), gate };
+            }
+
+            const llmCallTimes = trimLlmCallTimes(state.llmCallTimes, now);
+            const filtered = yield* runFilter(input.frameJpeg, decision.reason, llmCallTimes, now);
+            const filter = filtered?.result;
+            // The detector labels count as the last labels, so a still empty scene reuses them.
+            if (filtered?.result.decision === "skip_empty") {
+              const labels = detectorLabels(filtered.boxes, crops[0]?.at ?? now);
+              yield* Ref.update(stateRef, (current) => ({
+                ...current,
+                gate: remember(current.gate, crops, now),
+                last: { labels, at: now },
+              }));
+              return { labels, gate, filter };
             }
 
             const take = tryTake(state.rateLimit, now, maxCallsPerMinute);
             if (!take.allowed) {
-              const lastWarn = state.lastRateLimitWarnAt;
-              if (lastWarn === undefined || now - lastWarn >= WARN_INTERVAL_MS) {
-                yield* Effect.logWarning({ event: "label_rate_limited" });
-                yield* Ref.set(stateRef, { ...state, lastRateLimitWarnAt: now });
-              }
-              return yield* reuseOrFail(fresh, new LabelerRateLimited({}), decision.reason);
+              yield* warnOncePerMinute("lastRateLimitWarnAt", now, { event: "label_rate_limited" });
+              return yield* reuseOrFail(fresh, new LabelerRateLimited({}), gate);
             }
-
-            yield* Ref.set(stateRef, { ...state, rateLimit: take.state });
+            // A failed call also uses the daily budget. Thus keep the time before the call.
+            yield* Ref.update(stateRef, (current) => ({
+              ...current,
+              rateLimit: take.state,
+              llmCallTimes: [...llmCallTimes, now],
+            }));
             return yield* inner.label(crops).pipe(
+              Effect.map((labels) =>
+                labels.map((label) => ({ ...label, reused: false, source: "llm" as const })),
+              ),
               Effect.tap((labels) =>
                 Ref.update(stateRef, (current) => ({
                   ...current,
@@ -107,11 +209,8 @@ export const makeGatedLabeler = () =>
                   last: { labels, at: now },
                 })),
               ),
-              Effect.map((labels) => ({
-                labels: withReused(labels, false),
-                gate: { reason: decision.reason },
-              })),
-              Effect.catch((error) => reuseOrFail(fresh, error, decision.reason)),
+              Effect.map((labels) => ({ labels, gate, filter })),
+              Effect.catch((error) => reuseOrFail(fresh, error, gate)),
             );
           }),
         );

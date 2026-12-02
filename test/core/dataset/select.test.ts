@@ -38,4 +38,10 @@ describe("shouldExportCrop", () => {
     const withReused = { ...selection(), includeReused: true };
     expect(shouldExportCrop(crop({ llmReused: true }), withReused, "train")).toBe(true);
   });
+
+  it("does not export person-filter labels", () => {
+    expect(shouldExportCrop(crop({ labelSource: "person_filter" }), selection(), "train")).toBe(
+      false,
+    );
+  });
 });

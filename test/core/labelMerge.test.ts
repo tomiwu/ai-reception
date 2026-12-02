@@ -65,6 +65,24 @@ describe("mergeZoneLabels", () => {
     expect(merged[0]?.at).toBe(3_000);
   });
 
+  it("keeps person_filter source separate from llm", () => {
+    const merged = mergeZoneLabels(
+      [
+        {
+          zone: "guest",
+          persons: 0,
+          confidence: 1,
+          model: "yolox-nano-onnx",
+          reused: false,
+          at: 1_000,
+          source: "person_filter",
+        },
+      ],
+      [],
+    );
+    expect(merged[0]?.labelSource).toBe("person_filter");
+  });
+
   it("human_implicit overrides llm only", () => {
     const merged = mergeZoneLabels(
       [llmGuest(2, 1_000)],

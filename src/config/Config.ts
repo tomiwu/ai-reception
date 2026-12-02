@@ -232,6 +232,23 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(4)),
   ),
+  personFilter: onOff.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("off" as const)),
+  ),
+  personModelPath: Schema.NonEmptyString.pipe(Schema.optional),
+  personMinConfidence: confidence.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(0.5)),
+  ),
+  llmSampleSeconds: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(900)),
+  ),
+  llmMaxCallsPerDay: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(500)),
+  ),
 };
 
 export const SettingsSchema = Schema.Struct(settingsShape);
@@ -277,6 +294,11 @@ const fieldSuffix = {
   reviewMaxPerHour: "REVIEW_MAX_PER_HOUR",
   reviewLowConfidence: "REVIEW_LOW_CONFIDENCE",
   reviewSamplePerDay: "REVIEW_SAMPLE_PER_DAY",
+  personFilter: "PERSON_FILTER",
+  personModelPath: "PERSON_MODEL_PATH",
+  personMinConfidence: "PERSON_MIN_CONFIDENCE",
+  llmSampleSeconds: "LLM_SAMPLE_SECONDS",
+  llmMaxCallsPerDay: "LLM_MAX_CALLS_PER_DAY",
 } as const satisfies Record<Exclude<keyof typeof settingsShape, "dataMaxBytes">, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));

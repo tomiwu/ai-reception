@@ -20,7 +20,8 @@ export const exportCropsForFrame = (
   )
     .filter((merged) => frame.crops[merged.zone] !== undefined)
     .map((merged) => {
-      const llm = frame.labels.find((label) => label.zone === merged.zone);
+      const stored = frame.labels.find((label) => label.zone === merged.zone);
+      const llm = stored?.source === "person_filter" ? undefined : stored;
       return {
         frameId: frame.frameId,
         at: frame.at,

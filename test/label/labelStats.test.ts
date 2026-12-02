@@ -37,7 +37,8 @@ describe("printLabelStats", () => {
     Effect.gen(function* () {
       yield* printLabelStats;
       const lines = yield* TestConsole.logLines;
-      expect(lines.join("")).toBe("total_size_bytes 0");
+      expect(lines.join("\n")).toContain("total_size_bytes 0");
+      expect(lines.join("\n")).toContain("llm_calls_24h 0");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -131,6 +132,68 @@ describe("printLabelStats", () => {
       expect(output).toContain("human correct 0 wrong 1");
       expect(output).toContain("label guest:persons=2+:reused=true count 1");
       expect(output).toContain("total_size_bytes");
+    }),
+  );
+
+  it.effect("counts real LLM calls, skip_empty frames and periodic samples", () =>
+    Effect.gen(function* () {
+      const dir = yield* Effect.acquireRelease(
+        Effect.promise(() => mkdtemp(join(tmpdir(), "label-stats-filter-"))),
+        (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
+      );
+      const jpeg = yield* tinyJpeg;
+      const frame = (
+        at: number,
+        label: { readonly reused: boolean; readonly source: "llm" | "person_filter" },
+        filter: { readonly decision: "call_llm" | "skip_empty"; readonly periodicSample: boolean },
+      ) => ({
+        frame: { jpeg, at },
+        crops: [],
+        labels: [{ zone: "guest" as const, persons: 0, confidence: 1, model: "m", at, ...label }],
+        gate: { reason: "changed" as const },
+        zones: { guest: { _tag: "Rect" as const, x: 0, y: 0, w: 1, h: 1 } },
+        filter,
+      });
+      yield* Effect.gen(function* () {
+        const store = yield* LabelStore;
+        yield* store.save(
+          frame(
+            1_000,
+            { reused: false, source: "llm" },
+            { decision: "call_llm", periodicSample: true },
+          ),
+        );
+        yield* store.save(
+          frame(
+            2_000,
+            { reused: false, source: "person_filter" },
+            { decision: "skip_empty", periodicSample: false },
+          ),
+        );
+        yield* store.save(
+          frame(
+            3_000,
+            { reused: true, source: "llm" },
+            { decision: "call_llm", periodicSample: false },
+          ),
+        );
+      }).pipe(
+        Effect.provide(
+          Layer.provideMerge(makeLabelStore(), Layer.succeed(SettingsConfig, settings(dir))),
+        ),
+      );
+
+      const output = yield* Effect.gen(function* () {
+        yield* printLabelStats;
+        return (yield* TestConsole.logLines).join("\n");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(TestConsole.layer, Layer.succeed(SettingsConfig, settings(dir))),
+        ),
+      );
+      expect(output).toContain("llm_calls_24h 1");
+      expect(output).toContain("skip_empty_frames 1");
+      expect(output).toContain("periodic_samples 1");
     }),
   );
 });

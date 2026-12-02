@@ -3,6 +3,7 @@ import {
   boundingBox,
   encodeZoneShape,
   parseZoneShape,
+  pointInZone,
   polygonMask,
   type ZoneShape,
 } from "../../src/core/zones.ts";
@@ -127,6 +128,37 @@ describe("boundingBox", () => {
       width: 100,
       height: 50,
     });
+  });
+});
+
+describe("pointInZone", () => {
+  const rect: ZoneShape = { _tag: "Rect", x: 0.2, y: 0.2, w: 0.5, h: 0.5 };
+
+  it.each([
+    { x: 0.45, y: 0.45, inside: true, label: "inside" },
+    { x: 0.2, y: 0.3, inside: true, label: "on left edge" },
+    { x: 0.7, y: 0.4, inside: true, label: "on right edge" },
+    { x: 0.1, y: 0.3, inside: false, label: "outside" },
+  ])("rectangle $label", ({ x, y, inside }) => {
+    expect(pointInZone(rect, x, y)).toBe(inside);
+  });
+
+  const triangle: ZoneShape = {
+    _tag: "Polygon",
+    points: [
+      { x: 0.5, y: 0.0 },
+      { x: 1.0, y: 1.0 },
+      { x: 0.0, y: 1.0 },
+    ],
+  };
+
+  it.each([
+    { x: 0.5, y: 0.8, inside: true, label: "inside polygon" },
+    { x: 0.9, y: 0.1, inside: false, label: "outside polygon" },
+    { x: 0.25, y: 0.5, inside: true, label: "on left polygon edge" },
+    { x: 0.75, y: 0.5, inside: false, label: "on right polygon edge" },
+  ])("$label", ({ x, y, inside }) => {
+    expect(pointInZone(triangle, x, y)).toBe(inside);
   });
 });
 

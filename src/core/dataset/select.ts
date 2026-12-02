@@ -30,5 +30,7 @@ export const shouldExportCrop = (
         crop.llmConfidence >= selection.minConfidence &&
         (crop.llmReused !== true || selection.includeReused)
       );
+    case "person_filter":
+      return false;
   }
 };
