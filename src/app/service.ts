@@ -7,9 +7,10 @@ import { labelStoreRetention } from "../label/LabelStore.ts";
 import { LlmUsage } from "../label/LlmUsage.ts";
 import { cameraStatusStream } from "./cameraStatus.ts";
 import { runFramePipeline } from "./framePipeline.ts";
-import { ReceptionStateService } from "./ReceptionStateService.ts";
 import { runReception } from "./reception.ts";
+import { ReceptionStateService } from "./ReceptionStateService.ts";
 import { VisitNotifyGateLive } from "./VisitNotifyGate.ts";
+import { runDashboardHttpServer } from "../web/server.ts";
 
 export const visitSettingsFrom = (settings: Settings): VisitSettings => ({
   waitMs: (settings.waitSeconds ?? 10) * 1_000,
@@ -65,6 +66,7 @@ export const runService = Effect.gen(function* () {
         occupancy: reception.occupancy,
         camera: cameraStatusStream(status, (settings.cameraStaleSeconds ?? 30) * 1_000),
       }).pipe(Effect.provide(VisitNotifyGateLive)),
+      runDashboardHttpServer,
     ],
     { concurrency: "unbounded", discard: true },
   );
