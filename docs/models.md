@@ -1,0 +1,46 @@
+# Local person detector (ONNX)
+
+The optional CPU person pre-filter uses a small COCO detector in ONNX format. The model file must not live in this git repo and must not be in the Docker image build context.
+
+## Recommended model
+
+- Name: YOLOX-Nano (person class from COCO)
+- Licence: Apache-2.0
+- Runtime: `onnxruntime-node` 1.31.1 (MIT), CPU only
+
+Download on the deploy host (example URL — verify before use):
+
+```bash
+mkdir -p /opt/models
+curl -L -o /opt/models/yolox-nano.onnx "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx"
+sha256sum /opt/models/yolox-nano.onnx
+```
+
+SHA-256 for `yolox_nano.onnx` from YOLOX release 0.1.1rc0:
+
+```
+c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d
+```
+
+Re-check after download:
+
+```bash
+sha256sum /opt/models/yolox-nano.onnx
+```
+
+Set in the environment:
+
+```
+AI_RECEPTION_PERSON_FILTER=on
+AI_RECEPTION_PERSON_MODEL_PATH=/opt/models/yolox-nano.onnx
+```
+
+## Performance
+
+On a typical hotel mini-PC CPU, expect about 80–200 ms inference per full frame at 416×416 input (measure on your host). The service logs `inference_ms` once on the first successful run.
+
+## Notes
+
+- Do not commit `.onnx` weights to this repository.
+- Do not bake the file into the image; mount or copy it on the host only.
+- AGPL/YOLOv8 or YOLO11 weights are not used (licence mismatch with MIT).

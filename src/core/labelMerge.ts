@@ -12,6 +12,7 @@ export const LlmStoredLabelSchema = Schema.Struct({
   model: Schema.String,
   reused: Schema.Boolean,
   at: finite,
+  source: Schema.optional(Schema.Literals(["llm", "person_filter"] as const)),
 });
 
 export type LlmStoredLabel = Schema.Schema.Type<typeof LlmStoredLabelSchema>;
@@ -29,7 +30,7 @@ export const HumanStoredLabelSchema = Schema.Struct({
 
 export type HumanStoredLabel = Schema.Schema.Type<typeof HumanStoredLabelSchema>;
 
-export type LabelSource = HumanStoredLabel["source"] | "llm";
+export type LabelSource = HumanStoredLabel["source"] | "llm" | "person_filter";
 
 export type MergedZoneLabel = {
   readonly zone: Zone;
@@ -75,7 +76,7 @@ const fromLlm = (label: LlmStoredLabel): MergedZoneLabel => ({
   model: label.model,
   reused: label.reused,
   at: label.at,
-  labelSource: "llm",
+  labelSource: label.source === "person_filter" ? "person_filter" : "llm",
 });
 
 // human_explicit, then human_implicit, then llm. Newest time wins inside one source.

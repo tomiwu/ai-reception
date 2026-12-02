@@ -257,6 +257,10 @@ const containsRelative = (shape: ZoneShape, x: number, y: number): boolean => {
   return pointInPolygonEvenOdd(x, y, shape.points);
 };
 
+// Normalised coordinates, same range as zone settings (0..1).
+export const pointInZone = (shape: ZoneShape, x: number, y: number): boolean =>
+  containsRelative(shape, x, y);
+
 export const polygonMask = (
   shape: ZoneShape,
   box: PixelBox,

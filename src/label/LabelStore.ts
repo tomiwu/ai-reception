@@ -45,6 +45,10 @@ export type LabelStoreSaveInput = {
   readonly labels: ReadonlyArray<GatedZoneLabel>;
   readonly gate: { readonly reason: GateDecisionReason };
   readonly zones: LabelStoreZones;
+  readonly filter?: {
+    readonly decision: "call_llm" | "reuse" | "skip_empty";
+    readonly periodicSample: boolean;
+  };
 };
 
 export type LabelStoreHumanInput = {
@@ -84,6 +88,12 @@ const FrameRecordSchema = Schema.Struct({
   gate: Schema.Struct({
     reason: Schema.Literals(["first", "changed", "too_old", "unchanged"] as const),
   }),
+  filter: Schema.optional(
+    Schema.Struct({
+      decision: Schema.Literals(["call_llm", "reuse", "skip_empty"] as const),
+      periodicSample: Schema.Boolean,
+    }),
+  ),
   zones: Schema.Struct({
     guest: ZoneShapeSchema,
     staff: Schema.optionalKey(ZoneShapeSchema),
@@ -413,9 +423,11 @@ export const makeLabelStore = (fs: LabelStoreFs = labelStoreFs) =>
               model: label.model,
               reused: label.reused,
               at: label.at,
+              ...(label.source === undefined ? {} : { source: label.source }),
             })),
             gate: input.gate,
             zones: zonesOf(input.zones),
+            ...(input.filter === undefined ? {} : { filter: input.filter }),
           };
           yield* fs.appendLine(labelsPath(folder), JSON.stringify(record));
         });

@@ -6,6 +6,12 @@ import type { ZoneCrop } from "../../src/frames/ImageOps.ts";
 import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
 import { Labeler, LabelerBadResponse, type ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
+import { PersonDetectorError } from "../../src/label/PersonDetector.ts";
+import {
+  PersonDetectorTest,
+  type PersonDetectorScriptEntry,
+  PersonDetectorTestRecorder,
+} from "../../src/label/PersonDetectorTest.ts";
 
 const tinyJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
 
@@ -65,11 +71,21 @@ const baseSettings = (overrides: Partial<Settings> = {}): Settings => ({
 const testLayer = (
   script: ReadonlyArray<ReadonlyArray<ZoneLabel> | LabelerBadResponse>,
   cfg: Settings,
+  detectorScript: ReadonlyArray<PersonDetectorScriptEntry> = [],
 ) =>
   Layer.provideMerge(
     makeGatedLabeler(),
-    Layer.merge(Layer.succeed(SettingsConfig, cfg), LabelerTest(script)),
+    Layer.mergeAll(
+      Layer.succeed(SettingsConfig, cfg),
+      LabelerTest(script),
+      PersonDetectorTest(detectorScript),
+    ),
   );
+
+const labelInput = (crops: ReadonlyArray<ZoneCrop>) => ({
+  frameJpeg: tinyJpeg,
+  crops,
+});
 
 const collectWarnings = (warnings: Array<string>) =>
   Logger.layer([
@@ -89,12 +105,12 @@ describe("GatedLabeler", () => {
         const recorder = yield* LabelerTestRecorder;
         const unchanged = crop("guest", thumb(10));
 
-        const first = yield* labeler.label([unchanged]);
+        const first = yield* labeler.label(labelInput([unchanged]));
         expect(first.labels[0]?.reused).toBe(false);
 
         for (let step = 0; step < 150; step++) {
           yield* TestClock.adjust(2_000);
-          yield* labeler.label([unchanged]);
+          yield* labeler.label(labelInput([unchanged]));
         }
 
         // A label is too old when its age is more than 60 s. With 2 s frames,
@@ -116,14 +132,14 @@ describe("GatedLabeler", () => {
       const recorder = yield* LabelerTestRecorder;
       for (let index = 0; index < 40; index++) {
         yield* TestClock.adjust(1_000);
-        const result = yield* labeler.label([crop("guest", thumb(index * 5))]);
+        const result = yield* labeler.label(labelInput([crop("guest", thumb(index * 5))]));
         expect(result.labels[0]?.reused).toBe(index >= 12);
         expect(result.gate.reason).toBe(index === 0 ? "first" : "changed");
       }
       expect(yield* recorder.callCount).toBe(12);
 
       yield* TestClock.adjust(21_000);
-      yield* labeler.label([crop("guest", thumb(250))]);
+      yield* labeler.label(labelInput([crop("guest", thumb(250))]));
       expect(yield* recorder.callCount).toBe(13);
     }).pipe(
       Effect.provide(
@@ -138,18 +154,18 @@ describe("GatedLabeler", () => {
   it.effect("reuses labels after inner failure until max label age", () =>
     Effect.gen(function* () {
       const labeler = yield* GatedLabeler;
-      const first = yield* labeler.label([crop("guest", thumb(1))]);
+      const first = yield* labeler.label(labelInput([crop("guest", thumb(1))]));
       expect(first.labels[0]?.reused).toBe(false);
       expect(first.gate.reason).toBe("first");
 
       yield* TestClock.adjust(1_000);
-      const changed = yield* labeler.label([crop("guest", thumb(50))]);
+      const changed = yield* labeler.label(labelInput([crop("guest", thumb(50))]));
       expect(changed.labels[0]?.reused).toBe(true);
       expect(changed.labels[0]?.persons).toBe(1);
       expect(changed.gate.reason).toBe("changed");
 
       yield* TestClock.adjust(61_000);
-      const failed = yield* labeler.label([crop("guest", thumb(80))]).pipe(Effect.flip);
+      const failed = yield* labeler.label(labelInput([crop("guest", thumb(80))])).pipe(Effect.flip);
       expect(failed._tag).toBe("LabelerBadResponse");
     }).pipe(
       Effect.provide(
@@ -169,10 +185,10 @@ describe("GatedLabeler", () => {
     Effect.gen(function* () {
       const labeler = yield* GatedLabeler;
       const recorder = yield* LabelerTestRecorder;
-      const first = yield* labeler.label([crop("guest", thumb(1))]).pipe(Effect.flip);
+      const first = yield* labeler.label(labelInput([crop("guest", thumb(1))])).pipe(Effect.flip);
       expect(first._tag).toBe("LabelerBadResponse");
 
-      const second = yield* labeler.label([crop("guest", thumb(1))]).pipe(Effect.flip);
+      const second = yield* labeler.label(labelInput([crop("guest", thumb(1))])).pipe(Effect.flip);
       expect(second._tag).toBe("LabelerRateLimited");
       expect(yield* recorder.callCount).toBe(1);
     }).pipe(
@@ -188,18 +204,20 @@ describe("GatedLabeler", () => {
   it.effect("does not reuse labels older than max label age when rate limited", () =>
     Effect.gen(function* () {
       const labeler = yield* GatedLabeler;
-      yield* labeler.label([crop("guest", thumb(1))]);
+      yield* labeler.label(labelInput([crop("guest", thumb(1))]));
 
       yield* TestClock.adjust(30_000);
-      const reused = yield* labeler.label([crop("guest", thumb(50))]);
+      const reused = yield* labeler.label(labelInput([crop("guest", thumb(50))]));
       expect(reused.labels[0]?.reused).toBe(true);
 
       yield* TestClock.adjust(31_000);
-      const failed = yield* labeler.label([crop("guest", thumb(90))]).pipe(Effect.flip);
+      const failed = yield* labeler.label(labelInput([crop("guest", thumb(90))])).pipe(Effect.flip);
       expect(failed._tag).toBe("LabelerBadResponse");
 
       yield* TestClock.adjust(1_000);
-      const limited = yield* labeler.label([crop("guest", thumb(130))]).pipe(Effect.flip);
+      const limited = yield* labeler
+        .label(labelInput([crop("guest", thumb(130))]))
+        .pipe(Effect.flip);
       expect(limited._tag).toBe("LabelerRateLimited");
     }).pipe(
       Effect.provide(
@@ -221,13 +239,13 @@ describe("GatedLabeler", () => {
       yield* Effect.gen(function* () {
         const labeler = yield* GatedLabeler;
         for (let index = 0; index < 6; index++) {
-          yield* labeler.label([crop("guest", thumb(index * 20))]);
+          yield* labeler.label(labelInput([crop("guest", thumb(index * 20))]));
         }
         expect(warnings).toHaveLength(1);
 
         yield* TestClock.adjust(60_000);
         for (let index = 0; index < 3; index++) {
-          yield* labeler.label([crop("guest", thumb(200 - index * 20))]);
+          yield* labeler.label(labelInput([crop("guest", thumb(200 - index * 20))]));
         }
       }).pipe(Effect.provide(collectWarnings(warnings)));
 
@@ -257,12 +275,19 @@ describe("GatedLabeler", () => {
       });
       const layer = Layer.provideMerge(
         makeGatedLabeler(),
-        Layer.merge(Layer.succeed(SettingsConfig, baseSettings()), slowLabeler),
+        Layer.mergeAll(
+          Layer.succeed(SettingsConfig, baseSettings()),
+          slowLabeler,
+          PersonDetectorTest([]),
+        ),
       );
       const results = yield* Effect.gen(function* () {
         const labeler = yield* GatedLabeler;
         const both = yield* Effect.all(
-          [labeler.label([crop("guest", thumb(1))]), labeler.label([crop("guest", thumb(1))])],
+          [
+            labeler.label(labelInput([crop("guest", thumb(1))])),
+            labeler.label(labelInput([crop("guest", thumb(1))])),
+          ],
           { concurrency: 2 },
         ).pipe(Effect.forkChild);
         yield* TestClock.adjust(2_000);
@@ -272,5 +297,125 @@ describe("GatedLabeler", () => {
       expect(calls).toBe(1);
       expect(results.map((outcome) => outcome.labels[0]?.reused)).toEqual([false, true]);
     }),
+  );
+
+  it.effect("skips the LLM on an empty frame when the person filter is on", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      yield* labeler.label(labelInput([crop("guest", thumb(10))]));
+      yield* TestClock.adjust(120_000);
+      const outcome = yield* labeler.label(labelInput([crop("guest", thumb(11))]));
+      expect(outcome.labels[0]?.persons).toBe(0);
+      expect(outcome.labels[0]?.source).toBe("person_filter");
+      expect(outcome.filter?.decision).toBe("skip_empty");
+      expect(yield* recorder.callCount).toBe(1);
+    }).pipe(
+      Effect.provide(
+        testLayer(
+          [guestLabels(0), guestLabels(120_000)],
+          baseSettings({
+            personFilter: "on",
+            llmSampleSeconds: 900,
+            motionThreshold: 0,
+          }),
+          [[], []],
+        ),
+      ),
+    ),
+  );
+
+  it.effect("calls the LLM for a periodic sample on an empty frame", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      yield* labeler.label(labelInput([crop("guest", thumb(5))]));
+      yield* TestClock.adjust(901_000);
+      const outcome = yield* labeler.label(labelInput([crop("guest", thumb(9))]));
+      expect(outcome.filter?.periodicSample).toBe(true);
+      expect(yield* recorder.callCount).toBe(2);
+    }).pipe(
+      Effect.provide(
+        testLayer(
+          [guestLabels(0), guestLabels(901_000)],
+          baseSettings({ personFilter: "on", motionThreshold: 0, llmSampleSeconds: 900 }),
+          [[], []],
+        ),
+      ),
+    ),
+  );
+
+  it.effect("calls the LLM when a person is in the guest zone", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      yield* labeler.label(labelInput([crop("guest", thumb(3))]));
+      expect(yield* recorder.callCount).toBe(1);
+    }).pipe(
+      Effect.provide(
+        testLayer([guestLabels(0)], baseSettings({ personFilter: "on", motionThreshold: 0 }), [
+          [{ x: 0.35, y: 0.7, w: 0.1, h: 0.2, confidence: 0.9 }],
+        ]),
+      ),
+    ),
+  );
+
+  it.effect("still calls the LLM for a guest-zone person at the daily cap", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      yield* labeler.label(labelInput([crop("guest", thumb(1))]));
+      yield* TestClock.adjust(901_000);
+      yield* labeler.label(labelInput([crop("guest", thumb(2))]));
+      expect(yield* recorder.callCount).toBe(2);
+      yield* TestClock.adjust(120_000);
+      const skipped = yield* labeler.label(labelInput([crop("guest", thumb(3))]));
+      expect(skipped.filter?.decision).toBe("skip_empty");
+      yield* labeler.label(labelInput([crop("guest", thumb(4))]));
+      expect(yield* recorder.callCount).toBe(3);
+    }).pipe(
+      Effect.provide(
+        testLayer(
+          [guestLabels(0), guestLabels(901_000), guestLabels(1_021_000), guestLabels(1_022_000)],
+          baseSettings({
+            personFilter: "on",
+            motionThreshold: 0,
+            llmMaxCallsPerDay: 2,
+            llmSampleSeconds: 900,
+          }),
+          [[], [], [], [{ x: 0.35, y: 0.7, w: 0.1, h: 0.2, confidence: 0.9 }]],
+        ),
+      ),
+    ),
+  );
+
+  it.effect("falls back to the LLM when the detector fails", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      yield* labeler.label(labelInput([crop("guest", thumb(2))]));
+      expect(yield* recorder.callCount).toBe(1);
+    }).pipe(
+      Effect.provide(
+        testLayer([guestLabels(0)], baseSettings({ personFilter: "on", motionThreshold: 0 }), [
+          new PersonDetectorError({ reason: "broken" }),
+        ]),
+      ),
+    ),
+  );
+
+  it.effect("does not call the detector when the filter is off", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const detector = yield* PersonDetectorTestRecorder;
+      yield* labeler.label(labelInput([crop("guest", thumb(2))]));
+      expect(yield* detector.callCount).toBe(0);
+    }).pipe(
+      Effect.provide(
+        testLayer([guestLabels(0)], baseSettings({ personFilter: "off", motionThreshold: 0 }), [
+          [],
+        ]),
+      ),
+    ),
   );
 });

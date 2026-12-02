@@ -10,6 +10,7 @@ import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import { LatestFrame, LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
 import { GatedLabelerLive } from "../../src/label/GatedLabeler.ts";
+import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
 import { LabelerTimeout } from "../../src/label/Labeler.ts";
 import { LabelStoreLive } from "../../src/label/LabelStore.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
@@ -51,10 +52,13 @@ describe("runFramePipeline", () => {
         LatestFrameLive,
         GatedLabelerLive.pipe(
           Layer.provide(
-            LabelerTest([
-              new LabelerTimeout({}),
-              [{ zone: "guest", persons: 1, confidence: 0.9, model: "test-model", at: 5 }],
-            ]),
+            Layer.mergeAll(
+              LabelerTest([
+                new LabelerTimeout({}),
+                [{ zone: "guest", persons: 1, confidence: 0.9, model: "test-model", at: 5 }],
+              ]),
+              PersonDetectorTest([]),
+            ),
           ),
         ),
         ReceptionStateServiceLive({

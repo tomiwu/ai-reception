@@ -37,7 +37,8 @@ describe("printLabelStats", () => {
     Effect.gen(function* () {
       yield* printLabelStats;
       const lines = yield* TestConsole.logLines;
-      expect(lines.join("")).toBe("total_size_bytes 0");
+      expect(lines.join("\n")).toContain("total_size_bytes 0");
+      expect(lines.join("\n")).toContain("llm_calls_24h 0");
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
