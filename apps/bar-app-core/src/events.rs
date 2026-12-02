@@ -66,7 +66,7 @@ mod tests {
   "state": "GUEST_WAITING",
   "since": "2026-01-15T10:00:00Z",
   "alert": {
-    "alertId": "visit-1",
+    "alertId": "visit-10000",
     "startedAt": "2026-01-15T10:00:00Z",
     "waitSeconds": 12,
     "reminders": 0,
@@ -75,7 +75,7 @@ mod tests {
 }"#;
 
     const ALERT_FIXTURE: &str = r#"{
-  "alertId": "visit-1",
+  "alertId": "visit-10000",
   "startedAt": "2026-01-15T10:00:00Z",
   "waitSeconds": 12,
   "reminders": 1,
@@ -83,10 +83,10 @@ mod tests {
 }"#;
 
     const ALERT_END_FIXTURE: &str = r#"{
-  "alertId": "visit-1",
+  "alertId": "visit-10000",
   "reason": "served",
-  "by": "bar-staff",
-  "at": "2026-01-15T10:05:00Z"
+  "by": null,
+  "at": "2026-01-15T10:05:00.000Z"
 }"#;
 
     fn fixture_or(name: &str, fallback: &str) -> String {
@@ -108,13 +108,14 @@ mod tests {
     fn parses_alert_and_alert_end() {
         let alert_text = fixture_or("alert.json", ALERT_FIXTURE);
         let alert = parse_alert_json(&alert_text).expect("alert");
-        assert_eq!(alert.alert_id, "visit-1");
+        assert_eq!(alert.alert_id, "visit-10000");
         assert_eq!(alert.reminders, 1);
 
         let end_text = fixture_or("alert-end-served.json", ALERT_END_FIXTURE);
         let end = parse_alert_end_json(&end_text).expect("alert-end");
+        assert_eq!(end.alert_id, "visit-10000");
         assert_eq!(end.reason, AlertEndReason::Served);
-        assert_eq!(end.by.as_deref(), Some("bar-staff"));
+        assert_eq!(end.by, None);
     }
 
     #[test]

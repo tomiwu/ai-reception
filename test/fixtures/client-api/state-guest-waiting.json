@@ -1,0 +1,11 @@
+{
+  "state": "GUEST_WAITING",
+  "since": "2026-01-15T10:00:00.000Z",
+  "alert": {
+    "alertId": "visit-10000",
+    "startedAt": "2026-01-15T10:00:00.000Z",
+    "waitSeconds": 12,
+    "reminders": 0,
+    "acknowledgedBy": null
+  }
+}

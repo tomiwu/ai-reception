@@ -9,7 +9,7 @@ import { cameraStatusStream } from "./cameraStatus.ts";
 import { runFramePipeline } from "./framePipeline.ts";
 import { runReception } from "./reception.ts";
 import { ReceptionStateService } from "./ReceptionStateService.ts";
-import { VisitNotifyGateLive } from "./VisitNotifyGate.ts";
+import { ClientApiEvents } from "../web/api/ClientApiEvents.ts";
 import { runDashboardHttpServer } from "../web/server.ts";
 
 export const visitSettingsFrom = (settings: Settings): VisitSettings => ({
@@ -38,8 +38,12 @@ const logStartup = (settings: Settings) =>
 
 const logReceptionChanges = Effect.gen(function* () {
   const reception = yield* ReceptionStateService;
+  const clientApi = yield* ClientApiEvents;
   yield* Stream.runForEach(reception.changes, ({ state, zone, change, at }) =>
-    Effect.logInfo({ event: "reception_change", state, zone, change, at }),
+    Effect.andThen(
+      Effect.logInfo({ event: "reception_change", state, zone, change, at }),
+      clientApi.publishState,
+    ),
   );
 });
 
@@ -65,7 +69,7 @@ export const runService = Effect.gen(function* () {
         settings: visitSettingsFrom(settings),
         occupancy: reception.occupancy,
         camera: cameraStatusStream(status, (settings.cameraStaleSeconds ?? 30) * 1_000),
-      }).pipe(Effect.provide(VisitNotifyGateLive)),
+      }),
       runDashboardHttpServer,
     ],
     { concurrency: "unbounded", discard: true },

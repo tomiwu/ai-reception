@@ -21,6 +21,8 @@ The service runs in a Docker container on the hotel Proxmox host (small Debian L
    ```
 
    Keep `AI_RECEPTION_HTTP_PORT=8080`. `compose.yaml` maps port 8080 only. The dashboard listens on all interfaces (`0.0.0.0`) on the hotel LAN. Do not forward this port on the hotel edge router or expose it on the internet.
+
+   For the bar app, set `AI_RECEPTION_CLIENT_TOKEN` to a long random secret (at least 24 characters). The bar app sends it as `Authorization: Bearer`. Use the same value in the bar app config on the bar PC. The client API (`/api/v1/*`) is for the hotel LAN only. Do not expose it on the internet.
 4. From the repo root, build and start:
 
    ```bash

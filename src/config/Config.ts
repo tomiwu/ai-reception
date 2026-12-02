@@ -51,6 +51,11 @@ const confidence = Schema.FiniteFromString.pipe(
 
 const secret = (label: string) => Schema.RedactedFromValue(Schema.NonEmptyString, { label });
 
+const clientToken = Schema.RedactedFromValue(
+  Schema.String.pipe(Schema.check(Schema.isMinLength(24))),
+  { label: "clientToken" },
+).pipe(Schema.optional);
+
 const isTimeZone = (value: string): value is string => {
   try {
     Intl.DateTimeFormat("en-GB", { timeZone: value });
@@ -260,6 +265,7 @@ const settingsShape = {
     Schema.withDecodingDefaultType(Effect.succeed("off" as const)),
   ),
   localModelDir: Schema.NonEmptyString.pipe(Schema.optional),
+  clientToken,
 };
 
 export const SettingsSchema = Schema.Struct(settingsShape);
@@ -317,6 +323,7 @@ const fieldSuffix = {
   llmMaxCallsPerDay: "LLM_MAX_CALLS_PER_DAY",
   localMode: "LOCAL_MODE",
   localModelDir: "LOCAL_MODEL_DIR",
+  clientToken: "CLIENT_TOKEN",
 } as const satisfies Record<Exclude<keyof typeof settingsShape, "dataMaxBytes">, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));

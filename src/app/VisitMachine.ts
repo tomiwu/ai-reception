@@ -21,6 +21,7 @@ export type VisitMachineOptions = {
   readonly settings: VisitSettings;
   readonly occupancy: Stream.Stream<Occupancy>;
   readonly acknowledges: Stream.Stream<AcknowledgeEvent>;
+  readonly dismisses: Stream.Stream<AcknowledgeEvent>;
   readonly camera: Stream.Stream<CameraSignal>;
 };
 
@@ -33,6 +34,12 @@ const occupancyInput = (occupancy: Occupancy): VisitInput => ({
 
 const acknowledgeInput = (event: AcknowledgeEvent): VisitInput => ({
   _tag: "Acknowledge",
+  visitId: event.visitId,
+  by: event.by,
+});
+
+const dismissInput = (event: AcknowledgeEvent): VisitInput => ({
+  _tag: "Dismiss",
   visitId: event.visitId,
   by: event.by,
 });
@@ -83,8 +90,11 @@ export const runVisitMachine = (
 
     const inputs = Stream.merge(
       Stream.merge(
-        options.occupancy.pipe(Stream.map(occupancyInput)),
-        options.acknowledges.pipe(Stream.map(acknowledgeInput)),
+        Stream.merge(
+          options.occupancy.pipe(Stream.map(occupancyInput)),
+          options.acknowledges.pipe(Stream.map(acknowledgeInput)),
+        ),
+        options.dismisses.pipe(Stream.map(dismissInput)),
       ),
       options.camera.pipe(Stream.map((signal): VisitInput => signal)),
     );
