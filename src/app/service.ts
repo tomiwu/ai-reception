@@ -36,10 +36,16 @@ const logStartup = (settings: Settings) =>
     dahuaHost: settings.dahuaUrl.host,
   });
 
+import { ClientApiEvents } from "../web/api/ClientApiEvents.ts";
+
 const logReceptionChanges = Effect.gen(function* () {
   const reception = yield* ReceptionStateService;
+  const clientApi = yield* ClientApiEvents;
   yield* Stream.runForEach(reception.changes, ({ state, zone, change, at }) =>
-    Effect.logInfo({ event: "reception_change", state, zone, change, at }),
+    Effect.gen(function* () {
+      yield* Effect.logInfo({ event: "reception_change", state, zone, change, at });
+      yield* clientApi.publishState;
+    }),
   );
 });
 

@@ -30,6 +30,7 @@ const machineOpts = (occupancy: Stream.Stream<Occupancy>) => ({
   settings,
   occupancy,
   acknowledges: Stream.empty,
+  dismisses: Stream.empty,
   camera: Stream.never,
 });
 describe("VisitMachine", () => {

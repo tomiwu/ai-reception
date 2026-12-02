@@ -1,0 +1,7 @@
+{
+  "alertId": "visit-10000",
+  "startedAt": "2026-01-15T10:00:00.000Z",
+  "waitSeconds": 12,
+  "reminders": 1,
+  "acknowledgedBy": null
+}

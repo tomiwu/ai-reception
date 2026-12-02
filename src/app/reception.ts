@@ -11,6 +11,8 @@ import { Review } from "../notify/Review.ts";
 import type { TelegramError } from "../notify/TelegramClient.ts";
 import { ActiveVisit, Updates } from "../notify/Updates.ts";
 import type { NotifierEditKind } from "../notify/Visit.ts";
+import { ClientApiEvents } from "../web/api/ClientApiEvents.ts";
+import { ClientFeedback } from "../web/api/ClientFeedback.ts";
 import { type CameraSignal, commandStream, runVisitMachine } from "./VisitMachine.ts";
 import { VisitNotifyGate } from "./VisitNotifyGate.ts";
 
@@ -40,6 +42,11 @@ const handleCommand = (
     const notifier = yield* Notifier;
     const review = yield* Review;
     const now = yield* Clock.currentTimeMillis;
+    const clientApi = yield* Effect.serviceOption(ClientApiEvents);
+    yield* Option.match(clientApi, {
+      onNone: () => Effect.void,
+      onSome: (tap) => tap.onCommand(command, now),
+    });
 
     if (command._tag === "SendWaitMessage") {
       yield* Ref.update(startedAtRef, (items) =>
@@ -118,16 +125,30 @@ export const runReception = (
       Effect.forkChild,
     );
 
+    const clientFeedback = yield* Effect.serviceOption(ClientFeedback);
+    const barAcknowledges = Option.match(clientFeedback, {
+      onNone: () => Stream.never as Stream.Stream<{ visitId: string; by: string }>,
+      onSome: (feedback) => feedback.acknowledges,
+    });
+    const barDismisses = Option.match(clientFeedback, {
+      onNone: () => Stream.never as Stream.Stream<{ visitId: string; by: string }>,
+      onSome: (feedback) => feedback.dismisses,
+    });
+
     yield* runVisitMachine(
       {
         settings: options.settings,
         occupancy: options.occupancy,
-        acknowledges: updates.taps.pipe(
-          Stream.map((tap) => ({
-            visitId: tap.visitId,
-            by: tap.from,
-          })),
+        acknowledges: Stream.merge(
+          updates.taps.pipe(
+            Stream.map((tap) => ({
+              visitId: tap.visitId,
+              by: tap.from,
+            })),
+          ),
+          barAcknowledges,
         ),
+        dismisses: barDismisses,
         camera: options.camera,
       },
       commandQueue,

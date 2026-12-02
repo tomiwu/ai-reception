@@ -21,6 +21,11 @@ export type VisitInput =
       readonly visitId: string;
       readonly by: string;
     }
+  | {
+      readonly _tag: "Dismiss";
+      readonly visitId: string;
+      readonly by: string;
+    }
   | { readonly _tag: "CameraStale"; readonly at: number }
   | { readonly _tag: "CameraOk"; readonly at: number };
 
@@ -266,17 +271,33 @@ const onCameraOk = (settings: VisitSettings, state: VisitState, at: number): Ste
   });
 };
 
-const onAcknowledge = (state: VisitState, visitId: string, by: string): StepResult => {
+const stopReminders = (state: VisitState, visitId: string): VisitState | undefined => {
   if (state._tag !== "Waiting" && state._tag !== "Leaving") {
-    return stay(state);
+    return undefined;
   }
   if (state.visitId !== visitId || state.acknowledged) {
+    return undefined;
+  }
+  return { ...state, acknowledged: true };
+};
+
+const onAcknowledge = (state: VisitState, visitId: string, by: string): StepResult => {
+  const next = stopReminders(state, visitId);
+  if (next === undefined) {
     return stay(state);
   }
   return {
-    state: { ...state, acknowledged: true },
-    commands: [{ _tag: "EditMessage", visitId: state.visitId, kind: "coming", by }],
+    state: next,
+    commands: [{ _tag: "EditMessage", visitId, kind: "coming", by }],
   };
+};
+
+const onDismiss = (state: VisitState, visitId: string): StepResult => {
+  const next = stopReminders(state, visitId);
+  if (next === undefined) {
+    return stay(state);
+  }
+  return { state: next, commands: [] };
 };
 
 export const step = (settings: VisitSettings, state: VisitState, input: VisitInput): StepResult => {
@@ -289,6 +310,8 @@ export const step = (settings: VisitSettings, state: VisitState, input: VisitInp
       return onTick(settings, state, input.now);
     case "Acknowledge":
       return onAcknowledge(state, input.visitId, input.by);
+    case "Dismiss":
+      return onDismiss(state, input.visitId);
     case "CameraStale":
       return onCameraStale(state);
     case "CameraOk":

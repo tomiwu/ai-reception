@@ -49,6 +49,11 @@ const confidence = Schema.FiniteFromString.pipe(
 
 const secret = (label: string) => Schema.RedactedFromValue(Schema.NonEmptyString, { label });
 
+const clientToken = Schema.RedactedFromValue(
+  Schema.String.pipe(Schema.check(Schema.isMinLength(24))),
+  { label: "clientToken" },
+).pipe(Schema.optional);
+
 const isTimeZone = (value: string): value is string => {
   try {
     Intl.DateTimeFormat("en-GB", { timeZone: value });
@@ -253,6 +258,7 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(500)),
   ),
+  clientToken,
 };
 
 export const SettingsSchema = Schema.Struct(settingsShape);
@@ -304,6 +310,7 @@ const fieldSuffix = {
   personMinConfidence: "PERSON_MIN_CONFIDENCE",
   llmSampleSeconds: "LLM_SAMPLE_SECONDS",
   llmMaxCallsPerDay: "LLM_MAX_CALLS_PER_DAY",
+  clientToken: "CLIENT_TOKEN",
 } as const satisfies Record<Exclude<keyof typeof settingsShape, "dataMaxBytes">, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));

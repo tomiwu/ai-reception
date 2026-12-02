@@ -6,6 +6,7 @@ import { ReceptionStateService } from "../app/ReceptionStateService.ts";
 import { SettingsConfig } from "../config/Config.ts";
 import type { FrameStreamStatusService } from "../frames/FrameStreamStatus.ts";
 import type { GatedLabeler } from "../label/GatedLabeler.ts";
+import { ClientApiRoutes } from "./api/routes.ts";
 import {
   buildDashboardState,
   buildHealthResponse,
@@ -56,18 +57,23 @@ const eventsResponse = Effect.gen(function* () {
   );
 });
 
-export const DashboardRoutes = Layer.mergeAll(
+export const DashboardRoutesBase = Layer.mergeAll(
   HttpRouter.add("GET", "/healthz", Effect.flatMap(buildHealthResponse, healthJson)),
   HttpRouter.add("GET", "/api/state", Effect.flatMap(buildDashboardState, stateJson)),
   HttpRouter.add("GET", "/events", eventsResponse),
 );
 
-export const dashboardServerLayer = (port: number) =>
-  HttpRouter.serve(DashboardRoutes).pipe(
-    Layer.provide(NodeHttpServer.layer(createServer, { port, host: "0.0.0.0" })),
-  );
-
 export const runDashboardHttpServer = Effect.gen(function* () {
   const settings = yield* SettingsConfig;
-  yield* Layer.launch(dashboardServerLayer(settings.httpPort ?? 8080));
+  const port = settings.httpPort ?? 8080;
+  const http = NodeHttpServer.layer(createServer, { port, host: "0.0.0.0" });
+  const base = HttpRouter.serve(DashboardRoutesBase).pipe(Layer.provide(http));
+  if (settings.clientToken === undefined) {
+    yield* Layer.launch(base);
+    return;
+  }
+  const full = HttpRouter.serve(Layer.mergeAll(DashboardRoutesBase, ClientApiRoutes)).pipe(
+    Layer.provide(http),
+  );
+  yield* Layer.launch(full);
 });
