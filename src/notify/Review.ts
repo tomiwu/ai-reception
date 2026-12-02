@@ -23,6 +23,7 @@ import {
 } from "./reviewCallbackData.ts";
 import { countText, reviewCaption, reviewedCaption, zoneTitle } from "./reviewCaption.ts";
 import { type CallbackQuery, TelegramClient, type TelegramError } from "./TelegramClient.ts";
+import { FeedbackSink } from "../web/api/FeedbackSink.ts";
 
 type PendingReview = {
   readonly messageId: number;
@@ -186,6 +187,18 @@ export const makeReviewLayer = (
         Effect.gen(function* () {
           const frameId = (yield* Ref.get(alertFrames)).get(data.visitId);
           if (frameId === undefined) {
+            return;
+          }
+          // With a feedback sink, the sink writes the record and the labels of all alert frames.
+          const sink = yield* Effect.serviceOption(FeedbackSink);
+          if (Option.isSome(sink)) {
+            yield* sink.value.record({
+              alertId: data.visitId,
+              action: data._tag === "False" ? "false_alert" : "correct_alert",
+              channel: "telegram",
+              by,
+              at: yield* Clock.currentTimeMillis,
+            });
             return;
           }
           if (data._tag === "False") {

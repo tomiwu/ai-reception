@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildManifestRows } from "../../../src/core/dataset/build.ts";
-import { alertOutcomeByFrame } from "../../../src/core/dataset/feedback.ts";
+import { alertFeedbackByFrame } from "../../../src/core/dataset/feedback.ts";
 import { exportCropsForFrame, type FrameExportRecord } from "../../../src/core/dataset/frame.ts";
 import { shouldExportCrop } from "../../../src/core/dataset/select.ts";
 import { splitForAt } from "../../../src/core/dataset/split.ts";
@@ -28,7 +28,7 @@ const crop = (
   llmConfidence: 0.9,
   llmReused: false,
   model: "test-model",
-  alertOutcome: undefined,
+  alert: undefined,
   ...overrides,
 });
 
@@ -57,12 +57,14 @@ const frame: FrameExportRecord = {
   ],
 };
 
+const alert = { outcome: "useful", staffArrivalSeconds: 30, outcomeWeight: 1 } as const;
+
 describe("export crops of a frame", () => {
   it("takes human_explicit over human_implicit over llm and keeps the llm columns", () => {
     const both = exportCropsForFrame(
       frame,
       [human("human_explicit", 0, 6_000), human("human_implicit", 1, 7_000)],
-      "useful",
+      alert,
     );
     expect(both).toEqual([
       {
@@ -75,7 +77,7 @@ describe("export crops of a frame", () => {
         llmConfidence: 0.8,
         llmReused: false,
         model: "m1",
-        alertOutcome: "useful",
+        alert,
       },
     ]);
     const implicit = exportCropsForFrame(frame, [human("human_implicit", 1, 7_000)], undefined);
@@ -91,20 +93,34 @@ describe("export crops of a frame", () => {
   });
 });
 
-describe("alert outcome from feedback.jsonl", () => {
-  it("maps frame ids to the outcome and skips bad lines", () => {
+describe("alert feedback from feedback.jsonl", () => {
+  it("maps frame ids to the outcome, response time and weight, and skips other lines", () => {
+    const line = (frameIds: ReadonlyArray<string>, extra: Record<string, unknown> = {}): string =>
+      JSON.stringify({
+        alertId: "visit-1000",
+        frameIds,
+        action: "outcome",
+        source: "human_implicit",
+        channel: "service",
+        by: "service",
+        at: 1000,
+        ...extra,
+      });
     const text = [
-      JSON.stringify({ frameIds: ["1", "2"], outcome: "useful" }),
+      line(["1", "2"], { outcome: "useful", staffArrivalSeconds: 90, outcomeWeight: 0.9 }),
       "not json",
-      JSON.stringify({ frameIds: ["3"], action: "coming" }),
-      JSON.stringify({ frameIds: ["4"], outcome: "missed" }),
+      line(["4"], { outcome: "missed" }),
+      line(["5"], { outcome: "unknown" }),
+      // A later explicit press for the same frames does not hide the outcome.
+      line(["1", "2"], { action: "coming", source: "human_explicit", channel: "telegram" }),
     ].join("\n");
-    expect([...alertOutcomeByFrame(text)]).toEqual([
-      ["1", "useful"],
-      ["2", "useful"],
-      ["4", "missed"],
+    const useful = { outcome: "useful", staffArrivalSeconds: 90, outcomeWeight: 0.9 };
+    expect([...alertFeedbackByFrame(text)]).toEqual([
+      ["1", useful],
+      ["2", useful],
+      ["4", { outcome: "missed", staffArrivalSeconds: undefined, outcomeWeight: undefined }],
     ]);
-    expect(alertOutcomeByFrame(undefined).size).toBe(0);
+    expect(alertFeedbackByFrame(undefined).size).toBe(0);
   });
 });
 

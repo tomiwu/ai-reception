@@ -22,6 +22,7 @@ import {
 } from "../core/labelMerge.ts";
 import type { GateDecisionReason } from "../core/motionGate.ts";
 import type { PersonFilterResult } from "../core/personFilter.ts";
+import { alertStartFromId, type StoredFeedback, StoredFeedbackSchema } from "../core/feedback.ts";
 import { utcDayKey } from "../core/utcDay.ts";
 import type { Zone, ZoneShape } from "../core/zones.ts";
 import type { Frame } from "../frames/FrameSource.ts";
@@ -109,6 +110,7 @@ export class LabelStore extends Context.Service<
   {
     readonly save: (input: LabelStoreSaveInput) => Effect.Effect<void>;
     readonly saveHuman: (input: LabelStoreHumanInput) => Effect.Effect<void>;
+    readonly saveFeedback: (input: StoredFeedback) => Effect.Effect<void>;
     readonly read: (frameId: string) => Effect.Effect<ReadonlyArray<MergedZoneLabel> | undefined>;
     readonly list: (
       day: string,
@@ -168,6 +170,7 @@ const cropPath = (dayDir: string, frameId: string, zone: Zone) =>
   join(dayDir, "crops", `${frameId}-${zone}.jpg`);
 const labelsPath = (dayDir: string) => join(dayDir, "labels.jsonl");
 const humanPath = (dayDir: string) => join(dayDir, "human.jsonl");
+const feedbackPath = (dayDir: string) => join(dayDir, "feedback.jsonl");
 
 const bytesFromGb = (gb: number) => Math.floor(gb * 1_024 * 1_024 * 1_024);
 
@@ -197,6 +200,7 @@ const sameRows = (left: ReadonlyArray<unknown>, right: ReadonlyArray<unknown>): 
 
 const decodeFrameLine = Schema.decodeUnknownOption(Schema.fromJsonString(FrameRecordSchema));
 const decodeHumanLine = Schema.decodeUnknownOption(Schema.fromJsonString(HumanStoredLabelSchema));
+const decodeFeedbackLine = Schema.decodeUnknownOption(Schema.fromJsonString(StoredFeedbackSchema));
 
 export const labelStoreFs: LabelStoreFs = {
   writeBytes: (path, bytes) =>
@@ -340,6 +344,7 @@ export type StoredDay = {
   readonly day: string;
   readonly frames: ReadonlyArray<LabelStoreFrameRecord> | undefined;
   readonly human: ReadonlyArray<HumanStoredLabel> | undefined;
+  readonly feedback: ReadonlyArray<StoredFeedback> | undefined;
   readonly bytes: number;
 };
 
@@ -353,11 +358,15 @@ export const readLabelDirectory = (
       const folder = join(dataDir, day);
       const frames = yield* orBad(readRows(labelStoreFs, labelsPath(folder), decodeFrameLine));
       const human = yield* orBad(readRows(labelStoreFs, humanPath(folder), decodeHumanLine));
+      const feedback = yield* orBad(
+        readRows(labelStoreFs, feedbackPath(folder), decodeFeedbackLine),
+      );
       const bytes = yield* labelStoreFs.dirSize(folder);
       days.push({
         day,
         frames: frames._tag === "Ok" ? frames.rows : undefined,
         human: human._tag === "Ok" ? human.rows : undefined,
+        feedback: feedback._tag === "Ok" ? feedback.rows : undefined,
         bytes,
       });
     }
@@ -448,6 +457,13 @@ export const makeLabelStore = (fs: LabelStoreFs = labelStoreFs) =>
         const line: HumanStoredLabel = { ...input, frameId: input.frameId };
         return withWrite(
           lock.withPermit(fs.appendLine(humanPath(dayDir(frameAt)), JSON.stringify(line))),
+        );
+      };
+
+      const saveFeedback = (input: StoredFeedback) => {
+        const alertStart = alertStartFromId(input.alertId) ?? input.at;
+        return withWrite(
+          lock.withPermit(fs.appendLine(feedbackPath(dayDir(alertStart)), JSON.stringify(input))),
         );
       };
 
@@ -548,18 +564,22 @@ export const makeLabelStore = (fs: LabelStoreFs = labelStoreFs) =>
           let deletedBytes = 0;
           const frames = yield* orBad(readRows(fs, labelsPath(folder), decodeFrameLine));
           const human = yield* orBad(readRows(fs, humanPath(folder), decodeHumanLine));
-          if (frames._tag === "Bad" || human._tag === "Bad") {
+          const feedback = yield* orBad(readRows(fs, feedbackPath(folder), decodeFeedbackLine));
+          if (frames._tag === "Bad" || human._tag === "Bad" || feedback._tag === "Bad") {
             yield* Effect.logWarning({ event: "label_store_day_unreadable", day: folder });
             return { deletedFrames, deletedCrops, deletedBytes };
           }
           const humanIds = new Set(human.rows.map((label) => label.frameId));
+          const feedbackIds = new Set(feedback.rows.flatMap((row) => row.frameIds));
           const kept: Array<LabelStoreFrameRecord> = [];
           for (const row of frames.rows) {
             const keepLabel = withinDays(row.at, now, labelStoreDays);
             const keepFrame = withinDays(
               row.at,
               now,
-              humanIds.has(row.frameId) ? labelStoreDays : frameStoreDays,
+              humanIds.has(row.frameId) || feedbackIds.has(row.frameId)
+                ? labelStoreDays
+                : frameStoreDays,
             );
             if (!keepFrame) {
               const frameFile = safeChild(folder, row.frame);
@@ -599,6 +619,10 @@ export const makeLabelStore = (fs: LabelStoreFs = labelStoreFs) =>
             withinDays(frameAtOf(label), now, labelStoreDays),
           );
           yield* replaceJsonl(humanPath(folder), human.rows, keptHuman);
+          const keptFeedback = feedback.rows.filter((row) =>
+            withinDays(alertStartFromId(row.alertId) ?? row.at, now, labelStoreDays),
+          );
+          yield* replaceJsonl(feedbackPath(folder), feedback.rows, keptFeedback);
           return { deletedFrames, deletedCrops, deletedBytes };
         });
 
@@ -664,7 +688,7 @@ export const makeLabelStore = (fs: LabelStoreFs = labelStoreFs) =>
 
       const runRetention = () => lock.withPermit(retain);
 
-      return { save, saveHuman, read, list, runRetention };
+      return { save, saveHuman, saveFeedback, read, list, runRetention };
     }),
   );
 

@@ -20,6 +20,8 @@ const row: ManifestRow = {
   at: 1000,
   frameId: "1000",
   alertOutcome: "useful",
+  staffArrivalSeconds: 42.5,
+  outcomeWeight: 0.94,
 };
 
 describe("manifest csv", () => {
@@ -30,7 +32,14 @@ describe("manifest csv", () => {
   });
 
   it("keeps empty llm columns empty, not zero", () => {
-    const noLlm: ManifestRow = { ...row, llmPersons: "", llmConfidence: "", alertOutcome: "" };
+    const noLlm: ManifestRow = {
+      ...row,
+      llmPersons: "",
+      llmConfidence: "",
+      alertOutcome: "",
+      staffArrivalSeconds: "",
+      outcomeWeight: "",
+    };
     expect(parseManifestCsv(formatManifestCsv([noLlm]))).toEqual([noLlm]);
   });
 

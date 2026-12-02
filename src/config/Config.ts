@@ -266,6 +266,18 @@ const settingsShape = {
   ),
   localModelDir: Schema.NonEmptyString.pipe(Schema.optional),
   clientToken,
+  outcomeWindowSeconds: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(300)),
+  ),
+  outcomeWeightFullSeconds: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(60)),
+  ),
+  outcomeWeightMin: confidence.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(0.2)),
+  ),
 };
 
 export const SettingsSchema = Schema.Struct(settingsShape);
@@ -324,6 +336,9 @@ const fieldSuffix = {
   localMode: "LOCAL_MODE",
   localModelDir: "LOCAL_MODEL_DIR",
   clientToken: "CLIENT_TOKEN",
+  outcomeWindowSeconds: "OUTCOME_WINDOW_SECONDS",
+  outcomeWeightFullSeconds: "OUTCOME_WEIGHT_FULL_SECONDS",
+  outcomeWeightMin: "OUTCOME_WEIGHT_MIN",
 } as const satisfies Record<Exclude<keyof typeof settingsShape, "dataMaxBytes">, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));

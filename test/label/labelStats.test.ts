@@ -114,6 +114,44 @@ describe("printLabelStats", () => {
           channel: "telegram",
           at: 2_000,
         });
+        const feedback = {
+          frameIds: ["1000"],
+          source: "human_implicit",
+          channel: "service",
+          by: "service",
+          action: "outcome",
+        } as const;
+        yield* store.saveFeedback({
+          ...feedback,
+          alertId: "visit-1000",
+          at: 3_000,
+          outcome: "useful",
+          staffArrivalSeconds: 30,
+          outcomeWeight: 1,
+        });
+        yield* store.saveFeedback({
+          ...feedback,
+          alertId: "visit-2000",
+          at: 4_000,
+          outcome: "useful",
+          staffArrivalSeconds: 90,
+          outcomeWeight: 0.9,
+        });
+        yield* store.saveFeedback({
+          ...feedback,
+          alertId: "visit-3000",
+          at: 5_000,
+          outcome: "missed",
+        });
+        yield* store.saveFeedback({
+          ...feedback,
+          alertId: "visit-3000",
+          action: "false_alert",
+          source: "human_explicit",
+          channel: "bar_app",
+          by: "bar-pc",
+          at: 6_000,
+        });
       }).pipe(Effect.provide(layer));
 
       const lines = yield* Effect.gen(function* () {
@@ -130,6 +168,15 @@ describe("printLabelStats", () => {
       expect(output).toContain("crops guest 1");
       expect(output).toContain("crops staff 0");
       expect(output).toContain("human correct 0 wrong 1");
+      expect(output.split("\n").filter((line) => line.includes("feedback"))).toEqual([
+        "  feedback action false_alert count 1",
+        "  feedback action outcome count 3",
+        "  feedback channel bar_app count 1",
+        "  feedback channel service count 3",
+        "  feedback outcome missed count 1",
+        "  feedback outcome useful count 2",
+        "  feedback median_staff_arrival_seconds 60",
+      ]);
       expect(output).toContain("label guest:persons=2+:reused=true count 1");
       expect(output).toContain("total_size_bytes");
     }),

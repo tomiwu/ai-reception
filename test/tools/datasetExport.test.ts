@@ -137,7 +137,18 @@ describe("dataset export tool", () => {
         yield* Effect.promise(() =>
           writeFile(
             join(feedbackDir, "feedback.jsonl"),
-            `${JSON.stringify({ frameIds: ["1800000"], outcome: "useful" })}\n`,
+            `${JSON.stringify({
+              alertId: "visit-1800000",
+              frameIds: ["1800000"],
+              action: "outcome",
+              source: "human_implicit",
+              channel: "service",
+              by: "service",
+              at: 1_800_001,
+              outcome: "useful",
+              staffArrivalSeconds: 180,
+              outcomeWeight: 0.6,
+            })}\n`,
           ),
         );
 
@@ -153,6 +164,8 @@ describe("dataset export tool", () => {
         expect(humanRow?.persons).toBe(0);
         expect(humanRow?.labelSource).toBe("human_explicit");
         expect(humanRow?.alertOutcome).toBe("useful");
+        expect(humanRow?.staffArrivalSeconds).toBe(180);
+        expect(humanRow?.outcomeWeight).toBe(0.6);
 
         const summary = JSON.parse(
           yield* Effect.promise(() => readFile(join(outDir, "summary.json"), "utf8")),

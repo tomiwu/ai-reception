@@ -19,7 +19,9 @@ import { makeTelegramClientLayer } from "../notify/TelegramClient.ts";
 import { ActiveVisit, UpdatesLive } from "../notify/Updates.ts";
 import { ClientApiEventsLive } from "../web/api/ClientApiEvents.ts";
 import { ClientFeedbackLive } from "../web/api/ClientFeedback.ts";
-import { FeedbackSinkLogLive } from "../web/api/FeedbackSink.ts";
+import { FeedbackSinkLive, FeedbackSinkLogLive } from "../web/api/FeedbackSink.ts";
+import { AlertFramesLive } from "./AlertFrames.ts";
+import { AlertOutcomeServiceLive, AlertOutcomeServiceNoop } from "./AlertOutcomeService.ts";
 import { ReceptionStateServiceLive } from "./ReceptionStateService.ts";
 import { VisitNotifyGateLive } from "./VisitNotifyGate.ts";
 
@@ -55,6 +57,16 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
   );
   const frameSourceLayer = makeDahuaSnapshotSource();
   const reviewLayer = ReviewLive.pipe(Layer.provide(Layer.mergeAll(ImageOpsLive, LabelStoreLive)));
+  // With the label store off, feedback presses are only logged.
+  const feedbackServices = Layer.unwrap(
+    Effect.map(SettingsConfig, (settings) => {
+      if (settings.labelStore === "off") {
+        return Layer.mergeAll(AlertFramesLive, AlertOutcomeServiceNoop, FeedbackSinkLogLive);
+      }
+      const outcome = AlertOutcomeServiceLive.pipe(Layer.provideMerge(AlertFramesLive));
+      return FeedbackSinkLive.pipe(Layer.provideMerge(outcome), Layer.provide(LabelStoreLive));
+    }),
+  );
   const localClassifierLayer = Layer.unwrap(
     Effect.map(SettingsConfig, (settings) =>
       usesLocalShadow(settings.localMode) ? makeLocalClassifier() : LocalClassifierNoop,
@@ -77,7 +89,7 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),
     UpdatesLive.pipe(Layer.provide(reviewLayer)),
     ClientFeedbackLive,
-    FeedbackSinkLogLive,
+    feedbackServices,
     ClientApiEventsLive,
   ).pipe(Layer.provideMerge(shared));
 };

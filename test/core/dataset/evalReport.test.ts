@@ -15,6 +15,8 @@ const row = (overrides: Partial<ManifestRow>): ManifestRow => ({
   at: 1000,
   frameId: "1000",
   alertOutcome: "",
+  staffArrivalSeconds: "",
+  outcomeWeight: "",
   ...overrides,
 });
 

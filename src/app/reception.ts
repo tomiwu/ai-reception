@@ -9,10 +9,12 @@ import {
 import { Notifier } from "../notify/Notifier.ts";
 import { Review } from "../notify/Review.ts";
 import type { TelegramError } from "../notify/TelegramClient.ts";
-import { ActiveVisit, Updates } from "../notify/Updates.ts";
+import { ActiveVisit, type ButtonTap, Updates } from "../notify/Updates.ts";
 import type { NotifierEditKind } from "../notify/Visit.ts";
 import { ClientApiEvents } from "../web/api/ClientApiEvents.ts";
 import { ClientFeedback } from "../web/api/ClientFeedback.ts";
+import { FeedbackSink } from "../web/api/FeedbackSink.ts";
+import { AlertOutcomeService } from "./AlertOutcomeService.ts";
 import { type CameraSignal, commandStream, runVisitMachine } from "./VisitMachine.ts";
 import { VisitNotifyGate } from "./VisitNotifyGate.ts";
 
@@ -38,6 +40,7 @@ const handleCommand = (
   notifyGate: Ref.Ref<VisitState>,
   waitMs: number,
   clientApi: ClientApiEvents["Service"] | undefined,
+  outcome: AlertOutcomeService["Service"] | undefined,
 ) =>
   Effect.gen(function* () {
     const notifier = yield* Notifier;
@@ -67,7 +70,11 @@ const handleCommand = (
       yield* Ref.set(activeVisit, Option.some(command.visitId));
       // The wait starts `waitMs` after the frame where the guest zone became occupied.
       // The alert feedback buttons label that frame.
-      yield* review.registerAlertFrame(command.visitId, String(command.startedAt - waitMs));
+      const waitSinceAt = command.startedAt - waitMs;
+      yield* review.registerAlertFrame(command.visitId, String(waitSinceAt));
+      if (outcome !== undefined) {
+        yield* outcome.start(command.visitId, waitSinceAt, command.startedAt);
+      }
       yield* runNotify(
         notifier.sendWait({
           visitId: command.visitId,
@@ -119,9 +126,24 @@ export const runReception = (
     const activeVisit = yield* ActiveVisit;
     const notifyGate = yield* VisitNotifyGate;
     const startedAtRef = yield* Ref.make(new Map<string, number>());
-    // The client API is optional. Tests of the visit flow run without it.
+    // The client API and the feedback services are optional. Tests of the visit flow run without them.
     const clientApi = Option.getOrUndefined(yield* Effect.serviceOption(ClientApiEvents));
     const barFeedback = Option.getOrUndefined(yield* Effect.serviceOption(ClientFeedback));
+    const outcome = Option.getOrUndefined(yield* Effect.serviceOption(AlertOutcomeService));
+    const feedbackSink = Option.getOrUndefined(yield* Effect.serviceOption(FeedbackSink));
+    // Each "I am coming" tap in Telegram is an alert answer.
+    const recordTap = (tap: ButtonTap) =>
+      feedbackSink === undefined
+        ? Effect.void
+        : Effect.flatMap(Clock.currentTimeMillis, (at) =>
+            feedbackSink.record({
+              alertId: tap.visitId,
+              action: "coming",
+              channel: "telegram",
+              by: tap.from,
+              at,
+            }),
+          );
 
     yield* updates.run.pipe(Effect.forkChild);
     yield* commandStream(commandQueue).pipe(
@@ -133,6 +155,7 @@ export const runReception = (
           notifyGate,
           options.settings.waitMs,
           clientApi,
+          outcome,
         ),
       ),
       Effect.forkChild,
@@ -144,6 +167,7 @@ export const runReception = (
         occupancy: options.occupancy,
         acknowledges: Stream.merge(
           updates.taps.pipe(
+            Stream.tap(recordTap),
             Stream.map((tap) => ({
               visitId: tap.visitId,
               by: tap.from,

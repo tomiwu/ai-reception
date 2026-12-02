@@ -49,7 +49,7 @@ const feedbackHandler = Effect.gen(function* () {
   if (alertId === undefined || Option.isNone(body)) {
     return status(400);
   }
-  const { action, client, at } = body.value;
+  const { action, client } = body.value;
   const events = yield* ClientApiEvents;
   const result = yield* events.press(alertId, body.value);
   if (result === "closed") {
@@ -60,14 +60,9 @@ const feedbackHandler = Effect.gen(function* () {
     const event = { visitId: alertId, by: client };
     yield* action === "coming" ? feedback.sendAcknowledge(event) : feedback.sendDismiss(event);
     const sink = yield* FeedbackSink;
-    yield* sink.record({
-      alertId,
-      action,
-      client,
-      at,
-      source: "human_explicit",
-      channel: "bar_app",
-    });
+    // The service clock, as for a Telegram press. The bar PC clock can be wrong.
+    const at = yield* Clock.currentTimeMillis;
+    yield* sink.record({ alertId, action, channel: "bar_app", by: client, at });
   }
   return status(204);
 });

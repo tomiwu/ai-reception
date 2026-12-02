@@ -1,5 +1,5 @@
 import { type HumanStoredLabel, type LlmStoredLabel, mergeZoneLabels } from "../labelMerge.ts";
-import type { AlertOutcome, ExportCropInput } from "./types.ts";
+import type { AlertFeedback, ExportCropInput } from "./types.ts";
 
 export type FrameExportRecord = {
   readonly frameId: string;
@@ -12,7 +12,7 @@ export type FrameExportRecord = {
 export const exportCropsForFrame = (
   frame: FrameExportRecord,
   human: ReadonlyArray<HumanStoredLabel>,
-  alertOutcome: AlertOutcome | undefined,
+  alert: AlertFeedback | undefined,
 ): ReadonlyArray<ExportCropInput> =>
   mergeZoneLabels(
     frame.labels,
@@ -32,6 +32,6 @@ export const exportCropsForFrame = (
         llmConfidence: llm?.confidence,
         llmReused: llm?.reused,
         model: llm?.model,
-        alertOutcome,
+        alert,
       };
     });

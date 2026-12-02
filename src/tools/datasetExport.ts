@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { Console, Effect } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
 import { buildManifestRows, exportFileName } from "../core/dataset/build.ts";
-import { alertOutcomeByFrame } from "../core/dataset/feedback.ts";
+import { alertFeedbackByFrame } from "../core/dataset/feedback.ts";
 import { exportCropsForFrame } from "../core/dataset/frame.ts";
 import { formatManifestCsv } from "../core/dataset/manifestCsv.ts";
 import { DEFAULT_BLOCK_MS, DEFAULT_SPLIT_SEED } from "../core/dataset/split.ts";
@@ -60,9 +60,9 @@ const readCrops = (dataDir: string) =>
         continue;
       }
       const feedback = yield* labelStoreFs.readText(join(dataDir, day.day, "feedback.jsonl"));
-      const outcomes = alertOutcomeByFrame(feedback);
+      const alerts = alertFeedbackByFrame(feedback);
       for (const frame of day.frames) {
-        crops.push(...exportCropsForFrame(frame, day.human, outcomes.get(frame.frameId)));
+        crops.push(...exportCropsForFrame(frame, day.human, alerts.get(frame.frameId)));
       }
     }
     return crops;
