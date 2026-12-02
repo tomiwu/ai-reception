@@ -3,11 +3,13 @@ import { type Settings, SettingsConfig } from "../config/Config.ts";
 import type { VisitSettings } from "../core/visit.ts";
 import { encodeZoneShape } from "../core/zones.ts";
 import { makeFrameStream } from "../frames/frameStream.ts";
-import { LlmUsage } from "../label/LlmUsage.ts";
 import { labelStoreRetention } from "../label/LabelStore.ts";
+import { LlmUsage } from "../label/LlmUsage.ts";
+import { cameraStatusStream } from "./cameraStatus.ts";
 import { runFramePipeline } from "./framePipeline.ts";
-import { runReception } from "./reception.ts";
 import { ReceptionStateService } from "./ReceptionStateService.ts";
+import { runReception } from "./reception.ts";
+import { VisitNotifyGateLive } from "./VisitNotifyGate.ts";
 
 export const visitSettingsFrom = (settings: Settings): VisitSettings => ({
   waitMs: (settings.waitSeconds ?? 10) * 1_000,
@@ -29,6 +31,7 @@ const logStartup = (settings: Settings) =>
     emptySeconds: settings.emptySeconds ?? 15,
     reminderSeconds: settings.reminderSeconds ?? 60,
     maxReminders: settings.maxReminders ?? 5,
+    cameraStaleSeconds: settings.cameraStaleSeconds ?? 30,
     dahuaHost: settings.dahuaUrl.host,
   });
 
@@ -49,7 +52,7 @@ const logLlmUsage = Effect.gen(function* () {
 export const runService = Effect.gen(function* () {
   const settings = yield* SettingsConfig;
   yield* logStartup(settings);
-  const { stream } = yield* makeFrameStream(settings.frameSeconds ?? 2);
+  const { stream, status } = yield* makeFrameStream(settings.frameSeconds ?? 2);
   const reception = yield* ReceptionStateService;
   yield* Effect.all(
     [
@@ -60,7 +63,8 @@ export const runService = Effect.gen(function* () {
       runReception({
         settings: visitSettingsFrom(settings),
         occupancy: reception.occupancy,
-      }),
+        camera: cameraStatusStream(status, (settings.cameraStaleSeconds ?? 30) * 1_000),
+      }).pipe(Effect.provide(VisitNotifyGateLive)),
     ],
     { concurrency: "unbounded", discard: true },
   );

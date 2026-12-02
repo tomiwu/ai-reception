@@ -39,6 +39,8 @@ export const editMessageText = (kind: NotifierEditKind, timeZone: string): strin
       return `Guest left (waited ${formatWaitedDuration(kind.waitedSeconds)}).`;
     case "Serving":
       return `Serving (waited ${formatWaitedDuration(kind.waitedSeconds)}).`;
+    case "CameraUnavailable":
+      return "Camera not available.";
   }
 };
 

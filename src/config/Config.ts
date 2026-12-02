@@ -129,6 +129,10 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(5)),
   ),
+  cameraStaleSeconds: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(30)),
+  ),
   telegramBotToken: secret("telegramBotToken"),
   // A comma list of chat ids. The first id is the main chat.
   telegramChatIds: Schema.String.pipe(
@@ -266,6 +270,7 @@ const fieldSuffix = {
   emptySeconds: "EMPTY_SECONDS",
   reminderSeconds: "REMINDER_SECONDS",
   maxReminders: "MAX_REMINDERS",
+  cameraStaleSeconds: "CAMERA_STALE_SECONDS",
   telegramBotToken: "TELEGRAM_BOT_TOKEN",
   telegramChatIds: "TELEGRAM_CHAT_ID",
   tz: "TZ",
