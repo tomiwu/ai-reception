@@ -1,11 +1,16 @@
 import { pathToFileURL } from "node:url";
-import { Console, Effect } from "effect";
+import { Clock, Console, Effect } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
 import type { HumanStoredLabel } from "../core/labelMerge.ts";
 import { runEntry } from "../entry.ts";
 import { type LabelStoreFrameRecord, readLabelDirectory } from "./LabelStore.ts";
 
+const DAY_MS = 86_400_000;
+
 const personsBucket = (count: number): string => (count >= 2 ? "2+" : String(count));
+
+const isRealLlmCall = (row: LabelStoreFrameRecord): boolean =>
+  row.labels.some((label) => !label.reused && label.source !== "person_filter");
 
 const countLabels = (
   frames: ReadonlyArray<LabelStoreFrameRecord>,
@@ -40,10 +45,12 @@ const verdictCounts = (
 
 export const printLabelStats = Effect.gen(function* () {
   const settings = yield* SettingsConfig;
+  const now = yield* Clock.currentTimeMillis;
   const dataDir = settings.dataDir ?? "./data";
   const days = yield* readLabelDirectory(dataDir);
   let totalBytes = 0;
   const lines: Array<string> = [];
+  const allFrames: Array<LabelStoreFrameRecord> = [];
 
   for (const day of days) {
     totalBytes += day.bytes;
@@ -62,7 +69,12 @@ export const printLabelStats = Effect.gen(function* () {
     for (const [key, count] of countLabels(day.frames)) {
       lines.push(`  label ${key} count ${count}`);
     }
+    allFrames.push(...day.frames);
   }
+  const count = (test: (row: LabelStoreFrameRecord) => boolean) => allFrames.filter(test).length;
+  lines.push(`llm_calls_24h ${count((row) => row.at >= now - DAY_MS && isRealLlmCall(row))}`);
+  lines.push(`skip_empty_frames ${count((row) => row.filter?.decision === "skip_empty")}`);
+  lines.push(`periodic_samples ${count((row) => row.filter?.periodicSample === true)}`);
   lines.push(`total_size_bytes ${totalBytes}`);
   yield* Console.log(lines.join("\n"));
 }).pipe(

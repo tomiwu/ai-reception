@@ -8,6 +8,7 @@ import { GatedLabelerLive } from "../label/GatedLabeler.ts";
 import { LabelStoreLive } from "../label/LabelStore.ts";
 import { GeminiLabelerLive } from "../label/gemini/GeminiLabeler.ts";
 import type { Labeler } from "../label/Labeler.ts";
+import { makeOnnxPersonDetector } from "../label/OnnxPersonDetector.ts";
 import { type LlmUsage, LlmUsageLive } from "../label/LlmUsage.ts";
 import { NotifierLive } from "../notify/Notifier.ts";
 import { ReviewLive } from "../notify/Review.ts";
@@ -50,7 +51,11 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     LatestFrameLive,
     ReceptionStateLive,
     frameSourceLayer,
-    GatedLabelerLive.pipe(Layer.provide(options.labelerLayer ?? GeminiLabelerLive)),
+    GatedLabelerLive.pipe(
+      Layer.provide(
+        Layer.mergeAll(options.labelerLayer ?? GeminiLabelerLive, makeOnnxPersonDetector()),
+      ),
+    ),
     reviewLayer,
     NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),
     UpdatesLive.pipe(Layer.provide(reviewLayer)),

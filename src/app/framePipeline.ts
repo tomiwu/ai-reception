@@ -47,7 +47,7 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
       Effect.gen(function* () {
         yield* Ref.set(latestFrame, Option.some(frame));
         const crops = yield* cropZones(settings, frame);
-        const outcome = yield* labeler.label(crops);
+        const outcome = yield* labeler.label({ frameJpeg: frame.jpeg, crops });
         const labels = outcome.labels;
         yield* labelStore.save({
           frame,
@@ -55,6 +55,7 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
           labels,
           gate: outcome.gate,
           zones: storeZones,
+          filter: outcome.filter,
         });
         // The gated labeler can give old labels again. The frame time moves the debounce on.
         yield* reception.observe(labels.map((label) => ({ ...label, at: frame.at })));
