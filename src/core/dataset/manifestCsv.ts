@@ -3,13 +3,14 @@ import type { ManifestRow, PredictionRow } from "./types.ts";
 
 const CsvNumber = Schema.NonEmptyString.pipe(Schema.decodeTo(Schema.FiniteFromString));
 const CsvOptionalNumber = Schema.Union([Schema.Literal(""), CsvNumber]);
-const ClassName = Schema.Literals(["empty", "person"] as const);
+const ManifestClassName = Schema.Literals(["empty", "person", "0", "1", "2+"] as const);
+const PredictionClassName = Schema.Literals(["empty", "person"] as const);
 
 const ManifestRowSchema = Schema.Struct({
   path: Schema.String,
   zone: Schema.Literals(["guest", "staff"] as const),
   split: Schema.Literals(["train", "val", "test"] as const),
-  class: ClassName,
+  class: ManifestClassName,
   persons: CsvNumber,
   labelSource: Schema.Literals(["human_explicit", "human_implicit", "llm"] as const),
   llmPersons: CsvOptionalNumber,
@@ -22,7 +23,7 @@ const ManifestRowSchema = Schema.Struct({
 
 const PredictionRowSchema = Schema.Struct({
   path: Schema.String,
-  class: ClassName,
+  class: PredictionClassName,
   confidence: CsvNumber,
 });
 
