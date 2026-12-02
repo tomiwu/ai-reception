@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   nextWakeUp,
   step,
+  type Command,
   type VisitInput,
   type VisitSettings,
   type VisitState,
@@ -16,9 +17,10 @@ const settings: VisitSettings = {
 
 const idle: VisitState = { _tag: "Idle" };
 
-const occ = (guest: boolean, at: number): VisitInput => ({
+const occ = (guest: boolean, at: number, staff = false): VisitInput => ({
   _tag: "Occupancy",
   guest,
+  staff,
   at,
 });
 
@@ -32,6 +34,15 @@ const ack = (visitId: string, by: string): VisitInput => ({
 
 const applyInput = (state: VisitState, input: VisitInput) => step(settings, state, input);
 
+const runAll = (start: VisitState, inputs: ReadonlyArray<VisitInput>) =>
+  inputs.reduce<{ state: VisitState; commands: ReadonlyArray<Command> }>(
+    (acc, input) => {
+      const result = applyInput(acc.state, input);
+      return { state: result.state, commands: [...acc.commands, ...result.commands] };
+    },
+    { state: start, commands: [] },
+  );
+
 describe("visit step", () => {
   it("stays idle when the guest zone is empty", () => {
     const { state, commands } = applyInput(idle, occ(false, 0));
@@ -41,13 +52,13 @@ describe("visit step", () => {
 
   it("tracks presence before the wait threshold", () => {
     const { state, commands } = applyInput(idle, occ(true, 0));
-    expect(state).toEqual({ _tag: "Present", occupiedSince: 0 });
+    expect(state).toEqual({ _tag: "Present", waitingSince: 0 });
     expect(commands).toEqual([]);
     expect(nextWakeUp(settings, state)).toBe(10_000);
   });
 
   it("sends one wait message after WAIT_SECONDS", () => {
-    const present: VisitState = { _tag: "Present", occupiedSince: 0 };
+    const present: VisitState = { _tag: "Present", waitingSince: 0 };
     const { state, commands } = applyInput(present, tick(10_000));
     expect(commands).toEqual([
       {
@@ -62,11 +73,12 @@ describe("visit step", () => {
       startedAt: 10_000,
       remindersSent: 0,
       acknowledged: false,
+      served: false,
     });
   });
 
   it("does not send a wait message before WAIT_SECONDS", () => {
-    const present: VisitState = { _tag: "Present", occupiedSince: 0 };
+    const present: VisitState = { _tag: "Present", waitingSince: 0 };
     const { commands } = applyInput(present, tick(9_999));
     expect(commands).toEqual([]);
   });
@@ -96,6 +108,7 @@ describe("visit step", () => {
       startedAt: 10_000,
       remindersSent: 0,
       acknowledged: false,
+      served: false,
     };
     const { state, commands } = applyInput(waiting, occ(false, 100_000));
     expect(commands).toEqual([]);
@@ -106,6 +119,7 @@ describe("visit step", () => {
       emptySince: 100_000,
       remindersSent: 0,
       acknowledged: false,
+      served: false,
     });
     expect(nextWakeUp(settings, state)).toBe(70_000);
   });
@@ -118,6 +132,7 @@ describe("visit step", () => {
       emptySince: 100_000,
       remindersSent: 0,
       acknowledged: false,
+      served: false,
     };
     const { state, commands } = applyInput(leaving, tick(115_000));
     expect(commands).toEqual([{ _tag: "EditMessage", visitId: "visit-10000", kind: "left" }]);
@@ -132,6 +147,7 @@ describe("visit step", () => {
       emptySince: 100_000,
       remindersSent: 1,
       acknowledged: false,
+      served: false,
     };
     const { state, commands } = applyInput(leaving, occ(true, 110_000));
     expect(commands).toEqual([]);
@@ -141,6 +157,7 @@ describe("visit step", () => {
       startedAt: 10_000,
       remindersSent: 1,
       acknowledged: false,
+      served: false,
     });
   });
 
@@ -151,6 +168,7 @@ describe("visit step", () => {
       startedAt: 10_000,
       remindersSent: 0,
       acknowledged: false,
+      served: false,
     };
     const first = applyInput(waiting, tick(70_000));
     expect(first.commands).toEqual([
@@ -179,6 +197,7 @@ describe("visit step", () => {
       startedAt: 10_000,
       remindersSent: 5,
       acknowledged: false,
+      served: false,
     };
     const { commands } = applyInput(waiting, tick(1_000_000));
     expect(commands).toEqual([]);
@@ -191,6 +210,7 @@ describe("visit step", () => {
       startedAt: 10_000,
       remindersSent: 1,
       acknowledged: false,
+      served: false,
     };
     const { state, commands } = applyInput(waiting, ack("visit-10000", "staff-a"));
     expect(commands).toEqual([
@@ -260,6 +280,7 @@ describe("visit step", () => {
       startedAt: 10_000,
       remindersSent: 0,
       acknowledged: false,
+      served: false,
     };
     const { commands } = applyInput(waiting, occ(true, 70_000));
     expect(commands).toEqual([
@@ -280,6 +301,7 @@ describe("visit step", () => {
       emptySince: 60_000,
       remindersSent: 0,
       acknowledged: false,
+      served: false,
     };
     const { state, commands } = applyInput(leaving, tick(70_000));
     expect(commands).toEqual([
@@ -328,6 +350,7 @@ describe("visit command helpers", () => {
       startedAt: 10_000,
       remindersSent: 0,
       acknowledged: true,
+      served: false,
     };
     expect(nextWakeUp(settings, waiting)).toBeUndefined();
   });
@@ -340,6 +363,7 @@ describe("visit command helpers", () => {
       emptySince: 100_000,
       remindersSent: 0,
       acknowledged: true,
+      served: false,
     };
     expect(nextWakeUp(settings, leaving)).toBe(115_000);
   });
@@ -358,6 +382,7 @@ describe("visit acknowledge guards", () => {
       startedAt: 10_000,
       remindersSent: 0,
       acknowledged: false,
+      served: false,
     };
     const { commands } = applyInput(waiting, ack("visit-other", "staff-a"));
     expect(commands).toEqual([]);
@@ -371,6 +396,7 @@ describe("visit acknowledge guards", () => {
       emptySince: 100_000,
       remindersSent: 0,
       acknowledged: false,
+      served: false,
     };
     const acked = applyInput(leaving, ack("visit-10000", "staff-a"));
     expect(acked.commands).toEqual([
@@ -395,9 +421,107 @@ describe("visit acknowledge guards", () => {
       startedAt: 10_000,
       remindersSent: 0,
       acknowledged: true,
+      served: false,
     };
     const { commands } = applyInput(waiting, ack("visit-10000", "staff-a"));
     expect(commands).toEqual([]);
+  });
+
+  it("stops reminders and edits the message when staff arrives during a wait", () => {
+    const waiting: VisitState = {
+      _tag: "Waiting",
+      visitId: "visit-10000",
+      startedAt: 10_000,
+      remindersSent: 1,
+      acknowledged: false,
+      served: false,
+    };
+    const { state, commands } = runAll(waiting, [
+      occ(true, 55_000, true),
+      occ(true, 56_000, true),
+      tick(500_000),
+    ]);
+    expect(commands).toEqual([
+      { _tag: "EditMessage", visitId: "visit-10000", kind: "serving", waitedSeconds: 45_000 },
+    ]);
+    expect(state).toMatchObject({ _tag: "Waiting", served: true });
+    expect(nextWakeUp(settings, state)).toBeUndefined();
+  });
+
+  it("does not send a due reminder when staff arrives at the same time", () => {
+    const waiting: VisitState = {
+      _tag: "Waiting",
+      visitId: "visit-10000",
+      startedAt: 10_000,
+      remindersSent: 0,
+      acknowledged: false,
+      served: false,
+    };
+    const { commands } = applyInput(waiting, occ(true, 70_000, true));
+    expect(commands).toEqual([
+      { _tag: "EditMessage", visitId: "visit-10000", kind: "serving", waitedSeconds: 60_000 },
+    ]);
+  });
+
+  it("serves a guest who comes back to the desk while staff is there", () => {
+    const leaving: VisitState = {
+      _tag: "Leaving",
+      visitId: "visit-10000",
+      startedAt: 10_000,
+      emptySince: 50_000,
+      remindersSent: 0,
+      acknowledged: false,
+      served: false,
+    };
+    const { state, commands } = runAll(leaving, [occ(true, 55_000, true), tick(500_000)]);
+    expect(commands).toEqual([
+      { _tag: "EditMessage", visitId: "visit-10000", kind: "serving", waitedSeconds: 45_000 },
+    ]);
+    expect(state).toMatchObject({ _tag: "Waiting", served: true });
+  });
+
+  it("does not send a wait message when the guest arrives while staff is serving", () => {
+    const { state, commands } = runAll(idle, [
+      occ(true, 0, true),
+      tick(10_000),
+      occ(true, 20_000, true),
+      tick(70_000),
+    ]);
+    expect(commands).toEqual([]);
+    expect(state).toEqual({ _tag: "Present", waitingSince: undefined });
+    expect(nextWakeUp(settings, state)).toBeUndefined();
+  });
+
+  it("sends a new wait message after staff leaves and the guest waits again", () => {
+    const { commands } = runAll(idle, [
+      occ(true, 0),
+      tick(10_000),
+      occ(true, 20_000, true),
+      occ(true, 30_000),
+      tick(39_999),
+      tick(40_000),
+    ]);
+    expect(commands.filter((c) => c._tag === "SendWaitMessage")).toEqual([
+      { _tag: "SendWaitMessage", visitId: "visit-10000", startedAt: 10_000 },
+      { _tag: "SendWaitMessage", visitId: "visit-40000", startedAt: 40_000 },
+    ]);
+  });
+
+  it("starts a new visit when a served guest comes back after staff has left", () => {
+    const leaving: VisitState = {
+      _tag: "Leaving",
+      visitId: "visit-10000",
+      startedAt: 10_000,
+      emptySince: 50_000,
+      remindersSent: 0,
+      acknowledged: false,
+      served: true,
+    };
+    const { state, commands } = runAll(leaving, [occ(true, 55_000), tick(65_000)]);
+    expect(commands).toEqual([
+      { _tag: "SendWaitMessage", visitId: "visit-65000", startedAt: 65_000 },
+    ]);
+    expect(state).toMatchObject({ _tag: "Waiting", visitId: "visit-65000", served: false });
   });
 
   it("keeps leaving state when empty occupancy repeats", () => {
@@ -408,6 +532,7 @@ describe("visit acknowledge guards", () => {
       emptySince: 100_000,
       remindersSent: 0,
       acknowledged: false,
+      served: false,
     };
     const { state, commands } = applyInput(leaving, occ(false, 105_000));
     expect(commands).toEqual([]);
