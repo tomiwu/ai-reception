@@ -1,12 +1,13 @@
 import {
   DASHBOARD_EVENT_TIME_ZONE,
   DASHBOARD_RECENT_LIMIT,
+  formatEventTime,
+  formatWaitMmSs,
   receptionStateUi,
+  waitSecondsNow,
 } from "./dashboardView.ts";
 
-const stateUiJson = JSON.stringify(receptionStateUi);
-
-export const dashboardPageHtml = (): string => `<!DOCTYPE html>
+export const dashboardPageHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
@@ -14,7 +15,7 @@ export const dashboardPageHtml = (): string => `<!DOCTYPE html>
   <title>Reception</title>
   <style>
     :root {
-      color-scheme: light;
+      color-scheme: dark;
       --bg: #0f1419;
       --text: #f5f7fa;
       --muted: #a8b3c2;
@@ -75,19 +76,16 @@ export const dashboardPageHtml = (): string => `<!DOCTYPE html>
       font-size: clamp(1.25rem, 4vw, 2.25rem);
       font-weight: 600;
     }
-    #state-tile.state-empty { border-color: var(--empty); color: var(--text); }
-    #state-tile.state-staff { border-color: var(--staff); background: #172554; }
-    #state-tile.state-guest {
-      border-color: var(--guest);
-      background: #450a0a;
-      animation: pulse 1.2s ease-in-out infinite;
-    }
-    #state-tile.state-serving { border-color: var(--serving); background: #14532d; }
+    #state-tile.tile-grey { border-color: var(--empty); }
+    #state-tile.tile-blue { border-color: var(--staff); background: #172554; }
+    #state-tile.tile-red { border-color: var(--guest); background: #450a0a; }
+    #state-tile.tile-green { border-color: var(--serving); background: #14532d; }
+    #state-tile.pulse { animation: pulse 1.2s ease-in-out infinite; }
     @keyframes pulse {
       0%, 100% { opacity: 1; }
       50% { opacity: 0.82; }
     }
-  .wait-panel {
+    .wait-panel {
       border: 2px solid var(--border);
       border-radius: 1rem;
       padding: 1.25rem;
@@ -135,12 +133,12 @@ export const dashboardPageHtml = (): string => `<!DOCTYPE html>
     }
     #connection-status.hidden { visibility: hidden; }
     .meta { color: var(--muted); font-size: clamp(0.95rem, 2.5vw, 1.1rem); }
-    #zone-labels ul {
+    #labels-list {
       margin: 0;
       padding-left: 1.25rem;
       font-size: clamp(1rem, 2.5vw, 1.25rem);
     }
-    #zone-labels li { margin: 0.35rem 0; }
+    #labels-list li { margin: 0.35rem 0; }
   </style>
 </head>
 <body>
@@ -148,7 +146,7 @@ export const dashboardPageHtml = (): string => `<!DOCTYPE html>
     <h1>Reception</h1>
     <p id="connection-status" class="hidden" aria-live="polite">Disconnected, retrying</p>
     <div class="grid-top">
-      <div id="state-tile" class="state-empty" aria-live="polite">
+      <div id="state-tile" class="tile-grey" aria-live="polite">
         <div class="state-label" id="state-code">EMPTY</div>
         <div class="state-text" id="state-text">Nobody at the desk</div>
       </div>
@@ -163,7 +161,7 @@ export const dashboardPageHtml = (): string => `<!DOCTYPE html>
     </section>
     <section id="zone-labels" aria-labelledby="labels-heading">
       <h2 id="labels-heading">Zone labels</h2>
-      <p class="meta" id="labels-meta">No labels yet</p>
+      <ul id="labels-list"><li>No labels yet</li></ul>
     </section>
     <section id="recent-events" aria-labelledby="events-heading">
       <h2 id="events-heading">Recent events</h2>
@@ -181,116 +179,75 @@ export const dashboardPageHtml = (): string => `<!DOCTYPE html>
     </section>
   </main>
   <script>
-    const STATE_UI = ${stateUiJson};
+    const STATE_UI = ${JSON.stringify(receptionStateUi)};
     const EVENT_TZ = ${JSON.stringify(DASHBOARD_EVENT_TIME_ZONE)};
     const RECENT_LIMIT = ${DASHBOARD_RECENT_LIMIT};
+    const formatWaitMmSs = ${formatWaitMmSs};
+    const waitSecondsNow = ${waitSecondsNow};
+    const formatEventTime = ${formatEventTime};
 
-    const pad2 = (n) => String(n).padStart(2, "0");
-    const formatWait = (totalSeconds) => {
-      const safe = Math.max(0, Math.floor(totalSeconds));
-      return pad2(Math.floor(safe / 60)) + ":" + pad2(safe % 60);
-    };
-    const formatEventTime = (ms) =>
-      new Intl.DateTimeFormat("en-GB", {
-        timeZone: EVENT_TZ,
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: false,
-      }).format(new Date(ms));
-
-    const tile = document.getElementById("state-tile");
-    const stateCode = document.getElementById("state-code");
-    const stateText = document.getElementById("state-text");
-    const waitEl = document.getElementById("wait-time");
-    const cameraMeta = document.getElementById("camera-meta");
-    const labelsMeta = document.getElementById("labels-meta");
-    const eventsBody = document.getElementById("events-body");
-    const connection = document.getElementById("connection-status");
+    const byId = (id) => document.getElementById(id);
+    const tile = byId("state-tile");
+    const waitEl = byId("wait-time");
+    const connection = byId("connection-status");
 
     let latest = null;
-    let waitTimer = null;
+    let receivedAt = 0;
 
-    const clearWaitTimer = () => {
-      if (waitTimer !== null) {
-        clearInterval(waitTimer);
-        waitTimer = null;
-      }
+    const renderWait = () => {
+      const waiting = latest !== null && latest.state === "GUEST_WAITING";
+      waitEl.textContent = formatWaitMmSs(
+        waiting ? waitSecondsNow(latest.waitSeconds, receivedAt, performance.now()) : 0,
+      );
     };
 
-    const updateWaitDisplay = () => {
-      if (latest === null || latest.state !== "GUEST_WAITING" || latest.since === null) {
-        waitEl.textContent = "00:00";
-        return;
-      }
-      const elapsed = Math.max(0, Math.floor((Date.now() - latest.since) / 1000));
-      waitEl.textContent = formatWait(elapsed);
-    };
-
-    const startWaitTimer = () => {
-      clearWaitTimer();
-      updateWaitDisplay();
-      waitTimer = setInterval(updateWaitDisplay, 1000);
+    const element = (tag, text) => {
+      const node = document.createElement(tag);
+      node.textContent = text;
+      return node;
     };
 
     const renderLabels = (labels) => {
-      if (!labels || labels.length === 0) {
-        labelsMeta.textContent = "No labels yet";
-        return;
-      }
-      const items = labels
-        .map(
-          (l) =>
-            "<li>" +
-            l.zone +
-            ": " +
-            l.persons +
-            " person(s), confidence " +
-            (Math.round(l.confidence * 100) / 100) +
-            "</li>",
-        )
-        .join("");
-      labelsMeta.innerHTML = "<ul>" + items + "</ul>";
+      const lines = labels.length === 0
+        ? ["No labels yet"]
+        : labels.map(
+            (l) =>
+              l.zone + ": " + l.persons + " person(s), confidence " +
+              Math.round(l.confidence * 100) / 100,
+          );
+      byId("labels-list").replaceChildren(...lines.map((line) => element("li", line)));
     };
 
     const renderEvents = (recent) => {
-      const rows = (recent || []).slice(-RECENT_LIMIT).reverse();
-      eventsBody.innerHTML = rows
-        .map(
-          (e) =>
-            "<tr><td>" +
-            formatEventTime(e.at) +
-            "</td><td>" +
-            e.zone +
-            "</td><td>" +
-            e.change +
-            "</td><td>" +
-            e.state +
-            "</td></tr>",
-        )
-        .join("");
+      const rows = recent.slice(-RECENT_LIMIT).reverse().map((e) => {
+        const row = document.createElement("tr");
+        row.append(
+          element("td", formatEventTime(e.at, EVENT_TZ)),
+          element("td", e.zone),
+          element("td", e.change),
+          element("td", e.state),
+        );
+        return row;
+      });
+      byId("events-body").replaceChildren(...rows);
     };
 
     const applyState = (payload) => {
-      latest = payload;
       const ui = STATE_UI[payload.state] || STATE_UI.EMPTY;
-      tile.className = ui.className;
-      stateCode.textContent = payload.state;
-      stateText.textContent = ui.label;
-      if (payload.state === "GUEST_WAITING") {
-        startWaitTimer();
-      } else {
-        clearWaitTimer();
-        waitEl.textContent = "00:00";
-      }
-      if (payload.lastFrameAt === null || payload.lastFrameAt === undefined) {
-        cameraMeta.textContent = "No frame yet";
-      } else {
-        cameraMeta.textContent = "Last frame: " + formatEventTime(payload.lastFrameAt);
-      }
+      tile.className = "tile-" + ui.colour + (ui.pulse ? " pulse" : "");
+      byId("state-code").textContent = payload.state;
+      byId("state-text").textContent = ui.label;
+      byId("camera-meta").textContent = payload.lastFrameAt === null
+        ? "No frame yet"
+        : "Last frame: " + formatEventTime(payload.lastFrameAt, EVENT_TZ);
       renderLabels(payload.lastLabels);
       renderEvents(payload.recent);
+      latest = payload;
+      receivedAt = performance.now();
+      renderWait();
     };
+
+    setInterval(renderWait, 1000);
 
     const source = new EventSource("/events");
     source.addEventListener("state", (ev) => {

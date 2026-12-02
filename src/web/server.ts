@@ -57,7 +57,7 @@ const eventsResponse = Effect.gen(function* () {
   );
 });
 
-const dashboardHtml = HttpServerResponse.html(dashboardPageHtml());
+const dashboardHtml = HttpServerResponse.html(dashboardPageHtml);
 
 export const DashboardRoutes = Layer.mergeAll(
   HttpRouter.add("GET", "/", dashboardHtml),

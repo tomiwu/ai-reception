@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
-import type { ReceptionState } from "../../src/core/receptionState.ts";
 import {
   DASHBOARD_EVENT_TIME_ZONE,
-  DASHBOARD_RECENT_LIMIT,
-  formatDashboardEventTime,
+  formatEventTime,
   formatWaitMmSs,
   receptionStateUi,
+  waitSecondsNow,
 } from "../../src/web/dashboardView.ts";
-
-const states: ReadonlyArray<ReceptionState> = ["EMPTY", "STAFF_ONLY", "GUEST_WAITING", "SERVING"];
 
 describe("formatWaitMmSs", () => {
   it("formats zero", () => {
@@ -19,36 +16,44 @@ describe("formatWaitMmSs", () => {
     expect(formatWaitMmSs(65)).toBe("01:05");
     expect(formatWaitMmSs(3599)).toBe("59:59");
   });
+
+  it("shows 00:00 for a negative value", () => {
+    expect(formatWaitMmSs(-5)).toBe("00:00");
+  });
+});
+
+describe("waitSecondsNow", () => {
+  it("adds the full seconds since the event to the server wait time", () => {
+    expect(waitSecondsNow(30, 1_000, 1_000)).toBe(30);
+    expect(waitSecondsNow(30, 1_000, 3_999)).toBe(32);
+  });
+
+  it("does not go below the server wait time", () => {
+    expect(waitSecondsNow(30, 5_000, 1_000)).toBe(30);
+  });
 });
 
 describe("receptionStateUi", () => {
-  it("has a label and colour class for every state", () => {
-    for (const state of states) {
-      const ui = receptionStateUi[state];
-      expect(ui.label.length).toBeGreaterThan(0);
-      expect(ui.className.length).toBeGreaterThan(0);
-    }
-  });
-
-  it("uses distinct classes per state", () => {
-    const classes = new Set(states.map((state) => receptionStateUi[state].className));
-    expect(classes.size).toBe(4);
+  it("gives each state the label and colour from the issue", () => {
+    expect(receptionStateUi).toEqual({
+      EMPTY: { label: "Nobody at the desk", colour: "grey", pulse: false },
+      STAFF_ONLY: { label: "Receptionist at the desk", colour: "blue", pulse: false },
+      GUEST_WAITING: { label: "Guest waiting", colour: "red", pulse: true },
+      SERVING: { label: "Guest being served", colour: "green", pulse: false },
+    });
   });
 });
 
-describe("formatDashboardEventTime", () => {
-  it("uses Europe/Warsaw", () => {
-    const text = formatDashboardEventTime(
-      Date.UTC(2026, 5, 2, 10, 30, 45),
-      DASHBOARD_EVENT_TIME_ZONE,
-    );
-    expect(text).toMatch(/^\d{2}:\d{2}:\d{2}$/);
+describe("formatEventTime", () => {
+  it("shows HH:MM:SS in Europe/Warsaw", () => {
     expect(DASHBOARD_EVENT_TIME_ZONE).toBe("Europe/Warsaw");
-  });
-});
-
-describe("DASHBOARD_RECENT_LIMIT", () => {
-  it("is 20", () => {
-    expect(DASHBOARD_RECENT_LIMIT).toBe(20);
+    // Summer: UTC+2.
+    expect(formatEventTime(Date.UTC(2026, 5, 2, 10, 30, 45), DASHBOARD_EVENT_TIME_ZONE)).toBe(
+      "12:30:45",
+    );
+    // Winter: UTC+1.
+    expect(formatEventTime(Date.UTC(2026, 0, 2, 23, 5, 9), DASHBOARD_EVENT_TIME_ZONE)).toBe(
+      "00:05:09",
+    );
   });
 });
