@@ -1,5 +1,7 @@
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import {
+  HumanStoredLabelSchema,
   mergeZoneLabels,
   type HumanStoredLabel,
   type LlmStoredLabel,
@@ -81,6 +83,24 @@ describe("mergeZoneLabels", () => {
       [],
     );
     expect(merged[0]?.labelSource).toBe("person_filter");
+  });
+
+  it("treats old human labels without source as human_explicit", () => {
+    const oldLine = Schema.decodeUnknownSync(HumanStoredLabelSchema)({
+      frameId: "1000",
+      zone: "guest",
+      verdict: "wrong",
+      persons: 0,
+      by: "owner",
+      channel: "telegram",
+      at: 3_000,
+    });
+    const merged = mergeZoneLabels(
+      [llmGuest(2, 1_000)],
+      [oldLine, human({ source: "human_implicit", persons: 1, at: 2_000 })],
+    );
+    expect(merged[0]?.labelSource).toBe("human_explicit");
+    expect(merged[0]?.persons).toBe(0);
   });
 
   it("human_implicit overrides llm only", () => {

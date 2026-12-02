@@ -15,6 +15,7 @@ import {
 } from "effect";
 import { TestClock } from "effect/testing";
 import { cameraStatusStream } from "../../src/app/cameraStatus.ts";
+import { AlertOutcomeService } from "../../src/app/AlertOutcomeService.ts";
 import { runReception } from "../../src/app/reception.ts";
 import { VisitNotifyGateLive } from "../../src/app/VisitNotifyGate.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
@@ -35,6 +36,7 @@ import {
   type TelegramUpdate,
 } from "../../src/notify/TelegramClient.ts";
 import { ActiveVisit, UpdatesLive } from "../../src/notify/Updates.ts";
+import { type FeedbackPress, FeedbackSink } from "../../src/web/api/FeedbackSink.ts";
 
 const settings: VisitSettings = {
   waitMs: 10_000,
@@ -171,6 +173,57 @@ describe("reception", () => {
       assert.deepStrictEqual(yield* Ref.get(registered), [["visit-14000", "4000"]]);
       yield* Fiber.interrupt(fiber);
     }),
+  );
+
+  it.effect(
+    "starts the alert outcome and records a Telegram tap as coming feedback",
+    () =>
+      Effect.gen(function* () {
+        const activeVisit = yield* Ref.make(Option.none<string>());
+        const batches = yield* Queue.unbounded<ReadonlyArray<TelegramUpdate>>();
+        const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
+        const presses = yield* Ref.make<ReadonlyArray<FeedbackPress>>([]);
+        const starts = yield* Ref.make<ReadonlyArray<readonly [string, number, number]>>([]);
+        const feedbackLayer = Layer.mergeAll(
+          Layer.succeed(FeedbackSink, {
+            record: (press) => Ref.update(presses, (items) => [...items, press]),
+          }),
+          Layer.succeed(AlertOutcomeService, {
+            start: (alertId, waitSinceAt, alertAt) =>
+              Ref.update(starts, (items) => [...items, [alertId, waitSinceAt, alertAt] as const]),
+            noteExplicit: () => Effect.void,
+          }),
+        );
+        const fiber = yield* runReception({
+          settings,
+          occupancy: guestAt(200_000),
+          camera: noCamera,
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              receptionLayer(activeVisit, queuedClient(batches, answers)),
+              feedbackLayer,
+            ),
+          ),
+          Effect.forkDetach,
+        );
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(10_000);
+        assert.deepStrictEqual(yield* Ref.get(starts), [["visit-10000", 0, 10_000]]);
+
+        yield* Queue.offer(batches, [callbackUpdate(1, mainChatId, "ack:visit-10000")]);
+        yield* TestClock.adjust(1_000);
+        assert.deepStrictEqual(yield* Ref.get(presses), [
+          {
+            alertId: "visit-10000",
+            action: "coming",
+            channel: "telegram",
+            by: "Owner",
+            at: 10_000,
+          },
+        ]);
+        yield* Fiber.interrupt(fiber);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
 
   it.effect(

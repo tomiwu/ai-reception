@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
@@ -114,6 +114,44 @@ describe("printLabelStats", () => {
           channel: "telegram",
           at: 2_000,
         });
+        const feedback = {
+          frameIds: ["1000"],
+          source: "human_implicit",
+          channel: "service",
+          by: "service",
+          action: "outcome",
+        } as const;
+        yield* store.saveFeedback({
+          ...feedback,
+          alertId: "visit-1000",
+          at: 3_000,
+          outcome: "useful",
+          staffArrivalSeconds: 30,
+          outcomeWeight: 1,
+        });
+        yield* store.saveFeedback({
+          ...feedback,
+          alertId: "visit-2000",
+          at: 4_000,
+          outcome: "useful",
+          staffArrivalSeconds: 90,
+          outcomeWeight: 0.9,
+        });
+        yield* store.saveFeedback({
+          ...feedback,
+          alertId: "visit-3000",
+          at: 5_000,
+          outcome: "missed",
+        });
+        yield* store.saveFeedback({
+          ...feedback,
+          alertId: "visit-3000",
+          action: "false_alert",
+          source: "human_explicit",
+          channel: "bar_app",
+          by: "bar-pc",
+          at: 6_000,
+        });
       }).pipe(Effect.provide(layer));
 
       const lines = yield* Effect.gen(function* () {
@@ -130,6 +168,15 @@ describe("printLabelStats", () => {
       expect(output).toContain("crops guest 1");
       expect(output).toContain("crops staff 0");
       expect(output).toContain("human correct 0 wrong 1");
+      expect(output.split("\n").filter((line) => line.includes("feedback"))).toEqual([
+        "  feedback action false_alert count 1",
+        "  feedback action outcome count 3",
+        "  feedback channel bar_app count 1",
+        "  feedback channel service count 3",
+        "  feedback outcome missed count 1",
+        "  feedback outcome useful count 2",
+        "  feedback median_staff_arrival_seconds 60",
+      ]);
       expect(output).toContain("label guest:persons=2+:reused=true count 1");
       expect(output).toContain("total_size_bytes");
     }),
@@ -195,6 +242,44 @@ describe("printLabelStats", () => {
       expect(output).toContain("skip_empty_frames 1");
       expect(output).toContain("periodic_samples 1");
     }),
+  );
+});
+
+describe("label-stats shadow summary", () => {
+  it.effect("prints shadow frames, agreement and GUEST_WAITING recall", () =>
+    Effect.gen(function* () {
+      const dir = yield* Effect.acquireRelease(
+        Effect.promise(() => mkdtemp(join(tmpdir(), "label-stats-shadow-"))),
+        (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
+      );
+      const dayDir = join(dir, "2026-12-02");
+      const line = {
+        frameId: "1",
+        at: 1,
+        receptionState: "GUEST_WAITING",
+        llm: [{ zone: "guest", persons: 1, confidence: 0.9, model: "llm", reused: false }],
+        local: [{ zone: "guest", persons: 1, confidence: 0.8, model: "local" }],
+        agree: { guest: true },
+        periodicSample: false,
+        personFilterSkip: false,
+      };
+      yield* Effect.promise(async () => {
+        await mkdir(dayDir, { recursive: true });
+        await writeFile(join(dayDir, "shadow.jsonl"), `${JSON.stringify(line)}\n`);
+      });
+      const output = yield* Effect.gen(function* () {
+        yield* printLabelStats;
+        return (yield* TestConsole.logLines).join("\n");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(TestConsole.layer, Layer.succeed(SettingsConfig, settings(dir))),
+        ),
+      );
+      expect(output).toContain(
+        "shadow_frames 1 shadow_agreement_rate 1.0000 guest_waiting_guest_recall_1+ 1.0000",
+      );
+      expect(output).not.toContain("example-gemini-key");
+    }).pipe(Effect.provide(TestConsole.layer)),
   );
 });
 

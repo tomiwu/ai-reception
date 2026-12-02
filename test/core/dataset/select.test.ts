@@ -23,7 +23,7 @@ const crop = (overrides: Partial<ExportCropInput>): ExportCropInput => ({
   llmConfidence: 0.9,
   llmReused: false,
   model: "m1",
-  alertOutcome: undefined,
+  alert: undefined,
   ...overrides,
 });
 

@@ -1,23 +1,25 @@
 import { Option, Schema } from "effect";
-import type { AlertOutcome } from "./types.ts";
+import { StoredFeedbackSchema } from "../feedback.ts";
+import type { AlertFeedback } from "./types.ts";
 
-const FeedbackRecordSchema = Schema.Struct({
-  frameIds: Schema.optionalKey(Schema.Array(Schema.String)),
-  outcome: Schema.optionalKey(Schema.Literals(["useful", "missed"] as const)),
-});
+const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(StoredFeedbackSchema));
 
-const decodeLine = Schema.decodeUnknownOption(Schema.fromJsonString(FeedbackRecordSchema));
-
-// Alert outcome of each frame from the text of `feedback.jsonl`. Bad lines are skipped.
-export const alertOutcomeByFrame = (text: string | undefined): Map<string, AlertOutcome> => {
-  const map = new Map<string, AlertOutcome>();
+// The useful or missed outcome of each alert frame from the text of `feedback.jsonl`.
+// Explicit feedback lines and bad lines are skipped.
+export const alertFeedbackByFrame = (text: string | undefined): Map<string, AlertFeedback> => {
+  const map = new Map<string, AlertFeedback>();
   for (const line of (text ?? "").split("\n")) {
     const record = Option.getOrUndefined(decodeLine(line.trim()));
-    if (record?.outcome === undefined) {
+    if (record?.outcome !== "useful" && record?.outcome !== "missed") {
       continue;
     }
-    for (const frameId of record.frameIds ?? []) {
-      map.set(frameId, record.outcome);
+    const feedback: AlertFeedback = {
+      outcome: record.outcome,
+      staffArrivalSeconds: record.staffArrivalSeconds,
+      outcomeWeight: record.outcomeWeight,
+    };
+    for (const frameId of record.frameIds) {
+      map.set(frameId, feedback);
     }
   }
   return map;

@@ -553,6 +553,44 @@ describe("loadSettings", () => {
     ),
   );
 
+  it.effect("accepts LOCAL_MODE off, shadow, and on", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_LOCAL_MODE`]: "shadow",
+      [`${PREFIX}_LOCAL_MODEL_DIR`]: "/opt/models/zone",
+    }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.localMode).toBe("shadow");
+          expect(settings.localModelDir).toBe("/opt/models/zone");
+        }),
+      ),
+    ),
+  );
+
+  it.effect("accepts LOCAL_MODE on", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_LOCAL_MODE`]: "on",
+    }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.localMode).toBe("on");
+        }),
+      ),
+    ),
+  );
+
+  it.effect("defaults LOCAL_MODE to off when the key is missing", () =>
+    loadSettings({ ...validEnv }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.localMode).toBe("off");
+        }),
+      ),
+    ),
+  );
+
   it.effect("reads process.env when the layer runs", () =>
     withEnv(
       validEnv,

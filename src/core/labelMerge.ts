@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import type { Zone } from "./zones.ts";
 
 const ZoneName = Schema.Literals(["guest", "staff"] as const);
@@ -23,7 +23,10 @@ export const HumanStoredLabelSchema = Schema.Struct({
   verdict: Schema.Literals(["correct", "wrong"] as const),
   persons: finite,
   by: Schema.String,
-  source: Schema.Literals(["human_explicit", "human_implicit"] as const),
+  // Old human labels have no source. They count as explicit.
+  source: Schema.Literals(["human_explicit", "human_implicit"] as const).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed("human_explicit" as const)),
+  ),
   channel: Schema.Literals(["telegram", "bar_app", "dashboard", "service"] as const),
   at: finite,
 });
