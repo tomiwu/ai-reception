@@ -22,7 +22,9 @@
     "label-stats": "node --env-file=${AI_RECEPTION_ENV_FILE:-.env} src/label/labelStats.ts",
     "dataset:export": "node --env-file=${AI_RECEPTION_ENV_FILE:-.env} src/tools/datasetExport.ts",
     "dataset:eval": "node --env-file=${AI_RECEPTION_ENV_FILE:-.env} src/tools/datasetEval.ts",
-    "check": "npm run format:check && npm run lint && npm run typecheck && npm run test:coverage && npm run build"
+    "check": "npm run format:check && npm run lint && npm run typecheck && npm run test:coverage && npm run build",
+    "rust:check": "cargo fmt --all --check && cargo clippy -p bar-app-core --all-targets -- -D warnings && cargo clippy -p bar-app --target x86_64-pc-windows-gnu -- -D warnings && cargo test -p bar-app-core",
+    "bar-app:build-win": "cargo build --release -p bar-app --target x86_64-pc-windows-gnu"
   },
   "dependencies": {
     "@effect/platform-node": "4.1.7",

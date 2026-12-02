@@ -1,0 +1,202 @@
+use std::fmt;
+
+#[derive(Clone, PartialEq)]
+pub struct BarAppConfig {
+    pub service_url: String,
+    token: String,
+    pub client_name: String,
+    pub snapshot_seconds: f64,
+    pub beep_seconds: f64,
+    pub volume: f64,
+}
+
+impl fmt::Debug for BarAppConfig {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BarAppConfig")
+            .field("service_url", &self.service_url)
+            .field("token", &"[redacted]")
+            .field("client_name", &self.client_name)
+            .field("snapshot_seconds", &self.snapshot_seconds)
+            .field("beep_seconds", &self.beep_seconds)
+            .field("volume", &self.volume)
+            .finish()
+    }
+}
+
+impl BarAppConfig {
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn parse(text: &str) -> Result<Self, ConfigError> {
+        let table: toml::Table = toml::from_str(text).map_err(|source| ConfigError::Parse {
+            message: source.message().to_string(),
+        })?;
+
+        let service_url = required_string(&table, "service_url")?;
+        let token = required_string(&table, "token")?;
+        let client_name = required_string(&table, "client_name")?;
+        let snapshot_seconds = positive_seconds(
+            optional_f64(&table, "snapshot_seconds")?.unwrap_or(1.5),
+            "snapshot_seconds",
+        )?;
+        let beep_seconds = positive_seconds(
+            optional_f64(&table, "beep_seconds")?.unwrap_or(2.0),
+            "beep_seconds",
+        )?;
+        let volume = optional_f64(&table, "volume")?.unwrap_or(1.0);
+        if !volume.is_finite() || !(0.0..=1.0).contains(&volume) {
+            return Err(ConfigError::BadValue {
+                field: "volume".to_string(),
+            });
+        }
+
+        Ok(BarAppConfig {
+            service_url,
+            token,
+            client_name,
+            snapshot_seconds,
+            beep_seconds,
+            volume,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigError {
+    Parse { message: String },
+    Missing { field: String },
+    BadValue { field: String },
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ConfigError::Parse { message } => write!(formatter, "config parse error: {message}"),
+            ConfigError::Missing { field } => write!(formatter, "missing config field: {field}"),
+            ConfigError::BadValue { field } => write!(formatter, "bad config value: {field}"),
+        }
+    }
+}
+
+fn required_string(table: &toml::Table, key: &str) -> Result<String, ConfigError> {
+    let value = table.get(key).ok_or_else(|| ConfigError::Missing {
+        field: key.to_string(),
+    })?;
+    value
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| ConfigError::BadValue {
+            field: key.to_string(),
+        })
+}
+
+fn optional_f64(table: &toml::Table, key: &str) -> Result<Option<f64>, ConfigError> {
+    let Some(value) = table.get(key) else {
+        return Ok(None);
+    };
+    toml_number(value)
+        .map(Some)
+        .ok_or_else(|| ConfigError::BadValue {
+            field: key.to_string(),
+        })
+}
+
+fn toml_number(value: &toml::Value) -> Option<f64> {
+    if let Some(number) = value.as_float() {
+        return Some(number);
+    }
+    value.as_integer()?.to_string().parse().ok()
+}
+
+fn positive_seconds(value: f64, field: &str) -> Result<f64, ConfigError> {
+    if value.is_finite() && value > 0.0 {
+        Ok(value)
+    } else {
+        Err(ConfigError::BadValue {
+            field: field.to_string(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = r#"
+service_url = "http://192.0.2.10:8080"
+token = "test-secret-token"
+client_name = "bar-pc-1"
+"#;
+
+    #[test]
+    fn parse_defaults_and_redacts_token_in_debug() {
+        let cfg = BarAppConfig::parse(BASE).expect("parse");
+        assert_eq!(cfg.service_url, "http://192.0.2.10:8080");
+        assert_eq!(cfg.client_name, "bar-pc-1");
+        assert_eq!(cfg.snapshot_seconds, 1.5);
+        assert_eq!(cfg.beep_seconds, 2.0);
+        assert_eq!(cfg.volume, 1.0);
+        assert_eq!(cfg.token(), "test-secret-token");
+        let debug = format!("{cfg:?}");
+        assert!(!debug.contains("test-secret-token"));
+        assert!(debug.contains("[redacted]"));
+        assert!(debug.contains("192.0.2.10"));
+    }
+
+    #[test]
+    fn parse_accepts_integers_and_zero_volume() {
+        let text = format!("{BASE}snapshot_seconds = 3\nbeep_seconds = 2\nvolume = 0\n");
+        let cfg = BarAppConfig::parse(&text).expect("parse");
+        assert_eq!(cfg.snapshot_seconds, 3.0);
+        assert_eq!(cfg.beep_seconds, 2.0);
+        assert_eq!(cfg.volume, 0.0);
+    }
+
+    #[test]
+    fn parse_rejects_bad_values() {
+        for (extra, field) in [
+            ("volume = 1.5\n", "volume"),
+            ("volume = -0.1\n", "volume"),
+            ("volume = nan\n", "volume"),
+            ("snapshot_seconds = 0\n", "snapshot_seconds"),
+            ("snapshot_seconds = -1\n", "snapshot_seconds"),
+            ("snapshot_seconds = nan\n", "snapshot_seconds"),
+            ("snapshot_seconds = inf\n", "snapshot_seconds"),
+            ("beep_seconds = 0\n", "beep_seconds"),
+            ("beep_seconds = inf\n", "beep_seconds"),
+            ("snapshot_seconds = \"fast\"\n", "snapshot_seconds"),
+        ] {
+            let err = BarAppConfig::parse(&format!("{BASE}{extra}")).unwrap_err();
+            assert_eq!(
+                err,
+                ConfigError::BadValue {
+                    field: field.to_string(),
+                },
+                "{extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_rejects_a_missing_field_and_bad_toml() {
+        let err = BarAppConfig::parse(
+            r#"
+service_url = "http://192.0.2.10:8080"
+client_name = "bar-pc-1"
+"#,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            ConfigError::Missing {
+                field: "token".to_string(),
+            }
+        );
+        assert!(matches!(
+            BarAppConfig::parse("not toml {"),
+            Err(ConfigError::Parse { .. })
+        ));
+    }
+}
