@@ -37,16 +37,28 @@ const handleCommand = (
   activeVisit: Ref.Ref<Option.Option<string>>,
   notifyGate: Ref.Ref<VisitState>,
   waitMs: number,
+  clientApi: ClientApiEvents["Service"] | undefined,
 ) =>
   Effect.gen(function* () {
     const notifier = yield* Notifier;
     const review = yield* Review;
     const now = yield* Clock.currentTimeMillis;
-    const clientApi = yield* Effect.serviceOption(ClientApiEvents);
-    yield* Option.match(clientApi, {
-      onNone: () => Effect.void,
-      onSome: (tap) => tap.onCommand(command, now),
-    });
+
+    if (command._tag === "SendReminder") {
+      const state = yield* Ref.get(notifyGate);
+      const active = yield* Ref.get(activeVisit);
+      if (
+        !acceptsReminder(state, command.visitId) ||
+        Option.isNone(active) ||
+        active.value !== command.visitId
+      ) {
+        return;
+      }
+    }
+    // After the reminder check. Thus the bar app gets no reminder that Telegram does not get.
+    if (clientApi !== undefined) {
+      yield* clientApi.onCommand(command, now);
+    }
 
     if (command._tag === "SendWaitMessage") {
       yield* Ref.update(startedAtRef, (items) =>
@@ -72,15 +84,6 @@ const handleCommand = (
     const visit = { visitId: command.visitId, startedAtMillis };
 
     if (command._tag === "SendReminder") {
-      const state = yield* Ref.get(notifyGate);
-      const active = yield* Ref.get(activeVisit);
-      if (
-        !acceptsReminder(state, command.visitId) ||
-        Option.isNone(active) ||
-        active.value !== command.visitId
-      ) {
-        return;
-      }
       yield* runNotify(
         notifier.sendReminder(visit, command.n, millisToSeconds(command.waitedSeconds)),
       );
@@ -116,24 +119,24 @@ export const runReception = (
     const activeVisit = yield* ActiveVisit;
     const notifyGate = yield* VisitNotifyGate;
     const startedAtRef = yield* Ref.make(new Map<string, number>());
+    // The client API is optional. Tests of the visit flow run without it.
+    const clientApi = Option.getOrUndefined(yield* Effect.serviceOption(ClientApiEvents));
+    const barFeedback = Option.getOrUndefined(yield* Effect.serviceOption(ClientFeedback));
 
     yield* updates.run.pipe(Effect.forkChild);
     yield* commandStream(commandQueue).pipe(
       Stream.runForEach((command) =>
-        handleCommand(command, startedAtRef, activeVisit, notifyGate, options.settings.waitMs),
+        handleCommand(
+          command,
+          startedAtRef,
+          activeVisit,
+          notifyGate,
+          options.settings.waitMs,
+          clientApi,
+        ),
       ),
       Effect.forkChild,
     );
-
-    const clientFeedback = yield* Effect.serviceOption(ClientFeedback);
-    const barAcknowledges = Option.match(clientFeedback, {
-      onNone: () => Stream.never as Stream.Stream<{ visitId: string; by: string }>,
-      onSome: (feedback) => feedback.acknowledges,
-    });
-    const barDismisses = Option.match(clientFeedback, {
-      onNone: () => Stream.never as Stream.Stream<{ visitId: string; by: string }>,
-      onSome: (feedback) => feedback.dismisses,
-    });
 
     yield* runVisitMachine(
       {
@@ -146,9 +149,9 @@ export const runReception = (
               by: tap.from,
             })),
           ),
-          barAcknowledges,
+          barFeedback?.acknowledges ?? Stream.never,
         ),
-        dismisses: barDismisses,
+        dismisses: barFeedback?.dismisses ?? Stream.never,
         camera: options.camera,
       },
       commandQueue,

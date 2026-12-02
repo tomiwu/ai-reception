@@ -7,6 +7,7 @@ import { SettingsConfig } from "../config/Config.ts";
 import type { FrameStreamStatusService } from "../frames/FrameStreamStatus.ts";
 import type { GatedLabeler } from "../label/GatedLabeler.ts";
 import { ClientApiRoutes } from "./api/routes.ts";
+import { keepAlives, sseText } from "./sse.ts";
 import {
   buildDashboardState,
   buildHealthResponse,
@@ -18,14 +19,10 @@ import {
 const healthJson = HttpServerResponse.schemaJson(HealthResponseSchema);
 const stateJson = HttpServerResponse.schemaJson(DashboardStateSchema);
 const encodeStateJson = Schema.encodeUnknownEffect(Schema.toCodecJson(DashboardStateSchema));
-const textEncoder = new TextEncoder();
-const keepAlive = textEncoder.encode(": keep-alive\n\n");
 
 const stateEvent = (state: DashboardState) =>
   encodeStateJson(state).pipe(
-    Effect.map((encoded) =>
-      textEncoder.encode(`event: state\ndata: ${JSON.stringify(encoded)}\n\n`),
-    ),
+    Effect.map((encoded) => sseText(`event: state\ndata: ${JSON.stringify(encoded)}\n\n`)),
   );
 
 // Subscribe first so a change during the snapshot is not lost.
@@ -44,10 +41,6 @@ const eventsResponse = Effect.gen(function* () {
       return Stream.concat(Stream.make(initial), changes);
     }),
   ).pipe(Stream.mapEffect(stateEvent, { concurrency: 1 }), Stream.provideContext(context));
-  const keepAlives = Stream.tick("15 seconds").pipe(
-    Stream.drop(1),
-    Stream.map(() => keepAlive),
-  );
   return HttpServerResponse.stream(
     Stream.merge(stateEvents, keepAlives, { haltStrategy: "left" }),
     {
@@ -57,23 +50,21 @@ const eventsResponse = Effect.gen(function* () {
   );
 });
 
-export const DashboardRoutesBase = Layer.mergeAll(
+export const DashboardRoutes = Layer.mergeAll(
   HttpRouter.add("GET", "/healthz", Effect.flatMap(buildHealthResponse, healthJson)),
   HttpRouter.add("GET", "/api/state", Effect.flatMap(buildDashboardState, stateJson)),
   HttpRouter.add("GET", "/events", eventsResponse),
 );
 
+// The client API paths give 404 when `AI_RECEPTION_CLIENT_TOKEN` is not set.
+export const AllRoutes = Layer.mergeAll(DashboardRoutes, ClientApiRoutes);
+
+export const dashboardServerLayer = (port: number) =>
+  HttpRouter.serve(AllRoutes).pipe(
+    Layer.provide(NodeHttpServer.layer(createServer, { port, host: "0.0.0.0" })),
+  );
+
 export const runDashboardHttpServer = Effect.gen(function* () {
   const settings = yield* SettingsConfig;
-  const port = settings.httpPort ?? 8080;
-  const http = NodeHttpServer.layer(createServer, { port, host: "0.0.0.0" });
-  const base = HttpRouter.serve(DashboardRoutesBase).pipe(Layer.provide(http));
-  if (settings.clientToken === undefined) {
-    yield* Layer.launch(base);
-    return;
-  }
-  const full = HttpRouter.serve(Layer.mergeAll(DashboardRoutesBase, ClientApiRoutes)).pipe(
-    Layer.provide(http),
-  );
-  yield* Layer.launch(full);
+  yield* Layer.launch(dashboardServerLayer(settings.httpPort ?? 8080));
 });

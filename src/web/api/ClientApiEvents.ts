@@ -2,221 +2,188 @@ import { randomUUID } from "node:crypto";
 import { Clock, Context, Effect, Layer, PubSub, Ref, Stream } from "effect";
 import { ReceptionStateService } from "../../app/ReceptionStateService.ts";
 import { VisitNotifyGate } from "../../app/VisitNotifyGate.ts";
-import type { Command, VisitState } from "../../core/visit.ts";
-import type { ClientAlert, ClientStateEvent } from "./schemas.ts";
-import { millisToIso } from "./isoTime.ts";
+import type { Command } from "../../core/visit.ts";
+import type { ClientAlert, ClientAlertEnd, ClientStateEvent, FeedbackBody } from "./schemas.ts";
 
 export type SsePayload = {
   readonly id: string;
   readonly event: "state" | "alert" | "alert-end";
-  readonly data: unknown;
+  readonly data: ClientStateEvent | ClientAlert | ClientAlertEnd;
 };
 
-type OpenVisit = Extract<VisitState, { readonly _tag: "Waiting" | "Leaving" }>;
+// `accepted`: the first press. `duplicate`: the same press again. `closed`: unknown or ended alert.
+export type PressResult = "accepted" | "duplicate" | "closed";
 
-const alertOf = (state: OpenVisit, now: number, acknowledgedBy: string | null): ClientAlert => ({
-  alertId: state.visitId,
-  startedAt: millisToIso(state.startedAt),
-  waitSeconds: Math.max(0, Math.floor((now - state.startedAt) / 1_000)),
-  reminders: state.remindersSent,
-  acknowledgedBy,
+// The service keeps only the latest alert. One visit is open at a time.
+type AlertRecord = {
+  readonly alertId: string;
+  readonly startedAt: number;
+  readonly reminders: number;
+  readonly acknowledgedBy: string | null;
+  readonly ended: boolean;
+  readonly presses: ReadonlySet<string>;
+};
+
+const endReasons = {
+  coming: "acknowledged",
+  serving: "served",
+  left: "left",
+  camera_unavailable: undefined,
+} as const;
+
+const iso = (millis: number): string => new Date(millis).toISOString();
+
+const alertOf = (record: AlertRecord, now: number): ClientAlert => ({
+  alertId: record.alertId,
+  startedAt: iso(record.startedAt),
+  waitSeconds: Math.max(0, Math.floor((now - record.startedAt) / 1_000)),
+  reminders: record.reminders,
+  acknowledgedBy: record.acknowledgedBy,
 });
-
-const openVisit = (state: VisitState): OpenVisit | undefined =>
-  state._tag === "Waiting" || state._tag === "Leaving" ? state : undefined;
 
 export class ClientApiEvents extends Context.Service<
   ClientApiEvents,
   {
+    // One `state` event first, then the live events.
+    readonly subscribe: Stream.Stream<SsePayload>;
     readonly publishState: Effect.Effect<void>;
-    readonly events: Stream.Stream<SsePayload>;
     readonly onCommand: (command: Command, now: number) => Effect.Effect<void>;
-    readonly onDismiss: (visitId: string, by: string, at: number) => Effect.Effect<void>;
-    readonly buildStateEvent: Effect.Effect<SsePayload>;
-    readonly isOpenAlert: (visitId: string) => Effect.Effect<boolean>;
-    readonly recordPress: (key: string) => Effect.Effect<boolean>;
-    readonly markAcknowledgedBy: (visitId: string, by: string) => Effect.Effect<void>;
+    // A `not_important` or `false_alert` press also ends the alert.
+    readonly press: (alertId: string, body: FeedbackBody) => Effect.Effect<PressResult>;
   }
 >()("ClientApiEvents") {}
-
-export const ClientApiEventsNoop: Layer.Layer<ClientApiEvents> = Layer.succeed(ClientApiEvents, {
-  publishState: Effect.void,
-  events: Stream.never,
-  onCommand: () => Effect.void,
-  onDismiss: () => Effect.void,
-  buildStateEvent: Effect.die("client_api_disabled"),
-  isOpenAlert: () => Effect.succeed(false),
-  recordPress: () => Effect.succeed(false),
-  markAcknowledgedBy: () => Effect.void,
-});
-
-const clientApiEventsService = Effect.gen(function* () {
-  const reception = yield* ReceptionStateService;
-  const notifyGate = yield* VisitNotifyGate;
-  const runId = randomUUID();
-  const counter = yield* Ref.make(0);
-  const acknowledgedBy = yield* Ref.make(new Map<string, string>());
-  const closedAlerts = yield* Ref.make(new Set<string>());
-  const presses = yield* Ref.make(new Set<string>());
-  const pubsub = yield* PubSub.unbounded<SsePayload>();
-
-  const nextId = Ref.modify(counter, (n) => [n + 1, n + 1] as const).pipe(
-    Effect.map((n) => `${runId}-${n}`),
-  );
-
-  const publish = (event: SsePayload["event"], data: unknown) =>
-    Effect.gen(function* () {
-      const id = yield* nextId;
-      yield* PubSub.publish(pubsub, { id, event, data });
-    });
-
-  const buildStateEvent: Effect.Effect<SsePayload> = Effect.gen(function* () {
-    const snap = yield* reception.current;
-    const visit = yield* Ref.get(notifyGate);
-    const now = yield* Clock.currentTimeMillis;
-    const open = openVisit(visit);
-    const ackName =
-      open === undefined ? null : ((yield* Ref.get(acknowledgedBy)).get(open.visitId) ?? null);
-    const sinceMillis = snap.guestWaitStart ?? now;
-    const data: ClientStateEvent = {
-      state: snap.state,
-      since: millisToIso(sinceMillis),
-      alert: open === undefined ? null : alertOf(open, now, ackName),
-    };
-    const id = yield* nextId;
-    return { id, event: "state" as const, data };
-  });
-
-  const publishState = Effect.flatMap(buildStateEvent, (payload) =>
-    PubSub.publish(pubsub, payload),
-  );
-
-  const onCommand = (command: Command, now: number): Effect.Effect<void> =>
-    Effect.gen(function* () {
-      if (command._tag === "SendWaitMessage") {
-        yield* Ref.update(acknowledgedBy, (items) => {
-          const next = new Map(items);
-          next.delete(command.visitId);
-          return next;
-        });
-        yield* Ref.update(closedAlerts, (items) => {
-          const next = new Set(items);
-          next.delete(command.visitId);
-          return next;
-        });
-        const alert: ClientAlert = {
-          alertId: command.visitId,
-          startedAt: millisToIso(command.startedAt),
-          waitSeconds: Math.max(0, Math.floor((now - command.startedAt) / 1_000)),
-          reminders: 0,
-          acknowledgedBy: null,
-        };
-        yield* publish("alert", alert);
-        yield* publishState;
-        return;
-      }
-
-      if (command._tag === "SendReminder") {
-        const current = openVisit(yield* Ref.get(notifyGate));
-        const startedAt =
-          current?.visitId === command.visitId
-            ? current.startedAt
-            : now - command.waitedSeconds * 1_000;
-        const alert: ClientAlert = {
-          alertId: command.visitId,
-          startedAt: millisToIso(startedAt),
-          waitSeconds: command.waitedSeconds,
-          reminders: command.n,
-          acknowledgedBy: (yield* Ref.get(acknowledgedBy)).get(command.visitId) ?? null,
-        };
-        yield* publish("alert", alert);
-        return;
-      }
-
-      if (command._tag === "EditMessage") {
-        const by =
-          command.kind === "coming"
-            ? (command.by ?? null)
-            : command.kind === "serving"
-              ? null
-              : null;
-        const reason =
-          command.kind === "coming"
-            ? ("acknowledged" as const)
-            : command.kind === "serving"
-              ? ("served" as const)
-              : command.kind === "left"
-                ? ("left" as const)
-                : undefined;
-        if (reason === undefined) {
-          return;
-        }
-        if (command.kind === "coming" && command.by !== undefined) {
-          yield* Ref.update(acknowledgedBy, (items) =>
-            new Map(items).set(command.visitId, command.by ?? ""),
-          );
-        }
-        yield* Ref.update(closedAlerts, (items) => new Set(items).add(command.visitId));
-        yield* publish("alert-end", {
-          alertId: command.visitId,
-          reason,
-          by,
-          at: millisToIso(now),
-        });
-        yield* publishState;
-      }
-    });
-
-  const onDismiss = (visitId: string, by: string, at: number): Effect.Effect<void> =>
-    Effect.gen(function* () {
-      yield* Ref.update(acknowledgedBy, (items) => new Map(items).set(visitId, by));
-      yield* Ref.update(closedAlerts, (items) => new Set(items).add(visitId));
-      yield* publish("alert-end", {
-        alertId: visitId,
-        reason: "dismissed",
-        by,
-        at: millisToIso(at),
-      });
-      yield* publishState;
-    });
-
-  const isOpenAlert = (visitId: string): Effect.Effect<boolean> =>
-    Effect.gen(function* () {
-      if ((yield* Ref.get(closedAlerts)).has(visitId)) {
-        return false;
-      }
-      const visit = yield* Ref.get(notifyGate);
-      const open = openVisit(visit);
-      return open !== undefined && open.visitId === visitId;
-    });
-
-  const recordPress = (key: string): Effect.Effect<boolean> =>
-    Ref.modify(presses, (items) => {
-      if (items.has(key)) {
-        return [false, items] as const;
-      }
-      const next = new Set(items);
-      next.add(key);
-      return [true, next] as const;
-    });
-
-  const markAcknowledgedBy = (visitId: string, by: string): Effect.Effect<void> =>
-    Ref.update(acknowledgedBy, (items) => new Map(items).set(visitId, by));
-
-  return {
-    publishState,
-    events: Stream.fromPubSub(pubsub),
-    onCommand,
-    onDismiss,
-    buildStateEvent,
-    isOpenAlert,
-    recordPress,
-    markAcknowledgedBy,
-  };
-});
 
 export const ClientApiEventsLive: Layer.Layer<
   ClientApiEvents,
   never,
   ReceptionStateService | VisitNotifyGate
-> = Layer.effect(ClientApiEvents, clientApiEventsService);
+> = Layer.effect(
+  ClientApiEvents,
+  Effect.gen(function* () {
+    const reception = yield* ReceptionStateService;
+    const visit = yield* VisitNotifyGate;
+    const runId = randomUUID();
+    const counter = yield* Ref.make(0);
+    const latest = yield* Ref.make<AlertRecord | undefined>(undefined);
+    const pubsub = yield* PubSub.unbounded<SsePayload>();
+
+    const payload = (event: SsePayload["event"], data: SsePayload["data"]) =>
+      Effect.map(
+        Ref.updateAndGet(counter, (n) => n + 1),
+        (n): SsePayload => ({ id: `${runId}-${n}`, event, data }),
+      );
+
+    const publish = (event: SsePayload["event"], data: SsePayload["data"]) =>
+      Effect.flatMap(payload(event, data), (item) => PubSub.publish(pubsub, item));
+
+    // The alert is in the state until its visit ends.
+    const openAlert = Effect.gen(function* () {
+      const record = yield* Ref.get(latest);
+      const state = yield* Ref.get(visit);
+      const open =
+        (state._tag === "Waiting" || state._tag === "Leaving") && state.visitId === record?.alertId;
+      return open ? record : undefined;
+    });
+
+    // Each zone change changes the state. Thus the last change gives `since`.
+    const stateEvent = Effect.gen(function* () {
+      const snapshot = yield* reception.current;
+      const now = yield* Clock.currentTimeMillis;
+      const record = yield* openAlert;
+      return yield* payload("state", {
+        state: snapshot.state,
+        since: iso(snapshot.recentChanges.at(-1)?.at ?? now),
+        alert: record === undefined ? null : alertOf(record, now),
+      });
+    });
+
+    const publishState = Effect.flatMap(stateEvent, (item) => PubSub.publish(pubsub, item));
+
+    const endAlert = (
+      alertId: string,
+      reason: ClientAlertEnd["reason"],
+      by: string | null,
+      at: number,
+    ) =>
+      Effect.gen(function* () {
+        yield* Ref.update(latest, (record) =>
+          record?.alertId === alertId
+            ? { ...record, ended: true, acknowledgedBy: by ?? record.acknowledgedBy }
+            : record,
+        );
+        yield* publish("alert-end", { alertId, reason, by, at: iso(at) });
+        yield* publishState;
+      });
+
+    const onCommand = (command: Command, now: number): Effect.Effect<void> =>
+      Effect.gen(function* () {
+        switch (command._tag) {
+          case "SendWaitMessage": {
+            const record: AlertRecord = {
+              alertId: command.visitId,
+              startedAt: command.startedAt,
+              reminders: 0,
+              acknowledgedBy: null,
+              ended: false,
+              presses: new Set(),
+            };
+            yield* Ref.set(latest, record);
+            yield* publish("alert", alertOf(record, now));
+            yield* publishState;
+            return;
+          }
+          case "SendReminder": {
+            const record = yield* Ref.updateAndGet(latest, (item) =>
+              item?.alertId === command.visitId ? { ...item, reminders: command.n } : item,
+            );
+            if (record?.alertId === command.visitId) {
+              yield* publish("alert", alertOf(record, now));
+            }
+            return;
+          }
+          case "EditMessage": {
+            const reason = endReasons[command.kind];
+            if (reason !== undefined) {
+              const by = command.kind === "coming" ? (command.by ?? null) : null;
+              yield* endAlert(command.visitId, reason, by, now);
+            }
+          }
+        }
+      });
+
+    const press = (alertId: string, body: FeedbackBody): Effect.Effect<PressResult> =>
+      Effect.gen(function* () {
+        const key = `${body.action}\0${body.client}\0${body.at}`;
+        const result = yield* Ref.modify(
+          latest,
+          (record): [PressResult, AlertRecord | undefined] => {
+            if (record?.alertId !== alertId) {
+              return ["closed", record];
+            }
+            if (record.presses.has(key)) {
+              return ["duplicate", record];
+            }
+            if (record.ended) {
+              return ["closed", record];
+            }
+            return ["accepted", { ...record, presses: new Set(record.presses).add(key) }];
+          },
+        );
+        if (result === "accepted" && body.action !== "coming") {
+          yield* endAlert(alertId, "dismissed", body.client, Date.parse(body.at));
+        }
+        return result;
+      });
+
+    // Subscribe before the first `state` event. Thus no event between them is lost.
+    const subscribe = Stream.unwrap(
+      Effect.gen(function* () {
+        const subscription = yield* PubSub.subscribe(pubsub);
+        const first = yield* stateEvent;
+        return Stream.concat(Stream.make(first), Stream.fromSubscription(subscription));
+      }),
+    );
+
+    return { subscribe, publishState, onCommand, press };
+  }),
+);

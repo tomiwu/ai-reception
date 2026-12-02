@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Duration, Effect, Layer, Schedule, type Scope } from "effect";
+import { Duration, Effect, Layer, Option, Redacted, Schedule, Schema, Stream } from "effect";
 import sharp from "sharp";
 import { makeServiceLayers } from "../../src/app/layers.ts";
 import { runService } from "../../src/app/service.ts";
@@ -7,10 +7,14 @@ import { loadSettings, SettingsConfig } from "../../src/config/Config.ts";
 import type { ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
 import { jsonLoggerLayer } from "../../src/logging/jsonLogger.ts";
+import { ClientApiEvents } from "../../src/web/api/ClientApiEvents.ts";
+import { ClientStateEventSchema } from "../../src/web/api/schemas.ts";
 import { startFakeDahua } from "../frames/fakeDahuaServer.ts";
 import { startFakeTelegramServer } from "../notify/fakeTelegramServer.ts";
 
 const chatId = 111111111;
+
+const decodeState = Schema.decodeUnknownSync(ClientStateEventSchema);
 
 const grayJpeg = (fill: number): Promise<Uint8Array> =>
   sharp({
@@ -73,6 +77,7 @@ describe("service e2e", () => {
           reminderSeconds: 0.4,
           emptySeconds: 0.2,
           httpPort: 0,
+          clientToken: Redacted.make("example-bar-api-token-24chars-min"),
         };
         const labeler = LabelerTest([guestLabel(1), guestLabel(0)]);
         const layers = Layer.mergeAll(
@@ -94,6 +99,12 @@ describe("service e2e", () => {
           const [wait, reminder] = bodies("sendMessage");
           assert.match(String(wait?.text), /^Guest waiting at the reception/);
           assert.match(String(reminder?.text), /^Reminder 1\/5: guest still waiting/);
+
+          // The client API and the visit machine share one visit state.
+          const clientApi = yield* ClientApiEvents;
+          const first = yield* clientApi.subscribe.pipe(Stream.runHead);
+          const state = decodeState(Option.getOrUndefined(first)?.data);
+          assert.match(String(state.alert?.alertId), /^visit-/);
 
           const markup = wait?.reply_markup as {
             inline_keyboard: Array<Array<{ callback_data: string }>>;
@@ -131,7 +142,7 @@ describe("service e2e", () => {
 
         // The service runs until the checks end or fail.
         yield* Effect.raceFirst(checks, runService).pipe(Effect.provide(layers));
-      }) as Effect.Effect<void, string, Scope.Scope>,
+      }),
     10_000,
   );
 });

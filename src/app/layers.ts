@@ -15,11 +15,11 @@ import { NotifierLive } from "../notify/Notifier.ts";
 import { ReviewLive } from "../notify/Review.ts";
 import { makeTelegramClientLayer } from "../notify/TelegramClient.ts";
 import { ActiveVisit, UpdatesLive } from "../notify/Updates.ts";
-import { ClientApiEventsLive, ClientApiEventsNoop } from "../web/api/ClientApiEvents.ts";
+import { ClientApiEventsLive } from "../web/api/ClientApiEvents.ts";
 import { ClientFeedbackLive } from "../web/api/ClientFeedback.ts";
-import { FeedbackSink, FeedbackSinkLogLive } from "../web/api/FeedbackSink.ts";
-import { VisitNotifyGateLive } from "./VisitNotifyGate.ts";
+import { FeedbackSinkLogLive } from "../web/api/FeedbackSink.ts";
 import { ReceptionStateServiceLive } from "./ReceptionStateService.ts";
+import { VisitNotifyGateLive } from "./VisitNotifyGate.ts";
 
 const ActiveVisitLive = Layer.effect(ActiveVisit, Ref.make(Option.none<string>()));
 
@@ -46,32 +46,18 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
   const shared = Layer.mergeAll(
     LlmUsageLive,
     ActiveVisitLive,
+    // The visit machine and the client API must share one visit state.
+    VisitNotifyGateLive,
+    ReceptionStateLive,
     makeTelegramClientLayer(options.telegramApiBase).pipe(Layer.provide(FetchHttpClient.layer)),
   );
   const frameSourceLayer = makeDahuaSnapshotSource();
   const reviewLayer = ReviewLive.pipe(Layer.provide(Layer.mergeAll(ImageOpsLive, LabelStoreLive)));
-  const clientApiStack = Layer.unwrap(
-    Effect.map(SettingsConfig, (settings) =>
-      settings.clientToken === undefined
-        ? Layer.mergeAll(
-            ClientFeedbackLive,
-            Layer.succeed(FeedbackSink, { record: () => Effect.void }),
-            ClientApiEventsNoop,
-          )
-        : Layer.mergeAll(
-            ClientFeedbackLive,
-            FeedbackSinkLogLive,
-            VisitNotifyGateLive,
-            ClientApiEventsLive,
-          ),
-    ),
-  );
   return Layer.mergeAll(
     ImageOpsLive,
     LabelStoreLive,
     LatestFrameLive,
     FrameStreamStatusLive,
-    ReceptionStateLive,
     frameSourceLayer,
     GatedLabelerLive.pipe(
       Layer.provide(
@@ -81,6 +67,8 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     reviewLayer,
     NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),
     UpdatesLive.pipe(Layer.provide(reviewLayer)),
-    clientApiStack,
+    ClientFeedbackLive,
+    FeedbackSinkLogLive,
+    ClientApiEventsLive,
   ).pipe(Layer.provideMerge(shared));
 };

@@ -31,7 +31,7 @@ import { LabelerBadResponse, type ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
 import { DashboardStateSchema } from "../../src/web/dashboardState.ts";
-import { DashboardRoutesBase } from "../../src/web/server.ts";
+import { DashboardRoutes } from "../../src/web/server.ts";
 
 const settings: Settings = {
   dahuaUrl: new URL("http://192.0.2.10/"),
@@ -98,7 +98,7 @@ const fetchJson = (url: string) =>
   });
 
 const serverLayer = (frames: ReadonlyArray<FrameScript>, labels: ReadonlyArray<LabelScriptEntry>) =>
-  HttpRouter.serve(DashboardRoutesBase, { disableLogger: true, disableListenLog: true }).pipe(
+  HttpRouter.serve(DashboardRoutes, { disableLogger: true, disableListenLog: true }).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         ReceptionStateServiceLive({

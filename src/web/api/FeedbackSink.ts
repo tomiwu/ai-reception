@@ -5,7 +5,6 @@ export type FeedbackRecord = FeedbackBody & {
   readonly alertId: string;
   readonly source: "human_explicit";
   readonly channel: "bar_app";
-  readonly by: string;
 };
 
 export interface FeedbackSinkService {
@@ -16,13 +15,8 @@ export class FeedbackSink extends Context.Service<FeedbackSink, FeedbackSinkServ
   "FeedbackSink",
 ) {}
 
+// Logs the press. The real store comes with the feedback issue.
 export const FeedbackSinkLogLive: Layer.Layer<FeedbackSink> = Layer.succeed(FeedbackSink, {
-  record: (entry) =>
-    Effect.logInfo({
-      event: "bar_app_feedback",
-      alertId: entry.alertId,
-      action: entry.action,
-      client: entry.client,
-      at: entry.at,
-    }),
+  record: ({ alertId, action, client, at }) =>
+    Effect.logInfo({ event: "bar_app_feedback", alertId, action, client, at }),
 });
