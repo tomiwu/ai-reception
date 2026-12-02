@@ -12,6 +12,7 @@ import {
   Stream,
 } from "effect";
 import { TestClock } from "effect/testing";
+import { VisitNotifyGateLive } from "../../src/app/VisitNotifyGate.ts";
 import { runReception } from "../../src/app/reception.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import type { VisitSettings } from "../../src/core/visit.ts";
@@ -35,7 +36,10 @@ const settings: VisitSettings = {
   emptyMs: 15_000,
   reminderMs: 60_000,
   maxReminders: 5,
+  cameraStaleMs: 30_000,
 };
+
+const noCamera = Stream.never;
 
 const mainChatId = 111111111;
 
@@ -88,7 +92,7 @@ const updatesLayer = (
 const receptionLayer = (
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
-) => Layer.mergeAll(NotifierTestLive, updatesLayer(activeVisit, client));
+) => Layer.mergeAll(NotifierTestLive, VisitNotifyGateLive, updatesLayer(activeVisit, client));
 
 const blockingClient = (): TelegramClientService => ({
   sendMessage: () => Effect.succeed({ messageId: 1 }),
@@ -147,9 +151,14 @@ describe("reception", () => {
       const fiber = yield* runReception({
         settings,
         occupancy: Stream.fromIterable([{ guest: true, staff: false, at: 4_000 }]),
+        camera: noCamera,
       }).pipe(
         Effect.provide(
-          Layer.mergeAll(NotifierTestLive, updatesLayer(activeVisit, blockingClient(), review)),
+          Layer.mergeAll(
+            NotifierTestLive,
+            VisitNotifyGateLive,
+            updatesLayer(activeVisit, blockingClient(), review),
+          ),
         ),
         Effect.forkDetach,
       );
@@ -170,6 +179,7 @@ describe("reception", () => {
           const fiber = yield* runReception({
             settings,
             occupancy: Stream.fromIterable([{ guest: true, staff: false, at: 0 }]),
+            camera: noCamera,
           }).pipe(Effect.forkDetach);
 
           yield* Effect.yieldNow;
@@ -207,6 +217,7 @@ describe("reception", () => {
           const fiber = yield* runReception({
             settings,
             occupancy: guestAt(200_000),
+            camera: noCamera,
           }).pipe(Effect.forkDetach);
 
           yield* Effect.yieldNow;
@@ -273,6 +284,7 @@ describe("reception", () => {
           const fiber = yield* runReception({
             settings,
             occupancy: guestAt(200_000),
+            camera: noCamera,
           }).pipe(Effect.forkDetach);
 
           yield* Effect.yieldNow;
@@ -296,6 +308,7 @@ describe("reception", () => {
           Effect.provide(
             Layer.mergeAll(
               NotifierTestLive,
+              VisitNotifyGateLive,
               ReviewNoop,
               Layer.succeed(ActiveVisit, activeVisit),
               UpdatesLive.pipe(
@@ -310,6 +323,30 @@ describe("reception", () => {
 
         yield* Fiber.interrupt(fiber);
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect("does not send a reminder after the guest leaves", () =>
+    Effect.gen(function* () {
+      const activeVisit = yield* Ref.make(Option.none<string>());
+      const fiber = yield* Effect.gen(function* () {
+        const recorder = yield* NotifierTestRecorder;
+        const fiber = yield* runReception({
+          settings,
+          occupancy: guestAt(60_000),
+          camera: noCamera,
+        }).pipe(Effect.forkDetach);
+
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(10_000);
+        yield* TestClock.adjust(60_000);
+        yield* TestClock.adjust(60_000);
+        const calls = yield* recorder.calls;
+        assert.deepStrictEqual(reminderSeconds(calls), []);
+        return fiber;
+      }).pipe(Effect.provide(receptionLayer(activeVisit, blockingClient())));
+
+      yield* Fiber.interrupt(fiber);
+    }),
   );
 
   it.effect(
@@ -353,6 +390,7 @@ describe("reception", () => {
           const fiber = yield* runReception({
             settings,
             occupancy: guestAt(200_000),
+            camera: noCamera,
           }).pipe(Effect.forkDetach);
 
           yield* Effect.yieldNow;
@@ -373,6 +411,7 @@ describe("reception", () => {
           Effect.provide(
             Layer.mergeAll(
               Layer.succeed(Notifier, flaky),
+              VisitNotifyGateLive,
               updatesLayer(activeVisit, blockingClient()),
             ),
           ),

@@ -5,15 +5,18 @@ import { encodeZoneShape } from "../core/zones.ts";
 import { makeFrameStream } from "../frames/frameStream.ts";
 import { LlmUsage } from "../label/LlmUsage.ts";
 import { labelStoreRetention } from "../label/LabelStore.ts";
+import { cameraStatusStream } from "./cameraStatus.ts";
 import { runFramePipeline } from "./framePipeline.ts";
 import { runReception } from "./reception.ts";
 import { ReceptionStateService } from "./ReceptionStateService.ts";
+import { VisitNotifyGateLive } from "./VisitNotifyGate.ts";
 
 export const visitSettingsFrom = (settings: Settings): VisitSettings => ({
   waitMs: (settings.waitSeconds ?? 10) * 1_000,
   emptyMs: (settings.emptySeconds ?? 15) * 1_000,
   reminderMs: (settings.reminderSeconds ?? 60) * 1_000,
   maxReminders: settings.maxReminders ?? 5,
+  cameraStaleMs: (settings.cameraStaleSeconds ?? 30) * 1_000,
 });
 
 // No secrets. The camera URL has no credentials, but only the host is logged.
@@ -29,6 +32,7 @@ const logStartup = (settings: Settings) =>
     emptySeconds: settings.emptySeconds ?? 15,
     reminderSeconds: settings.reminderSeconds ?? 60,
     maxReminders: settings.maxReminders ?? 5,
+    cameraStaleSeconds: settings.cameraStaleSeconds ?? 30,
     dahuaHost: settings.dahuaUrl.host,
   });
 
@@ -49,8 +53,9 @@ const logLlmUsage = Effect.gen(function* () {
 export const runService = Effect.gen(function* () {
   const settings = yield* SettingsConfig;
   yield* logStartup(settings);
-  const { stream } = yield* makeFrameStream(settings.frameSeconds ?? 2);
+  const { stream, status } = yield* makeFrameStream(settings.frameSeconds ?? 2);
   const reception = yield* ReceptionStateService;
+  const cameraStaleMs = (settings.cameraStaleSeconds ?? 30) * 1_000;
   yield* Effect.all(
     [
       logReceptionChanges,
@@ -60,7 +65,8 @@ export const runService = Effect.gen(function* () {
       runReception({
         settings: visitSettingsFrom(settings),
         occupancy: reception.occupancy,
-      }),
+        camera: cameraStatusStream(status, cameraStaleMs),
+      }).pipe(Effect.provide(VisitNotifyGateLive)),
     ],
     { concurrency: "unbounded", discard: true },
   );

@@ -1,4 +1,4 @@
-import { Clock, Duration, Effect, Queue, Ref, Semaphore, Stream } from "effect";
+import { Clock, Duration, Effect, Option, Queue, Ref, Semaphore, Stream } from "effect";
 import {
   type Command,
   nextWakeUp,
@@ -8,16 +8,20 @@ import {
   type VisitSettings,
   type VisitState,
 } from "../core/visit.ts";
+import { updateVisitNotifyGate, VisitNotifyGate } from "./VisitNotifyGate.ts";
 
 export type AcknowledgeEvent = {
   readonly visitId: string;
   readonly by: string;
 };
 
+export type CameraSignal = { readonly _tag: "CameraStale" | "CameraOk"; readonly at: number };
+
 export type VisitMachineOptions = {
   readonly settings: VisitSettings;
   readonly occupancy: Stream.Stream<Occupancy>;
   readonly acknowledges: Stream.Stream<AcknowledgeEvent>;
+  readonly camera: Stream.Stream<CameraSignal>;
 };
 
 const occupancyInput = (occupancy: Occupancy): VisitInput => ({
@@ -41,6 +45,7 @@ export const runVisitMachine = (
     const stateRef = yield* Ref.make<VisitState>({ _tag: "Idle" });
     const wakeups = yield* Queue.unbounded<void>();
     const oneAtATime = yield* Semaphore.make(1);
+    const notifyGate = yield* Effect.serviceOption(VisitNotifyGate);
     const apply = (input: VisitInput) =>
       oneAtATime.withPermits(1)(
         Effect.gen(function* () {
@@ -48,6 +53,10 @@ export const runVisitMachine = (
             const result = step(options.settings, state, input);
             return [result.commands, result.state] as const;
           });
+          if (Option.isSome(notifyGate)) {
+            const state = yield* Ref.get(stateRef);
+            yield* updateVisitNotifyGate(notifyGate.value, state);
+          }
           yield* Effect.forEach(commands, (command) => Queue.offer(commandQueue, command), {
             discard: true,
           });
@@ -73,9 +82,17 @@ export const runVisitMachine = (
       }),
     );
 
+    const cameraInput = (signal: CameraSignal): VisitInput =>
+      signal._tag === "CameraStale"
+        ? { _tag: "CameraStale", at: signal.at }
+        : { _tag: "CameraOk", at: signal.at };
+
     const inputs = Stream.merge(
-      options.occupancy.pipe(Stream.map(occupancyInput)),
-      options.acknowledges.pipe(Stream.map(acknowledgeInput)),
+      Stream.merge(
+        options.occupancy.pipe(Stream.map(occupancyInput)),
+        options.acknowledges.pipe(Stream.map(acknowledgeInput)),
+      ),
+      options.camera.pipe(Stream.map(cameraInput)),
     );
 
     yield* scheduler.pipe(Effect.forkChild);

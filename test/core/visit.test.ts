@@ -13,7 +13,14 @@ const settings: VisitSettings = {
   emptyMs: 15_000,
   reminderMs: 60_000,
   maxReminders: 5,
+  cameraStaleMs: 30_000,
 };
+
+const waitingDefaults = {
+  cameraStale: false,
+  cameraStaleNotified: false,
+  reminderNotBefore: undefined,
+} as const;
 
 const idle: VisitState = { _tag: "Idle" };
 
@@ -109,6 +116,7 @@ describe("visit step", () => {
       remindersSent: 0,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     };
     const { state, commands } = applyInput(waiting, occ(false, 100_000));
     expect(commands).toEqual([]);
@@ -121,7 +129,7 @@ describe("visit step", () => {
       acknowledged: false,
       served: false,
     });
-    expect(nextWakeUp(settings, state)).toBe(70_000);
+    expect(nextWakeUp(settings, state)).toBe(115_000);
   });
 
   it("ends the visit after EMPTY_SECONDS and edits the message", () => {
@@ -133,6 +141,7 @@ describe("visit step", () => {
       remindersSent: 0,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     };
     const { state, commands } = applyInput(leaving, tick(115_000));
     expect(commands).toEqual([{ _tag: "EditMessage", visitId: "visit-10000", kind: "left" }]);
@@ -148,6 +157,7 @@ describe("visit step", () => {
       remindersSent: 1,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     };
     const { state, commands } = applyInput(leaving, occ(true, 110_000));
     expect(commands).toEqual([]);
@@ -158,6 +168,7 @@ describe("visit step", () => {
       remindersSent: 1,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     });
   });
 
@@ -169,6 +180,7 @@ describe("visit step", () => {
       remindersSent: 0,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     };
     const first = applyInput(waiting, tick(70_000));
     expect(first.commands).toEqual([
@@ -198,6 +210,7 @@ describe("visit step", () => {
       remindersSent: 5,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     };
     const { commands } = applyInput(waiting, tick(1_000_000));
     expect(commands).toEqual([]);
@@ -211,6 +224,7 @@ describe("visit step", () => {
       remindersSent: 1,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     };
     const { state, commands } = applyInput(waiting, ack("visit-10000", "staff-a"));
     expect(commands).toEqual([
@@ -281,6 +295,7 @@ describe("visit step", () => {
       remindersSent: 0,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     };
     const { commands } = applyInput(waiting, occ(true, 70_000));
     expect(commands).toEqual([
@@ -293,26 +308,68 @@ describe("visit step", () => {
     ]);
   });
 
-  it("sends a reminder while leaving when the reminder is before the end", () => {
-    const leaving: VisitState = {
-      _tag: "Leaving",
+  it("notifies once when the camera is stale during a wait", () => {
+    const waiting: VisitState = {
+      _tag: "Waiting",
       visitId: "visit-10000",
       startedAt: 10_000,
-      emptySince: 60_000,
       remindersSent: 0,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     };
-    const { state, commands } = applyInput(leaving, tick(70_000));
-    expect(commands).toEqual([
+    const first = applyInput(waiting, { _tag: "CameraStale", at: 50_000 });
+    expect(first.commands).toEqual([
+      { _tag: "EditMessage", visitId: "visit-10000", kind: "camera_unavailable" },
+    ]);
+    expect(first.state).toMatchObject({ cameraStale: true, cameraStaleNotified: true });
+    const second = applyInput(first.state, { _tag: "CameraStale", at: 55_000 });
+    expect(second.commands).toEqual([]);
+    const due = applyInput(second.state, tick(70_000));
+    expect(due.commands).toEqual([]);
+  });
+
+  it("does not catch up a reminder after the camera recovers", () => {
+    const waiting: VisitState = {
+      _tag: "Waiting",
+      visitId: "visit-10000",
+      startedAt: 10_000,
+      remindersSent: 0,
+      acknowledged: false,
+      served: false,
+      ...waitingDefaults,
+    };
+    const stale = applyInput(waiting, { _tag: "CameraStale", at: 50_000 });
+    const ok = applyInput(stale.state, { _tag: "CameraOk", at: 80_000 });
+    expect(ok.state).toMatchObject({ cameraStale: false, reminderNotBefore: 140_000 });
+    const early = applyInput(ok.state, tick(100_000));
+    expect(early.commands).toEqual([]);
+    const first = applyInput(ok.state, tick(140_000));
+    expect(first.commands).toEqual([
       {
         _tag: "SendReminder",
         visitId: "visit-10000",
         n: 1,
-        waitedSeconds: 60_000,
+        waitedSeconds: 130_000,
       },
     ]);
-    expect(state._tag).toBe("Leaving");
+  });
+
+  it("does not send a reminder after the guest zone becomes empty", () => {
+    let state: VisitState = idle;
+    const commands: Array<Command> = [];
+    const run = (input: VisitInput) => {
+      const result = step(settings, state, input);
+      state = result.state;
+      commands.push(...result.commands);
+    };
+    run(occ(true, 0));
+    run(tick(10_000));
+    run(occ(false, 60_000));
+    run(tick(70_000));
+    run(tick(115_000));
+    expect(commands.filter((c) => c._tag === "SendReminder")).toEqual([]);
+    expect(commands.some((c) => c._tag === "EditMessage" && c.kind === "left")).toBe(true);
   });
 
   it("starts a second visit after the first visit ends", () => {
@@ -351,6 +408,7 @@ describe("visit command helpers", () => {
       remindersSent: 0,
       acknowledged: true,
       served: false,
+      ...waitingDefaults,
     };
     expect(nextWakeUp(settings, waiting)).toBeUndefined();
   });
@@ -364,6 +422,7 @@ describe("visit command helpers", () => {
       remindersSent: 0,
       acknowledged: true,
       served: false,
+      ...waitingDefaults,
     };
     expect(nextWakeUp(settings, leaving)).toBe(115_000);
   });
@@ -383,6 +442,7 @@ describe("visit acknowledge guards", () => {
       remindersSent: 0,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     };
     const { commands } = applyInput(waiting, ack("visit-other", "staff-a"));
     expect(commands).toEqual([]);
@@ -397,6 +457,7 @@ describe("visit acknowledge guards", () => {
       remindersSent: 0,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     };
     const acked = applyInput(leaving, ack("visit-10000", "staff-a"));
     expect(acked.commands).toEqual([
@@ -422,6 +483,7 @@ describe("visit acknowledge guards", () => {
       remindersSent: 0,
       acknowledged: true,
       served: false,
+      ...waitingDefaults,
     };
     const { commands } = applyInput(waiting, ack("visit-10000", "staff-a"));
     expect(commands).toEqual([]);
@@ -435,6 +497,7 @@ describe("visit acknowledge guards", () => {
       remindersSent: 1,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     };
     const { state, commands } = runAll(waiting, [
       occ(true, 55_000, true),
@@ -456,6 +519,7 @@ describe("visit acknowledge guards", () => {
       remindersSent: 0,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     };
     const { commands } = applyInput(waiting, occ(true, 70_000, true));
     expect(commands).toEqual([
@@ -472,6 +536,7 @@ describe("visit acknowledge guards", () => {
       remindersSent: 0,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     };
     const { state, commands } = runAll(leaving, [occ(true, 55_000, true), tick(500_000)]);
     expect(commands).toEqual([
@@ -516,6 +581,7 @@ describe("visit acknowledge guards", () => {
       remindersSent: 0,
       acknowledged: false,
       served: true,
+      ...waitingDefaults,
     };
     const { state, commands } = runAll(leaving, [occ(true, 55_000), tick(65_000)]);
     expect(commands).toEqual([
@@ -533,6 +599,7 @@ describe("visit acknowledge guards", () => {
       remindersSent: 0,
       acknowledged: false,
       served: false,
+      ...waitingDefaults,
     };
     const { state, commands } = applyInput(leaving, occ(false, 105_000));
     expect(commands).toEqual([]);

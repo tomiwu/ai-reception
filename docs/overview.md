@@ -2,7 +2,7 @@
 
 ## What it does
 
-The service watches the guest zone at a hotel reception. It takes still frames from the existing camera and asks a cheap vision LLM if a person is in each zone. When a guest waits 10 seconds, it sends a Telegram message to the owner. It sends reminders until somebody taps "I am coming" or the guest leaves.
+The service watches the guest zone at a hotel reception. It takes still frames from the existing camera and asks a cheap vision LLM if a person is in each zone. When a guest waits 10 seconds, it sends a Telegram message to the owner. It sends reminders until somebody taps "I am coming" or the guest leaves. When no frame arrives for `CAMERA_STALE_SECONDS` (default 30) during an open visit, reminders pause and the wait message is edited once to "Camera not available." The visit stays open until zone occupancy says the guest left.
 
 ## Data flow
 

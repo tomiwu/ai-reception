@@ -14,6 +14,7 @@ const settings: VisitSettings = {
   emptyMs: 15_000,
   reminderMs: 60_000,
   maxReminders: 5,
+  cameraStaleMs: 30_000,
 };
 
 const collectCommands = (queue: Queue.Queue<Command>, count: number) =>
@@ -28,6 +29,7 @@ const machineOpts = (occupancy: Stream.Stream<Occupancy>) => ({
   settings,
   occupancy,
   acknowledges: Stream.empty,
+  camera: Stream.never,
 });
 describe("VisitMachine", () => {
   it.effect(
@@ -298,6 +300,40 @@ describe("VisitMachine", () => {
         const pending = yield* Queue.poll(commandQueue);
         yield* Fiber.interrupt(machine);
 
+        assert.strictEqual(Option.isNone(pending), true);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "pauses reminders while the camera is stale",
+    () =>
+      Effect.gen(function* () {
+        const commandQueue = yield* Queue.bounded<Command>(16);
+        const occupancy = Stream.fromIterable([occ(true, 0)]);
+        const camera = Stream.fromEffect(
+          Effect.sleep(Duration.millis(50_000)).pipe(
+            Effect.map(() => ({ _tag: "CameraStale" as const, at: 50_000 })),
+          ),
+        );
+
+        const machine = yield* Effect.forkDetach(
+          runVisitMachine({ ...machineOpts(occupancy), camera }, commandQueue),
+        );
+
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(10_000);
+        yield* Queue.take(commandQueue);
+        yield* TestClock.adjust(40_000);
+        const stale = yield* Queue.take(commandQueue);
+        yield* TestClock.adjust(60_000);
+        const pending = yield* Queue.poll(commandQueue);
+        yield* Fiber.interrupt(machine);
+
+        assert.deepStrictEqual(stale, {
+          _tag: "EditMessage",
+          visitId: "visit-10000",
+          kind: "camera_unavailable",
+        });
         assert.strictEqual(Option.isNone(pending), true);
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );

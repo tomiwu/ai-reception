@@ -5,11 +5,13 @@ import { Review } from "../notify/Review.ts";
 import type { TelegramError } from "../notify/TelegramClient.ts";
 import { ActiveVisit, Updates } from "../notify/Updates.ts";
 import type { NotifierEditKind } from "../notify/Visit.ts";
-import { commandStream, runVisitMachine } from "./VisitMachine.ts";
+import { type CameraSignal, commandStream, runVisitMachine } from "./VisitMachine.ts";
+import { type VisitNotifyGateSnapshot, VisitNotifyGate } from "./VisitNotifyGate.ts";
 
 export type ReceptionOptions = {
   readonly settings: VisitSettings;
   readonly occupancy: Stream.Stream<Occupancy>;
+  readonly camera: Stream.Stream<CameraSignal>;
 };
 
 const millisToSeconds = (millis: number): number => Math.max(0, Math.floor(millis / 1000));
@@ -25,6 +27,7 @@ const handleCommand = (
   command: Command,
   startedAtRef: Ref.Ref<Map<string, number>>,
   activeVisit: Ref.Ref<Option.Option<string>>,
+  notifyGate: Ref.Ref<VisitNotifyGateSnapshot>,
   waitMs: number,
 ) =>
   Effect.gen(function* () {
@@ -56,6 +59,16 @@ const handleCommand = (
     const visit = { visitId: command.visitId, startedAtMillis };
 
     if (command._tag === "SendReminder") {
+      const gate = yield* Ref.get(notifyGate);
+      const active = yield* Ref.get(activeVisit);
+      if (
+        !gate.sendReminders ||
+        gate.visitId !== command.visitId ||
+        Option.isNone(active) ||
+        active.value !== command.visitId
+      ) {
+        return;
+      }
       yield* runNotify(
         notifier.sendReminder(visit, command.n, millisToSeconds(command.waitedSeconds)),
       );
@@ -66,7 +79,11 @@ const handleCommand = (
     const editKind: NotifierEditKind =
       command.kind === "coming"
         ? { _tag: "Coming", name: command.by ?? "Staff", atMillis: now }
-        : { _tag: command.kind === "serving" ? "Serving" : "GuestLeft", waitedSeconds };
+        : command.kind === "serving"
+          ? { _tag: "Serving", waitedSeconds }
+          : command.kind === "camera_unavailable"
+            ? { _tag: "CameraUnavailable" }
+            : { _tag: "GuestLeft", waitedSeconds };
     yield* runNotify(notifier.edit(visit, editKind));
     if (command.kind === "left") {
       yield* Ref.set(activeVisit, Option.none());
@@ -80,17 +97,18 @@ const handleCommand = (
 
 export const runReception = (
   options: ReceptionOptions,
-): Effect.Effect<void, never, ActiveVisit | Notifier | Review | Updates> =>
+): Effect.Effect<void, never, ActiveVisit | Notifier | Review | Updates | VisitNotifyGate> =>
   Effect.gen(function* () {
     const commandQueue = yield* Queue.bounded<Command>(64);
     const updates = yield* Updates;
     const activeVisit = yield* ActiveVisit;
+    const notifyGate = yield* VisitNotifyGate;
     const startedAtRef = yield* Ref.make(new Map<string, number>());
 
     yield* updates.run.pipe(Effect.forkChild);
     yield* commandStream(commandQueue).pipe(
       Stream.runForEach((command) =>
-        handleCommand(command, startedAtRef, activeVisit, options.settings.waitMs),
+        handleCommand(command, startedAtRef, activeVisit, notifyGate, options.settings.waitMs),
       ),
       Effect.forkChild,
     );
@@ -105,6 +123,7 @@ export const runReception = (
             by: tap.from,
           })),
         ),
+        camera: options.camera,
       },
       commandQueue,
     );
