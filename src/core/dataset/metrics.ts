@@ -34,12 +34,15 @@ export const DEFAULT_THRESHOLDS: ReadonlyArray<number> = [0.5, 0.6, 0.7, 0.8, 0.
 
 const ratio = (part: number, whole: number): number => (whole === 0 ? 0 : part / whole);
 
+const manifestTruthClass = (row: ManifestRow): DatasetClass =>
+  row.class === "empty" || row.class === "person" ? row.class : personsToClass(row.persons);
+
 const humanTruth =
   (truth: TruthMode) =>
   (row: ManifestRow): DatasetClass | undefined =>
     row.labelSource === "human_explicit" ||
     (truth === "human" && row.labelSource === "human_implicit")
-      ? row.class
+      ? manifestTruthClass(row)
       : undefined;
 
 const llmPrediction = (row: ManifestRow): Prediction | undefined =>

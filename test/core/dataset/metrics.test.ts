@@ -56,6 +56,24 @@ describe("dataset metrics", () => {
     });
   });
 
+  it("maps count-class rows to empty and person from the persons column", () => {
+    const manifest = [
+      manifestRow({ path: "a", class: "0", persons: 0 }),
+      manifestRow({ path: "b", class: "1", persons: 1 }),
+      manifestRow({ path: "c", class: "2+", persons: 4 }),
+    ];
+    const predictions = [
+      { path: "a", class: "empty" as const, confidence: 0.8 },
+      { path: "b", class: "person" as const, confidence: 0.8 },
+      { path: "c", class: "empty" as const, confidence: 0.8 },
+    ];
+    expect(compareModelToTruth(manifest, predictions, "explicit")).toEqual([
+      { truth: "empty", pred: "empty", confidence: 0.8 },
+      { truth: "person", pred: "person", confidence: 0.8 },
+      { truth: "person", pred: "empty", confidence: 0.8 },
+    ]);
+  });
+
   it("uses only human_explicit as ground truth by default, and human_implicit with human", () => {
     const manifest = [
       manifestRow({ path: "a", labelSource: "human_explicit", persons: 1 }),

@@ -10,3 +10,4 @@ probe-out/
 .sandcastle/
 .cursor/
 .claude/
+training/output/

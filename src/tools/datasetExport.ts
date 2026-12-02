@@ -8,7 +8,12 @@ import { exportCropsForFrame } from "../core/dataset/frame.ts";
 import { formatManifestCsv } from "../core/dataset/manifestCsv.ts";
 import { DEFAULT_BLOCK_MS, DEFAULT_SPLIT_SEED } from "../core/dataset/split.ts";
 import { buildSummary } from "../core/dataset/summary.ts";
-import type { ExportCropInput, ExportSelection, ManifestRow } from "../core/dataset/types.ts";
+import type {
+  ExportClassScheme,
+  ExportCropInput,
+  ExportSelection,
+  ManifestRow,
+} from "../core/dataset/types.ts";
 import { utcDayKey, utcDayStart } from "../core/utcDay.ts";
 import type { Zone } from "../core/zones.ts";
 import { LabelStoreWriteError, labelStoreFs, readLabelDirectory } from "../label/LabelStore.ts";
@@ -18,6 +23,7 @@ export type ExportCliOptions = {
   readonly outDir: string;
   readonly seed: number;
   readonly blockMs: number;
+  readonly classScheme: ExportClassScheme;
   readonly selection: Omit<ExportSelection, "minConfidence">;
 };
 
@@ -73,7 +79,13 @@ export const runDatasetExport = (
     const crops = yield* readCrops(dataDir);
 
     const rows: Array<ManifestRow> = [];
-    for (const row of buildManifestRows(crops, selection, options.seed, options.blockMs)) {
+    for (const row of buildManifestRows(
+      crops,
+      selection,
+      options.seed,
+      options.blockMs,
+      options.classScheme,
+    )) {
       const source = join(
         dataDir,
         utcDayKey(row.at),
@@ -131,6 +143,11 @@ const integer = (text: string): number | undefined => {
   return text.trim().length > 0 && Number.isSafeInteger(value) ? value : undefined;
 };
 
+const COUNT_CLASS_ARG = "0,1,2+";
+
+const parseClassScheme = (text: string): ExportClassScheme | undefined =>
+  text.replace(/\s/g, "") === COUNT_CLASS_ARG ? "count" : undefined;
+
 // Gives the options, or the error text for a missing or bad argument.
 export const parseExportArgs = (args: ReadonlyArray<string>): ExportCliOptions | string => {
   const errors: Array<string> = [];
@@ -151,6 +168,11 @@ export const parseExportArgs = (args: ReadonlyArray<string>): ExportCliOptions |
   const seed = optional("--seed", integer) ?? DEFAULT_SPLIT_SEED;
   const blockMinutes = optional("--block-minutes", positive);
   const zones = optional("--zones", parseZones) ?? ALL_ZONES;
+  const classesText = readArg(args, "--classes");
+  const classScheme = classesText === undefined ? "binary" : parseClassScheme(classesText);
+  if (classesText !== undefined && classScheme === undefined) {
+    errors.push(`bad value for --classes: ${classesText}`);
+  }
   if (outDir === undefined || errors.length > 0) {
     return errors.join("\n");
   }
@@ -158,6 +180,7 @@ export const parseExportArgs = (args: ReadonlyArray<string>): ExportCliOptions |
     outDir,
     seed,
     blockMs: blockMinutes === undefined ? DEFAULT_BLOCK_MS : blockMinutes * 60_000,
+    classScheme: classScheme ?? "binary",
     selection: {
       zones,
       fromAt,
@@ -173,7 +196,7 @@ export const parseExportArgs = (args: ReadonlyArray<string>): ExportCliOptions |
 if (isDirectRun(import.meta.url)) {
   runTool(
     "dataset:export",
-    "dataset:export -- --out <dir> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--zones guest,staff] [--human-only] [--include-reused] [--include-implicit | --no-include-implicit] [--seed <int>] [--block-minutes <n>]",
+    "dataset:export -- --out <dir> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--zones guest,staff] [--classes 0,1,2+] [--human-only] [--include-reused] [--include-implicit | --no-include-implicit] [--seed <int>] [--block-minutes <n>]",
     parseExportArgs(process.argv.slice(2)),
     runDatasetExport,
   );
