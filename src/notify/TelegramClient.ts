@@ -4,7 +4,9 @@ import {
   Data,
   Duration,
   Effect,
+  Exit,
   Layer,
+  Option,
   Redacted,
   Ref,
   Schedule,
@@ -16,6 +18,8 @@ import { SettingsConfig } from "../config/Config.ts";
 
 const TELEGRAM_API_BASE = "https://api.telegram.org";
 const maxAttempts = 5;
+// Edits go to the wait message of the current visit, so a short list of recent messages is enough.
+const maxTrackedMessages = 100;
 
 export const InlineKeyboardMarkupSchema = Schema.Struct({
   inline_keyboard: Schema.Array(
@@ -52,7 +56,6 @@ const CallbackQuerySchema = Schema.Struct({
 });
 
 const IncomingMessageSchema = Schema.Struct({
-  message_id: Schema.Number,
   chat: Schema.Struct({
     id: Schema.Number,
   }),
@@ -86,6 +89,7 @@ const ResultBodySchema = Schema.Struct({
 
 type FailureBody = Schema.Schema.Type<typeof FailureBodySchema>;
 type CallbackQueryBody = Schema.Schema.Type<typeof CallbackQuerySchema>;
+type IncomingMessageBody = Schema.Schema.Type<typeof IncomingMessageSchema>;
 
 const decodeJsonText = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeFailureBody = Schema.decodeUnknownEffect(FailureBodySchema);
@@ -184,15 +188,15 @@ export type CallbackQuery = {
   readonly fromName?: string;
 };
 
-export type TelegramUnknownChatMessage = {
+export type IncomingMessage = {
   readonly chatId: number;
-  readonly fromFirstName: string;
+  readonly firstName?: string;
 };
 
 export type TelegramUpdate = {
   readonly updateId: number;
   readonly callbackQuery?: CallbackQuery;
-  readonly unknownChatMessage?: TelegramUnknownChatMessage;
+  readonly message?: IncomingMessage;
 };
 
 const tapFromName = (query: CallbackQueryBody): string | undefined => {
@@ -217,24 +221,19 @@ const callbackQueryFrom = (query: CallbackQueryBody): CallbackQuery => {
   };
 };
 
+const messageFrom = (message: IncomingMessageBody): IncomingMessage => {
+  const firstName = message.from?.first_name;
+  return { chatId: message.chat.id, ...(firstName === undefined ? {} : { firstName }) };
+};
+
 const toUpdate = (update: Schema.Schema.Type<typeof UpdateSchema>): TelegramUpdate => {
-  const query = update.callback_query;
-  if (query !== undefined) {
-    return { updateId: update.update_id, callbackQuery: callbackQueryFrom(query) };
+  if (update.callback_query !== undefined) {
+    return { updateId: update.update_id, callbackQuery: callbackQueryFrom(update.callback_query) };
   }
-  const message = update.message;
-  if (message === undefined) {
-    return { updateId: update.update_id };
+  if (update.message !== undefined) {
+    return { updateId: update.update_id, message: messageFrom(update.message) };
   }
-  const from = message.from;
-  const firstName = from?.first_name;
-  if (firstName === undefined) {
-    return { updateId: update.update_id };
-  }
-  return {
-    updateId: update.update_id,
-    unknownChatMessage: { chatId: message.chat.id, fromFirstName: firstName },
-  };
+  return { updateId: update.update_id };
 };
 
 export interface TelegramClientService {
@@ -263,6 +262,8 @@ export class TelegramClient extends Context.Service<TelegramClient, TelegramClie
 const methodUrl = (apiBase: string, token: string, method: string): string =>
   `${apiBase}/bot${token}/${method}`;
 
+type ChatMessage = { readonly chatId: number; readonly messageId: number };
+
 const logChatFailure = (error: TelegramError) =>
   Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`);
 
@@ -274,7 +275,10 @@ const makeTelegramClient = (
     const http = yield* HttpClient.HttpClient;
     const token = Redacted.value(settings.telegramBotToken);
     const chatIds = settings.telegramChatIds;
-    const messageIdsByMain = yield* Ref.make(new Map<number, ReadonlyMap<number, number>>());
+    // Main chat message id -> the same message in each chat, main chat first. Only recent messages.
+    const copiesByMainId = yield* Ref.make(
+      new Map<number, readonly [ChatMessage, ...Array<ChatMessage>]>(),
+    );
 
     const failureOf = (
       method: string,
@@ -397,121 +401,62 @@ const makeTelegramClient = (
     ): Record<string, string> =>
       replyMarkup === undefined ? {} : { reply_markup: JSON.stringify(replyMarkup) };
 
-    const recordMessageIds = (mainMessageId: number, byChat: ReadonlyMap<number, number>) =>
-      Ref.update(messageIdsByMain, (map) => {
-        const next = new Map(map);
-        next.set(mainMessageId, byChat);
-        return next;
+    // Do the call in each chat, main chat first.
+    // The caller gets the main chat result and logs its failure.
+    // A failure in another chat is logged here. It does not stop the other chats.
+    const inEveryChat = <T, A>(
+      targets: readonly [T, ...Array<T>],
+      call: (target: T) => Effect.Effect<A, TelegramError>,
+    ): Effect.Effect<{ readonly main: Exit.Exit<A, TelegramError>; readonly others: Array<A> }> =>
+      Effect.gen(function* () {
+        const [mainTarget, ...otherTargets] = targets;
+        const main = yield* Effect.exit(call(mainTarget));
+        const others = yield* Effect.forEach(otherTargets, (target) =>
+          call(target).pipe(Effect.tapError(logChatFailure), Effect.option),
+        );
+        return {
+          main,
+          others: others.flatMap((other) => (Option.isSome(other) ? [other.value] : [])),
+        };
       });
 
-    const targetsForMain = (
-      mainMessageId: number,
-    ): Effect.Effect<ReadonlyArray<{ readonly chatId: number; readonly messageId: number }>> =>
-      Ref.get(messageIdsByMain).pipe(
-        Effect.map((map) => {
-          const stored = map.get(mainMessageId);
-          if (stored !== undefined) {
-            return [...stored.entries()].map(([chatId, messageId]) => ({ chatId, messageId }));
-          }
-          const mainChatId = chatIds[0];
-          if (mainChatId === undefined) {
-            return [];
-          }
-          return [{ chatId: mainChatId, messageId: mainMessageId }];
-        }),
-      );
-
     const sendToAllChats = (
-      method: "sendMessage" | "sendPhoto",
-      runForChat: (chatId: number) => Effect.Effect<{ readonly message_id: number }, TelegramError>,
+      send: (chatId: number) => Effect.Effect<{ readonly message_id: number }, TelegramError>,
     ): Effect.Effect<{ readonly messageId: number }, TelegramError> =>
       Effect.gen(function* () {
-        const byChat = new Map<number, number>();
-        let mainMessageId: number | undefined;
-        let mainError: TelegramError | undefined;
-        for (const [index, chatId] of chatIds.entries()) {
-          const sent = yield* runForChat(chatId).pipe(
-            Effect.catchTag("TelegramError", (error) =>
-              logChatFailure(error).pipe(
-                Effect.as(
-                  index === 0 ? { kind: "mainFail" as const, error } : { kind: "other" as const },
-                ),
-              ),
-            ),
-          );
-          if (typeof sent === "object" && "kind" in sent) {
-            if (sent.kind === "mainFail") {
-              mainError = sent.error;
+        const { main, others } = yield* inEveryChat(chatIds, (chatId) =>
+          send(chatId).pipe(
+            Effect.map((message): ChatMessage => ({ chatId, messageId: message.message_id })),
+          ),
+        );
+        const sent = yield* main;
+        if (others.length > 0) {
+          yield* Ref.update(copiesByMainId, (map) => {
+            const next = new Map(map).set(sent.messageId, [sent, ...others]);
+            for (const oldId of [...next.keys()].slice(0, -maxTrackedMessages)) {
+              next.delete(oldId);
             }
-            continue;
-          }
-          byChat.set(chatId, sent.message_id);
-          if (index === 0) {
-            mainMessageId = sent.message_id;
-          }
+            return next;
+          });
         }
-        if (mainMessageId === undefined) {
-          return yield* Effect.fail(
-            mainError ??
-              new TelegramError({
-                method,
-                status: 0,
-                description: "No Telegram chat ids configured",
-              }),
-          );
-        }
-        if (byChat.size > 1) {
-          yield* recordMessageIds(mainMessageId, byChat);
-        }
-        return { messageId: mainMessageId };
+        return { messageId: sent.messageId };
       });
 
     const editInAllChats = (
-      method: "editMessageText" | "editMessageCaption",
       mainMessageId: number,
-      fields: { readonly text?: string; readonly caption?: string },
+      edit: (target: ChatMessage) => Effect.Effect<unknown, TelegramError>,
     ): Effect.Effect<void, TelegramError> =>
       Effect.gen(function* () {
-        const targets = yield* targetsForMain(mainMessageId);
-        let mainError: TelegramError | undefined;
-        for (const [index, target] of targets.entries()) {
-          const body =
-            method === "editMessageText"
-              ? {
-                  chat_id: target.chatId,
-                  message_id: target.messageId,
-                  text: fields.text ?? "",
-                }
-              : {
-                  chat_id: target.chatId,
-                  message_id: target.messageId,
-                  caption: fields.caption ?? "",
-                };
-          const edited = yield* callMethod(
-            method,
-            body,
-            Schema.decodeUnknownEffect(MessageSchema),
-          ).pipe(
-            Effect.catchTag("TelegramError", (error) =>
-              logChatFailure(error).pipe(
-                Effect.as(
-                  index === 0 ? { kind: "mainFail" as const, error } : { kind: "other" as const },
-                ),
-              ),
-            ),
-          );
-          if (typeof edited === "object" && "kind" in edited && edited.kind === "mainFail") {
-            mainError = edited.error;
-          }
-        }
-        if (mainError !== undefined) {
-          return yield* Effect.fail(mainError);
-        }
+        const copies = (yield* Ref.get(copiesByMainId)).get(mainMessageId) ?? [
+          { chatId: chatIds[0], messageId: mainMessageId },
+        ];
+        const { main } = yield* inEveryChat(copies, edit);
+        yield* main;
       });
 
     return {
       sendMessage: (input) =>
-        sendToAllChats("sendMessage", (chatId) =>
+        sendToAllChats((chatId) =>
           callMethod(
             "sendMessage",
             {
@@ -524,7 +469,7 @@ const makeTelegramClient = (
         ),
 
       sendPhoto: (input) =>
-        sendToAllChats("sendPhoto", (chatId) =>
+        sendToAllChats((chatId) =>
           callRequest(
             "sendPhoto",
             Effect.sync(() =>
@@ -545,10 +490,22 @@ const makeTelegramClient = (
         ),
 
       editMessageText: (input) =>
-        editInAllChats("editMessageText", input.messageId, { text: input.text }),
+        editInAllChats(input.messageId, (target) =>
+          callMethod(
+            "editMessageText",
+            { chat_id: target.chatId, message_id: target.messageId, text: input.text },
+            Schema.decodeUnknownEffect(MessageSchema),
+          ),
+        ),
 
       editMessageCaption: (input) =>
-        editInAllChats("editMessageCaption", input.messageId, { caption: input.caption }),
+        editInAllChats(input.messageId, (target) =>
+          callMethod(
+            "editMessageCaption",
+            { chat_id: target.chatId, message_id: target.messageId, caption: input.caption },
+            Schema.decodeUnknownEffect(MessageSchema),
+          ),
+        ),
 
       answerCallbackQuery: (input) =>
         callMethod(

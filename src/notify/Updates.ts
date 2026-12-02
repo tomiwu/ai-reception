@@ -39,7 +39,7 @@ type ParsedTap = {
 
 const parsedTap = (update: TelegramUpdate, chatIds: ReadonlySet<number>): ParsedTap | undefined => {
   const query = update.callbackQuery;
-  if (query === undefined || query.chatId === undefined || !chatIds.has(query.chatId)) {
+  if (query?.chatId === undefined || !chatIds.has(query.chatId)) {
     return undefined;
   }
   const visitId = parseAckVisitId(query.data);
@@ -62,9 +62,6 @@ const answerTap = (client: TelegramClientService, callbackQueryId: string, text?
     })
     .pipe(Effect.catchTag("TelegramError", logTelegramFailure));
 
-const logUnknownChat = (chatId: number, fromFirstName: string) =>
-  Effect.logInfo(`telegram_unknown_chat chat_id=${String(chatId)} first_name=${fromFirstName}`);
-
 const handleUpdate = (
   update: TelegramUpdate,
   chatIds: ReadonlySet<number>,
@@ -72,10 +69,14 @@ const handleUpdate = (
   client: TelegramClientService,
 ): Effect.Effect<ButtonTap | undefined> =>
   Effect.gen(function* () {
-    const unknown = update.unknownChatMessage;
-    if (unknown !== undefined) {
-      if (!chatIds.has(unknown.chatId)) {
-        yield* logUnknownChat(unknown.chatId, unknown.fromFirstName);
+    const message = update.message;
+    if (message !== undefined) {
+      if (!chatIds.has(message.chatId)) {
+        yield* Effect.logInfo({
+          event: "telegram_unknown_chat",
+          chatId: message.chatId,
+          firstName: message.firstName,
+        });
       }
       return undefined;
     }

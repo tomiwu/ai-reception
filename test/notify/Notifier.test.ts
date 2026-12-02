@@ -90,7 +90,7 @@ describe("Notifier", () => {
   it.effect("sendWait, sendReminder and edit go to every configured chat", () =>
     Effect.gen(function* () {
       const fake = yield* Effect.promise(() => startFakeTelegramServer());
-      const twoChats = { ...testSettings, telegramChatIds: [111111111, 222222222] };
+      const twoChats: Settings = { ...testSettings, telegramChatIds: [111111111, 222222222] };
       const settingsLayer = Layer.succeed(SettingsConfig, twoChats);
       const layers = NotifierLive.pipe(
         Layer.provide(

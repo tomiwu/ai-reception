@@ -362,21 +362,20 @@ describe("Updates", () => {
   );
 
   it.effect(
-    "logs telegram_unknown_chat for a message from an unknown chat",
+    "logs one telegram_unknown_chat line for a message from an unknown chat only",
     () =>
       Effect.gen(function* () {
         const scripts = yield* Ref.make<ReadonlyArray<ReadonlyArray<TelegramUpdate>>>([
           [
-            {
-              updateId: 7,
-              unknownChatMessage: { chatId: 333333333, fromFirstName: "Scout" },
-            },
+            { updateId: 7, message: { chatId: 333333333, firstName: "Scout" } },
+            { updateId: 8, message: { chatId: mainChatId, firstName: "Owner" } },
+            { updateId: 9, message: { chatId: -444 } },
           ],
         ]);
         const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
         const idleOffset = yield* Deferred.make<number | undefined>();
         const activeVisit = yield* Ref.make(Option.some("visit-1"));
-        const logs: Array<string> = [];
+        const logs: Array<unknown> = [];
         const client = scriptedClient(
           scripts,
           (offset) => Deferred.succeed(idleOffset, offset).pipe(Effect.asVoid),
@@ -392,21 +391,17 @@ describe("Updates", () => {
           Effect.provide(
             Logger.layer([
               Logger.make<unknown, void>((options) => {
-                logs.push(textOf(options.message));
+                logs.push(options.message);
               }),
             ]),
           ),
         );
 
-        assert.strictEqual(
-          logs.some(
-            (line) =>
-              line.includes("telegram_unknown_chat") &&
-              line.includes("333333333") &&
-              line.includes("Scout"),
-          ),
-          true,
-        );
+        assert.deepStrictEqual(logs, [
+          [{ event: "telegram_unknown_chat", chatId: 333333333, firstName: "Scout" }],
+          [{ event: "telegram_unknown_chat", chatId: -444, firstName: undefined }],
+        ]);
+        assert.strictEqual(yield* Deferred.await(idleOffset), 10);
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
 });

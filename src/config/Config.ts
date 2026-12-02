@@ -124,30 +124,19 @@ const settingsShape = {
     Schema.withDecodingDefaultType(Effect.succeed(5)),
   ),
   telegramBotToken: secret("telegramBotToken"),
-  telegramChatIds: Schema.NonEmptyString.pipe(
-    Schema.decodeTo(Schema.Array(anyInt), {
-      decode: SchemaGetter.transformEffect((text: string) =>
-        Effect.gen(function* () {
-          const segments = text
-            .split(",")
-            .map((part) => part.trim())
-            .filter((part) => part.length > 0);
-          if (segments.length === 0) {
-            return yield* Effect.fail(
-              new SchemaIssue.InvalidValue({ message: "Expected at least one Telegram chat id" }),
-            );
-          }
-          for (const segment of segments) {
-            yield* Schema.decodeUnknownEffect(anyInt)(segment).pipe(
-              Effect.mapError(
-                () => new SchemaIssue.InvalidValue({ message: "Expected a Telegram chat id" }),
-              ),
-            );
-          }
-          return segments;
-        }),
-      ),
-      encode: SchemaGetter.transform((segments: ReadonlyArray<string>) => segments.join(",")),
+  // A comma list of chat ids. The first id is the main chat.
+  telegramChatIds: Schema.String.pipe(
+    Schema.decodeTo(Schema.NonEmptyArray(anyInt), {
+      decode: SchemaGetter.transformEffect((text: string) => {
+        const [first, ...rest] = text
+          .split(",")
+          .map((part) => part.trim())
+          .filter((part) => part.length > 0);
+        return first === undefined
+          ? Effect.fail(new SchemaIssue.InvalidValue({ message: "Expected a Telegram chat id" }))
+          : Effect.succeed<readonly [string, ...Array<string>]>([first, ...rest]);
+      }),
+      encode: SchemaGetter.transform((parts: ReadonlyArray<string>) => parts.join(",")),
     }),
   ),
   tz: timeZoneName.pipe(

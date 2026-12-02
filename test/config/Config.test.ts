@@ -114,6 +114,32 @@ describe("loadSettings", () => {
     ),
   );
 
+  it.effect("trims spaces and skips empty parts in the Telegram chat id list", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_TELEGRAM_CHAT_ID`]: " 111111111 , ,-222222222,",
+    }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.telegramChatIds).toEqual([111111111, -222222222]);
+        }),
+      ),
+    ),
+  );
+
+  for (const value of [",", " , ", "111111111,abc", "111111111;222222222"]) {
+    it.effect(`rejects the Telegram chat id list "${value}"`, () =>
+      loadSettings({ ...validEnv, [`${PREFIX}_TELEGRAM_CHAT_ID`]: value }).pipe(
+        Effect.flip,
+        Effect.tap((err) =>
+          Effect.sync(() => {
+            expect(ConfigError.is(err) ? err.keys : []).toEqual([`${PREFIX}_TELEGRAM_CHAT_ID`]);
+          }),
+        ),
+      ),
+    );
+  }
+
   it.effect("reads explicit values, including a negative chat id", () =>
     loadSettings({
       ...validEnv,
