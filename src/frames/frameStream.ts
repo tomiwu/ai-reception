@@ -33,6 +33,7 @@ export const makeFrameStream = (
 ): Effect.Effect<
   {
     readonly stream: Stream.Stream<Frame, FrameSourceError>;
+    readonly status: Ref.Ref<FrameStreamStatus>;
   },
   never,
   FrameSource | FrameStreamStatusService
@@ -68,5 +69,5 @@ export const makeFrameStream = (
       Stream.repeat(Schedule.spaced(Duration.seconds(frameSeconds))),
     );
 
-    return { stream };
+    return { stream, status: frameStatus.ref };
   });

@@ -5,13 +5,19 @@ export type DatasetSplit = "train" | "val" | "test";
 
 export type DatasetClass = "empty" | "person";
 
+export type CountDatasetClass = "0" | "1" | "2+";
+
+export type ManifestClass = DatasetClass | CountDatasetClass;
+
+export type ExportClassScheme = "binary" | "count";
+
 export type AlertOutcome = "useful" | "missed";
 
 export type ManifestRow = {
   readonly path: string;
   readonly zone: Zone;
   readonly split: DatasetSplit;
-  readonly class: DatasetClass;
+  readonly class: ManifestClass;
   readonly persons: number;
   readonly labelSource: LabelSource;
   readonly llmPersons: number | "";

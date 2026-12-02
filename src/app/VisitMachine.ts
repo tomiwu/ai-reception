@@ -1,4 +1,4 @@
-import { Clock, Duration, Effect, Queue, Ref, Semaphore, Stream } from "effect";
+import { Clock, Duration, Effect, Option, Queue, Ref, Semaphore, Stream } from "effect";
 import {
   type Command,
   nextWakeUp,
@@ -8,16 +8,20 @@ import {
   type VisitSettings,
   type VisitState,
 } from "../core/visit.ts";
+import { VisitNotifyGate } from "./VisitNotifyGate.ts";
 
 export type AcknowledgeEvent = {
   readonly visitId: string;
   readonly by: string;
 };
 
+export type CameraSignal = { readonly _tag: "CameraStale" | "CameraOk"; readonly at: number };
+
 export type VisitMachineOptions = {
   readonly settings: VisitSettings;
   readonly occupancy: Stream.Stream<Occupancy>;
   readonly acknowledges: Stream.Stream<AcknowledgeEvent>;
+  readonly camera: Stream.Stream<CameraSignal>;
 };
 
 const occupancyInput = (occupancy: Occupancy): VisitInput => ({
@@ -38,7 +42,11 @@ export const runVisitMachine = (
   commandQueue: Queue.Enqueue<Command>,
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
-    const stateRef = yield* Ref.make<VisitState>({ _tag: "Idle" });
+    const notifyGate = yield* Effect.serviceOption(VisitNotifyGate);
+    const stateRef = yield* Option.match(notifyGate, {
+      onNone: () => Ref.make<VisitState>({ _tag: "Idle" }),
+      onSome: (gate) => Effect.succeed(gate),
+    });
     const wakeups = yield* Queue.unbounded<void>();
     const oneAtATime = yield* Semaphore.make(1);
     const apply = (input: VisitInput) =>
@@ -74,8 +82,11 @@ export const runVisitMachine = (
     );
 
     const inputs = Stream.merge(
-      options.occupancy.pipe(Stream.map(occupancyInput)),
-      options.acknowledges.pipe(Stream.map(acknowledgeInput)),
+      Stream.merge(
+        options.occupancy.pipe(Stream.map(occupancyInput)),
+        options.acknowledges.pipe(Stream.map(acknowledgeInput)),
+      ),
+      options.camera.pipe(Stream.map((signal): VisitInput => signal)),
     );
 
     yield* scheduler.pipe(Effect.forkChild);

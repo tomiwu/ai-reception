@@ -1,5 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
+  Clock,
+  Deferred,
   Duration,
   Effect,
   Fiber,
@@ -12,22 +14,26 @@ import {
   Stream,
 } from "effect";
 import { TestClock } from "effect/testing";
+import { cameraStatusStream } from "../../src/app/cameraStatus.ts";
 import { runReception } from "../../src/app/reception.ts";
+import { VisitNotifyGateLive } from "../../src/app/VisitNotifyGate.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import type { VisitSettings } from "../../src/core/visit.ts";
+import type { FrameStreamStatus } from "../../src/frames/frameStream.ts";
+import { editMessageText } from "../../src/notify/messages.ts";
 import { Notifier, type NotifierService } from "../../src/notify/Notifier.ts";
 import {
   NotifierTestLive,
   NotifierTestRecorder,
   type RecordedNotifierCall,
 } from "../../src/notify/NotifierTest.ts";
+import { Review, ReviewNoop } from "../../src/notify/Review.ts";
 import {
   TelegramClient,
-  TelegramError,
   type TelegramClientService,
+  TelegramError,
   type TelegramUpdate,
 } from "../../src/notify/TelegramClient.ts";
-import { Review, ReviewNoop } from "../../src/notify/Review.ts";
 import { ActiveVisit, UpdatesLive } from "../../src/notify/Updates.ts";
 
 const settings: VisitSettings = {
@@ -36,6 +42,8 @@ const settings: VisitSettings = {
   reminderMs: 60_000,
   maxReminders: 5,
 };
+
+const noCamera = Stream.never;
 
 const mainChatId = 111111111;
 
@@ -88,7 +96,7 @@ const updatesLayer = (
 const receptionLayer = (
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
-) => Layer.mergeAll(NotifierTestLive, updatesLayer(activeVisit, client));
+) => Layer.mergeAll(NotifierTestLive, VisitNotifyGateLive, updatesLayer(activeVisit, client));
 
 const blockingClient = (): TelegramClientService => ({
   sendMessage: () => Effect.succeed({ messageId: 1 }),
@@ -147,9 +155,14 @@ describe("reception", () => {
       const fiber = yield* runReception({
         settings,
         occupancy: Stream.fromIterable([{ guest: true, staff: false, at: 4_000 }]),
+        camera: noCamera,
       }).pipe(
         Effect.provide(
-          Layer.mergeAll(NotifierTestLive, updatesLayer(activeVisit, blockingClient(), review)),
+          Layer.mergeAll(
+            NotifierTestLive,
+            VisitNotifyGateLive,
+            updatesLayer(activeVisit, blockingClient(), review),
+          ),
         ),
         Effect.forkDetach,
       );
@@ -170,6 +183,7 @@ describe("reception", () => {
           const fiber = yield* runReception({
             settings,
             occupancy: Stream.fromIterable([{ guest: true, staff: false, at: 0 }]),
+            camera: noCamera,
           }).pipe(Effect.forkDetach);
 
           yield* Effect.yieldNow;
@@ -207,6 +221,7 @@ describe("reception", () => {
           const fiber = yield* runReception({
             settings,
             occupancy: guestAt(200_000),
+            camera: noCamera,
           }).pipe(Effect.forkDetach);
 
           yield* Effect.yieldNow;
@@ -273,6 +288,7 @@ describe("reception", () => {
           const fiber = yield* runReception({
             settings,
             occupancy: guestAt(200_000),
+            camera: noCamera,
           }).pipe(Effect.forkDetach);
 
           yield* Effect.yieldNow;
@@ -296,6 +312,7 @@ describe("reception", () => {
           Effect.provide(
             Layer.mergeAll(
               NotifierTestLive,
+              VisitNotifyGateLive,
               ReviewNoop,
               Layer.succeed(ActiveVisit, activeVisit),
               UpdatesLive.pipe(
@@ -310,6 +327,32 @@ describe("reception", () => {
 
         yield* Fiber.interrupt(fiber);
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect("does not send a reminder after the guest leaves", () =>
+    Effect.gen(function* () {
+      const activeVisit = yield* Ref.make(Option.none<string>());
+      const fiber = yield* Effect.gen(function* () {
+        const recorder = yield* NotifierTestRecorder;
+        const fiber = yield* runReception({
+          settings,
+          occupancy: guestAt(60_000),
+          camera: noCamera,
+        }).pipe(Effect.forkDetach);
+
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(10_000);
+        yield* TestClock.adjust(60_000);
+        yield* TestClock.adjust(60_000);
+        const calls = yield* recorder.calls;
+        assert.deepStrictEqual(reminderSeconds(calls), []);
+        const left = calls.find((call) => call._tag === "edit" && call.kind._tag === "GuestLeft");
+        assert(left !== undefined);
+        return fiber;
+      }).pipe(Effect.provide(receptionLayer(activeVisit, blockingClient())));
+
+      yield* Fiber.interrupt(fiber);
+    }),
   );
 
   it.effect(
@@ -353,6 +396,7 @@ describe("reception", () => {
           const fiber = yield* runReception({
             settings,
             occupancy: guestAt(200_000),
+            camera: noCamera,
           }).pipe(Effect.forkDetach);
 
           yield* Effect.yieldNow;
@@ -373,6 +417,7 @@ describe("reception", () => {
           Effect.provide(
             Layer.mergeAll(
               Layer.succeed(Notifier, flaky),
+              VisitNotifyGateLive,
               updatesLayer(activeVisit, blockingClient()),
             ),
           ),
@@ -390,6 +435,123 @@ describe("reception", () => {
           logs.some((line) => line.includes("editMessageText") && line.includes("Temporary error")),
           true,
         );
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect("drops a queued reminder after the visit has started to end", () =>
+    Effect.gen(function* () {
+      const activeVisit = yield* Ref.make(Option.none<string>());
+      const releaseWait = yield* Deferred.make<void>();
+      const calls = yield* Ref.make<ReadonlyArray<RecordedNotifierCall>>([]);
+      const record = (call: RecordedNotifierCall) =>
+        Ref.update(calls, (items) => [...items, call]).pipe(Effect.asVoid);
+      const notifier: NotifierService = {
+        sendWait: (visit) =>
+          Deferred.await(releaseWait).pipe(Effect.andThen(record({ _tag: "sendWait", visit }))),
+        sendReminder: (visit, reminderIndex, waitedSeconds) =>
+          record({ _tag: "sendReminder", visit, reminderIndex, waitedSeconds }),
+        edit: (visit, kind) => record({ _tag: "edit", visit, kind }),
+      };
+
+      const fiber = yield* runReception({
+        settings,
+        occupancy: guestAt(80_000),
+        camera: noCamera,
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(Notifier, notifier),
+            VisitNotifyGateLive,
+            updatesLayer(activeVisit, blockingClient()),
+          ),
+        ),
+        Effect.forkDetach,
+      );
+
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust(10_000);
+      yield* TestClock.adjust(60_000);
+      yield* TestClock.adjust(10_000);
+      yield* Deferred.succeed(releaseWait, undefined);
+      yield* Effect.yieldNow;
+      yield* TestClock.adjust(1);
+
+      let seen = yield* Ref.get(calls);
+      assert.strictEqual(
+        seen.some((call) => call._tag === "sendWait"),
+        true,
+      );
+      assert.deepStrictEqual(reminderSeconds(seen), []);
+
+      yield* TestClock.adjust(20_000);
+      seen = yield* Ref.get(calls);
+      assert.deepStrictEqual(reminderSeconds(seen), []);
+      const left = seen.find((call) => call._tag === "edit" && call.kind._tag === "GuestLeft");
+      assert(left !== undefined);
+      yield* Fiber.interrupt(fiber);
+    }),
+  );
+
+  it.effect(
+    "edits the wait message once when no frame arrives and does not catch up a reminder",
+    () =>
+      Effect.gen(function* () {
+        const activeVisit = yield* Ref.make(Option.none<string>());
+        const status = yield* Ref.make<FrameStreamStatus>({
+          status: "failing",
+          lastFrameAt: 0,
+          lastError: undefined,
+        });
+        const fiber = yield* Effect.gen(function* () {
+          const recorder = yield* NotifierTestRecorder;
+          const fiber = yield* runReception({
+            settings,
+            occupancy: Stream.fromIterable([{ guest: true, staff: false, at: 0 }]),
+            camera: cameraStatusStream(status, 30_000),
+          }).pipe(Effect.forkDetach);
+
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(10_000);
+          let calls = yield* recorder.calls;
+          assert.strictEqual(calls.filter((call) => call._tag === "sendWait").length, 1);
+          assert.deepStrictEqual(reminderSeconds(calls), []);
+
+          yield* TestClock.adjust(19_000);
+          calls = yield* recorder.calls;
+          assert.strictEqual(
+            calls.filter((call) => call._tag === "edit" && call.kind._tag === "CameraUnavailable")
+              .length,
+            0,
+          );
+
+          yield* TestClock.adjust(1_000);
+          yield* TestClock.adjust(60_000);
+          yield* TestClock.adjust(60_000);
+          calls = yield* recorder.calls;
+          const cameraEdits = calls.filter(
+            (call) => call._tag === "edit" && call.kind._tag === "CameraUnavailable",
+          );
+          assert.strictEqual(cameraEdits.length, 1);
+          const cameraEdit = cameraEdits[0];
+          if (cameraEdit?._tag === "edit") {
+            assert.strictEqual(editMessageText(cameraEdit.kind, "UTC"), "Camera not available.");
+          }
+          assert.deepStrictEqual(reminderSeconds(calls), []);
+
+          const now = yield* Clock.currentTimeMillis;
+          yield* Ref.set(status, { status: "ok", lastFrameAt: now, lastError: undefined });
+          yield* TestClock.adjust(20_000);
+          calls = yield* recorder.calls;
+          assert.deepStrictEqual(reminderSeconds(calls), []);
+          assert.strictEqual(
+            calls.filter((call) => call._tag === "edit" && call.kind._tag === "CameraUnavailable")
+              .length,
+            1,
+          );
+          return fiber;
+        }).pipe(Effect.provide(receptionLayer(activeVisit, blockingClient())));
+
+        yield* Fiber.interrupt(fiber);
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
 });

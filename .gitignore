@@ -17,3 +17,4 @@ coverage/
 .sandcastle/node_modules/
 /node_modules
 /oom
+training/output/

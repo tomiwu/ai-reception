@@ -20,7 +20,9 @@ export type VisitInput =
       readonly _tag: "Acknowledge";
       readonly visitId: string;
       readonly by: string;
-    };
+    }
+  | { readonly _tag: "CameraStale"; readonly at: number }
+  | { readonly _tag: "CameraOk"; readonly at: number };
 
 export type VisitState =
   | { readonly _tag: "Idle" }
@@ -33,6 +35,8 @@ export type VisitState =
       readonly remindersSent: number;
       readonly acknowledged: boolean;
       readonly served: boolean;
+      readonly cameraStale: boolean;
+      readonly reminderNotBefore: number | undefined;
     }
   | {
       readonly _tag: "Leaving";
@@ -42,6 +46,8 @@ export type VisitState =
       readonly remindersSent: number;
       readonly acknowledged: boolean;
       readonly served: boolean;
+      readonly cameraStale: boolean;
+      readonly reminderNotBefore: number | undefined;
     };
 
 export type Command =
@@ -59,7 +65,7 @@ export type Command =
   | {
       readonly _tag: "EditMessage";
       readonly visitId: string;
-      readonly kind: "coming" | "left" | "serving";
+      readonly kind: "coming" | "left" | "serving" | "camera_unavailable";
       readonly by?: string;
       readonly waitedSeconds?: number;
     };
@@ -70,6 +76,7 @@ export type StepResult = {
 };
 
 type OpenVisit = Extract<VisitState, { readonly _tag: "Waiting" | "Leaving" }>;
+type WaitingVisit = Extract<VisitState, { readonly _tag: "Waiting" }>;
 
 const stay = (state: VisitState): StepResult => ({ state, commands: [] });
 
@@ -87,32 +94,48 @@ const beginWaiting = (startedAt: number): VisitState => ({
   remindersSent: 0,
   acknowledged: false,
   served: false,
+  cameraStale: false,
+  reminderNotBefore: undefined,
 });
 
-const resumeWaiting = (state: OpenVisit): OpenVisit => ({
+const resumeWaiting = (state: OpenVisit): WaitingVisit => ({
   _tag: "Waiting",
   visitId: state.visitId,
   startedAt: state.startedAt,
   remindersSent: state.remindersSent,
   acknowledged: state.acknowledged,
   served: state.served,
+  cameraStale: state.cameraStale,
+  reminderNotBefore: state.reminderNotBefore,
 });
 
-const nextReminderAt = (settings: VisitSettings, state: OpenVisit): number | undefined => {
-  if (state.acknowledged || state.served || state.remindersSent >= settings.maxReminders) {
+export const acceptsReminder = (state: VisitState, visitId: string): boolean =>
+  state._tag === "Waiting" &&
+  state.visitId === visitId &&
+  !state.acknowledged &&
+  !state.served &&
+  !state.cameraStale;
+
+const nextReminderAt = (settings: VisitSettings, state: WaitingVisit): number | undefined => {
+  if (!acceptsReminder(state, state.visitId) || state.remindersSent >= settings.maxReminders) {
     return undefined;
+  }
+  if (state.reminderNotBefore !== undefined) {
+    return state.reminderNotBefore;
   }
   return state.startedAt + (state.remindersSent + 1) * settings.reminderMs;
 };
 
-const withReminder = (settings: VisitSettings, state: OpenVisit, now: number): StepResult => {
+const withReminder = (settings: VisitSettings, state: WaitingVisit, now: number): StepResult => {
   const dueAt = nextReminderAt(settings, state);
   if (dueAt === undefined || now < dueAt) {
     return stay(state);
   }
   const n = state.remindersSent + 1;
+  const reminderNotBefore =
+    state.reminderNotBefore === undefined ? undefined : now + settings.reminderMs;
   return {
-    state: { ...state, remindersSent: n },
+    state: { ...state, remindersSent: n, reminderNotBefore },
     commands: [
       {
         _tag: "SendReminder",
@@ -194,15 +217,7 @@ const onEmpty = (state: VisitState, at: number): StepResult => {
     case "Present":
       return stay({ _tag: "Idle" });
     case "Waiting":
-      return stay({
-        _tag: "Leaving",
-        visitId: state.visitId,
-        startedAt: state.startedAt,
-        emptySince: at,
-        remindersSent: state.remindersSent,
-        acknowledged: state.acknowledged,
-        served: state.served,
-      });
+      return stay({ ...state, _tag: "Leaving", emptySince: at });
     case "Leaving":
       return stay(state);
   }
@@ -218,7 +233,7 @@ const onTick = (settings: VisitSettings, state: VisitState, now: number): StepRe
       return withReminder(settings, state, now);
     case "Leaving": {
       if (now - state.emptySince < settings.emptyMs) {
-        return withReminder(settings, state, now);
+        return stay(state);
       }
       return {
         state: { _tag: "Idle" },
@@ -226,6 +241,29 @@ const onTick = (settings: VisitSettings, state: VisitState, now: number): StepRe
       };
     }
   }
+};
+
+const onCameraStale = (state: VisitState): StepResult => {
+  if ((state._tag !== "Waiting" && state._tag !== "Leaving") || state.cameraStale) {
+    return stay(state);
+  }
+  return {
+    state: { ...state, cameraStale: true },
+    commands: [{ _tag: "EditMessage", visitId: state.visitId, kind: "camera_unavailable" }],
+  };
+};
+
+const onCameraOk = (settings: VisitSettings, state: VisitState, at: number): StepResult => {
+  if ((state._tag !== "Waiting" && state._tag !== "Leaving") || !state.cameraStale) {
+    return stay(state);
+  }
+  const scheduled = state.startedAt + (state.remindersSent + 1) * settings.reminderMs;
+  const reminderNotBefore = at >= scheduled ? at + settings.reminderMs : undefined;
+  return stay({
+    ...state,
+    cameraStale: false,
+    reminderNotBefore,
+  });
 };
 
 const onAcknowledge = (state: VisitState, visitId: string, by: string): StepResult => {
@@ -251,6 +289,10 @@ export const step = (settings: VisitSettings, state: VisitState, input: VisitInp
       return onTick(settings, state, input.now);
     case "Acknowledge":
       return onAcknowledge(state, input.visitId, input.by);
+    case "CameraStale":
+      return onCameraStale(state);
+    case "CameraOk":
+      return onCameraOk(settings, state, input.at);
   }
 };
 
@@ -262,10 +304,7 @@ export const nextWakeUp = (settings: VisitSettings, state: VisitState): number |
       return state.waitingSince === undefined ? undefined : state.waitingSince + settings.waitMs;
     case "Waiting":
       return nextReminderAt(settings, state);
-    case "Leaving": {
-      const endAt = state.emptySince + settings.emptyMs;
-      const reminderAt = nextReminderAt(settings, state);
-      return reminderAt === undefined ? endAt : Math.min(endAt, reminderAt);
-    }
+    case "Leaving":
+      return state.emptySince + settings.emptyMs;
   }
 };

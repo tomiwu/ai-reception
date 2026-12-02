@@ -25,6 +25,7 @@ describe("notify messages", () => {
     expect(editMessageText({ _tag: "GuestLeft", waitedSeconds: 65 }, "UTC")).toBe(
       "Guest left (waited 1 min 5 s).",
     );
+    expect(editMessageText({ _tag: "CameraUnavailable" }, "UTC")).toBe("Camera not available.");
     expect(editMessageText({ _tag: "Serving", waitedSeconds: 45 }, "UTC")).toBe(
       "Serving (waited 45 s).",
     );

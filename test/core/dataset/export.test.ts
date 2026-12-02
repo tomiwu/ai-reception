@@ -109,6 +109,22 @@ describe("alert outcome from feedback.jsonl", () => {
 });
 
 describe("dataset export rows", () => {
+  it("maps persons to count classes when the scheme is count", () => {
+    const rows = buildManifestRows(
+      [
+        crop({ at: 600_000, labelSource: "human_explicit", mergedPersons: 0 }),
+        crop({ at: 660_000, labelSource: "llm", mergedPersons: 1, llmConfidence: 0.9 }),
+        crop({ at: 720_000, labelSource: "llm", mergedPersons: 3, llmConfidence: 0.95 }),
+      ],
+      baseSelection(),
+      1,
+      60_000,
+      "count",
+    );
+    expect(rows.map((row) => row.class)).toEqual(["0", "1", "2+"]);
+    expect(rows[2]?.path).toMatch(/\/2\+\//);
+  });
+
   it("uses human_explicit over llm persons in the manifest", () => {
     const rows = buildManifestRows(
       [crop({ at: 600_000, labelSource: "human_explicit", mergedPersons: 0, llmPersons: 2 })],
