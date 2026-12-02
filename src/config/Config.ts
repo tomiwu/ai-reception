@@ -266,6 +266,10 @@ export const SettingsSchema = Schema.Struct(settingsShape);
 
 export type Settings = Schema.Schema.Type<typeof SettingsSchema>;
 
+// `on` stays in shadow until the switch issue. Missing mode is off.
+export const usesLocalShadow = (mode: Settings["localMode"]): boolean =>
+  mode === "shadow" || mode === "on";
+
 const fieldSuffix = {
   dahuaUrl: "DAHUA_URL",
   dahuaUser: "DAHUA_USER",

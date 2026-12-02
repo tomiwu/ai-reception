@@ -1,10 +1,9 @@
 import type { CountDatasetClass } from "./dataset/types.ts";
-import { countClassOf, labelOf, onePlus, RECEPTION_STATE_ORDER } from "./shadowRecord.ts";
-import type { ShadowRecord, ShadowZoneSnapshot } from "./shadowRecord.ts";
+import { mergeZoneLabels } from "./labelMerge.ts";
 import type { ReceptionState } from "./receptionState.ts";
+import type { ShadowRecord, ShadowRecordView, ShadowZoneSnapshot } from "./shadowRecord.ts";
+import { countClassOf, labelOf, onePlus, RECEPTION_STATE_ORDER } from "./shadowRecord.ts";
 import type { Zone } from "./zones.ts";
-
-const COUNT_CLASSES: ReadonlyArray<CountDatasetClass> = ["0", "1", "2+"];
 
 export type TripleConfusion = {
   readonly matrix: Readonly<Record<CountDatasetClass, Readonly<Record<CountDatasetClass, number>>>>;
@@ -32,26 +31,11 @@ export type ShadowReport = {
 
 const ratio = (part: number, whole: number): number => (whole === 0 ? 0 : part / whole);
 
-const emptyConfusion = (): TripleConfusion => {
-  const matrix = Object.fromEntries(
-    COUNT_CLASSES.map((row) => [row, Object.fromEntries(COUNT_CLASSES.map((col) => [col, 0]))]),
-  ) as TripleConfusion["matrix"];
-  return { matrix };
-};
-
-const bumpConfusion = (
-  confusion: TripleConfusion,
-  truth: CountDatasetClass,
-  pred: CountDatasetClass,
-) => {
-  const row = confusion.matrix[truth];
-  if (row !== undefined) {
-    const cell = row[pred];
-    if (cell !== undefined) {
-      (row as { [k: string]: number })[pred] = cell + 1;
-    }
-  }
-};
+const emptyMatrix = () => ({
+  "0": { "0": 0, "1": 0, "2+": 0 },
+  "1": { "0": 0, "1": 0, "2+": 0 },
+  "2+": { "0": 0, "1": 0, "2+": 0 },
+});
 
 const metricsForPairs = (
   pairs: ReadonlyArray<{ readonly llm: ShadowZoneSnapshot; readonly local: ShadowZoneSnapshot }>,
@@ -60,12 +44,14 @@ const metricsForPairs = (
   let tp = 0;
   let fp = 0;
   let fn = 0;
-  const confusion = emptyConfusion();
+  const matrix = emptyMatrix();
   for (const { llm, local } of pairs) {
-    if (countClassOf(llm.persons) === countClassOf(local.persons)) {
+    const truth = countClassOf(llm.persons);
+    const pred = countClassOf(local.persons);
+    if (truth === pred) {
       agree += 1;
     }
-    bumpConfusion(confusion, countClassOf(llm.persons), countClassOf(local.persons));
+    matrix[truth][pred] += 1;
     const llmPlus = onePlus(llm.persons);
     const localPlus = onePlus(local.persons);
     if (llmPlus) {
@@ -87,7 +73,7 @@ const metricsForPairs = (
     precision1Plus: precision,
     recall1Plus: recall,
     f11Plus: ratio(2 * precision * recall, precision + recall),
-    confusion,
+    confusion: { matrix },
   };
 };
 
@@ -105,16 +91,39 @@ const zonePairs = (
     return llm === undefined || local === undefined ? [] : [{ llm, local }];
   });
 
-const guestWaitingOccupiedRecall = (records: ReadonlyArray<ShadowRecord>): number => {
+// Human review wins over the LLM when a guest label exists for the frame.
+const guestTruthPersons = (record: ShadowRecordView): number | undefined => {
+  const llm = labelOf(record.llm, "guest");
+  const human = (record.human ?? []).filter((label) => label.zone === "guest");
+  if (human.length === 0) {
+    return llm?.persons;
+  }
+  const llmLabels =
+    llm === undefined
+      ? []
+      : [
+          {
+            zone: "guest" as const,
+            persons: llm.persons,
+            confidence: llm.confidence,
+            model: llm.model,
+            reused: llm.reused === true,
+            at: record.at,
+          },
+        ];
+  return mergeZoneLabels(llmLabels, human).find((label) => label.zone === "guest")?.persons;
+};
+
+const guestWaitingOccupiedRecall = (records: ReadonlyArray<ShadowRecordView>): number => {
   let tp = 0;
   let fn = 0;
   for (const record of records) {
     if (record.receptionState !== "GUEST_WAITING") {
       continue;
     }
-    const llm = labelOf(record.llm, "guest");
+    const persons = guestTruthPersons(record);
     const local = labelOf(record.local ?? [], "guest");
-    if (llm === undefined || local === undefined || !onePlus(llm.persons)) {
+    if (persons === undefined || local === undefined || !onePlus(persons)) {
       continue;
     }
     if (onePlus(local.persons)) {
@@ -126,7 +135,7 @@ const guestWaitingOccupiedRecall = (records: ReadonlyArray<ShadowRecord>): numbe
   return ratio(tp, tp + fn);
 };
 
-export const buildShadowReport = (records: ReadonlyArray<ShadowRecord>): ShadowReport => {
+export const buildShadowReport = (records: ReadonlyArray<ShadowRecordView>): ShadowReport => {
   const zones: ReadonlyArray<Zone> = ["guest", "staff"];
   const states = RECEPTION_STATE_ORDER.map((state) => {
     const byZone: Partial<Record<Zone, ShadowZoneMetrics>> = {};

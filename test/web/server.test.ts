@@ -1,4 +1,7 @@
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer, get as httpGet } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { NodeHttpServer } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -18,6 +21,7 @@ import {
   ReceptionStateServiceLive,
 } from "../../src/app/ReceptionStateService.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import { utcDayKey } from "../../src/core/utcDay.ts";
 import { type FrameSource, HttpStatus } from "../../src/frames/FrameSource.ts";
 import { type FrameScript, FrameSourceTest } from "../../src/frames/FrameSourceTest.ts";
 import {
@@ -108,8 +112,13 @@ const fetchJson = (url: string) =>
     };
   });
 
-const serverLayer = (frames: ReadonlyArray<FrameScript>, labels: ReadonlyArray<LabelScriptEntry>) =>
-  HttpRouter.serve(DashboardRoutes, { disableLogger: true, disableListenLog: true }).pipe(
+const serverLayer = (
+  frames: ReadonlyArray<FrameScript>,
+  labels: ReadonlyArray<LabelScriptEntry>,
+  dataDir?: string,
+) => {
+  const serviceSettings = dataDir === undefined ? settings : { ...settings, dataDir };
+  return HttpRouter.serve(DashboardRoutes, { disableLogger: true, disableListenLog: true }).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         ReceptionStateServiceLive({
@@ -121,17 +130,18 @@ const serverLayer = (frames: ReadonlyArray<FrameScript>, labels: ReadonlyArray<L
         makeGatedLabeler().pipe(
           Layer.provide(
             Layer.mergeAll(
-              Layer.succeed(SettingsConfig, settings),
+              Layer.succeed(SettingsConfig, serviceSettings),
               LabelerTest(labels),
               PersonDetectorTest([]),
             ),
           ),
         ),
-        Layer.succeed(SettingsConfig, settings),
+        Layer.succeed(SettingsConfig, serviceSettings),
       ),
     ),
     Layer.provideMerge(NodeHttpServer.layer(createServer, { port: 0, host: "127.0.0.1" })),
   );
+};
 
 const withServer = (
   frames: ReadonlyArray<FrameScript>,
@@ -143,10 +153,11 @@ const withServer = (
     unknown,
     ReceptionStateService | FrameStreamStatusService | GatedLabeler | FrameSource | Scope.Scope
   >,
+  dataDir?: string,
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const context = yield* Layer.build(serverLayer(frames, labels));
+      const context = yield* Layer.build(serverLayer(frames, labels, dataDir));
       const origin = HttpServer.formatAddress(Context.get(context, HttpServer.HttpServer).address);
       yield* run(origin).pipe(Effect.provide(context));
     }),
@@ -332,6 +343,44 @@ describe("dashboard HTTP server", () => {
           }),
       ),
     10_000,
+  );
+
+  it.live("GET /api/model-report returns the current day shadow JSON", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "model-report-api-")));
+      const day = utcDayKey(Date.now());
+      const line = {
+        frameId: "1",
+        at: Date.now(),
+        receptionState: "GUEST_WAITING",
+        llm: [{ zone: "guest", persons: 1, confidence: 0.9, model: "llm", reused: false }],
+        local: [{ zone: "guest", persons: 1, confidence: 0.8, model: "local" }],
+        agree: { guest: true },
+        periodicSample: false,
+        personFilterSkip: false,
+      };
+      yield* Effect.promise(async () => {
+        await mkdir(join(dataDir, day), { recursive: true });
+        await writeFile(join(dataDir, day, "shadow.jsonl"), `${JSON.stringify(line)}\n`);
+      });
+      yield* withServer(
+        [{ jpeg: tinyJpeg, at: 0 }],
+        [[label(0, 0)]],
+        (origin) =>
+          Effect.gen(function* () {
+            const report = yield* fetchJson(`${origin}/api/model-report`);
+            expect(report.status).toBe(200);
+            expect(report.contentType).toContain("application/json");
+            expect(report.text).toContain('"frames":1');
+            expect(report.text.indexOf("GUEST_WAITING")).toBeLessThan(report.text.indexOf("EMPTY"));
+            expect(report.text).toContain('"matrix"');
+            expect(report.text).not.toContain("example-gemini-key");
+            expect(report.text).not.toContain("example-password");
+            expect(report.text).not.toContain("123456:example-token");
+          }),
+        dataDir,
+      );
+    }),
   );
 
   it.live("reports a failing labeler and the LLM call count", () =>

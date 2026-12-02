@@ -547,6 +547,19 @@ describe("loadSettings", () => {
     ),
   );
 
+  it.effect("accepts LOCAL_MODE on", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_LOCAL_MODE`]: "on",
+    }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.localMode).toBe("on");
+        }),
+      ),
+    ),
+  );
+
   it.effect("defaults LOCAL_MODE to off when the key is missing", () =>
     loadSettings({ ...validEnv }).pipe(
       Effect.tap((settings) =>

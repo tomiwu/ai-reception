@@ -1,7 +1,8 @@
 import { Schema } from "effect";
-import type { ReceptionState } from "./receptionState.ts";
 import { personsToCountClass } from "./dataset/class.ts";
 import type { CountDatasetClass } from "./dataset/types.ts";
+import type { HumanStoredLabel } from "./labelMerge.ts";
+import type { ReceptionState } from "./receptionState.ts";
 import type { Zone } from "./zones.ts";
 
 export const ShadowZoneSnapshotSchema = Schema.Struct({
@@ -29,6 +30,11 @@ export const ShadowRecordSchema = Schema.Struct({
 });
 
 export type ShadowRecord = Schema.Schema.Type<typeof ShadowRecordSchema>;
+
+// Human labels are not in the jsonl line. The report reader attaches them.
+export type ShadowRecordView = ShadowRecord & {
+  readonly human?: ReadonlyArray<HumanStoredLabel>;
+};
 
 export const countClassOf = (persons: number): CountDatasetClass => personsToCountClass(persons);
 

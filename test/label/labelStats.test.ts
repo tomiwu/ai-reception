@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "@effect/vitest";
@@ -195,6 +195,44 @@ describe("printLabelStats", () => {
       expect(output).toContain("skip_empty_frames 1");
       expect(output).toContain("periodic_samples 1");
     }),
+  );
+});
+
+describe("label-stats shadow summary", () => {
+  it.effect("prints shadow frames, agreement and GUEST_WAITING recall", () =>
+    Effect.gen(function* () {
+      const dir = yield* Effect.acquireRelease(
+        Effect.promise(() => mkdtemp(join(tmpdir(), "label-stats-shadow-"))),
+        (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
+      );
+      const dayDir = join(dir, "2026-12-02");
+      const line = {
+        frameId: "1",
+        at: 1,
+        receptionState: "GUEST_WAITING",
+        llm: [{ zone: "guest", persons: 1, confidence: 0.9, model: "llm", reused: false }],
+        local: [{ zone: "guest", persons: 1, confidence: 0.8, model: "local" }],
+        agree: { guest: true },
+        periodicSample: false,
+        personFilterSkip: false,
+      };
+      yield* Effect.promise(async () => {
+        await mkdir(dayDir, { recursive: true });
+        await writeFile(join(dayDir, "shadow.jsonl"), `${JSON.stringify(line)}\n`);
+      });
+      const output = yield* Effect.gen(function* () {
+        yield* printLabelStats;
+        return (yield* TestConsole.logLines).join("\n");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(TestConsole.layer, Layer.succeed(SettingsConfig, settings(dir))),
+        ),
+      );
+      expect(output).toContain(
+        "shadow_frames 1 shadow_agreement_rate 1.0000 guest_waiting_guest_recall_1+ 1.0000",
+      );
+      expect(output).not.toContain("example-gemini-key");
+    }).pipe(Effect.provide(TestConsole.layer)),
   );
 });
 

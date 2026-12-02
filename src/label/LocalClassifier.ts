@@ -1,6 +1,6 @@
 import { access, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Clock, Context, Data, Effect, Layer, Ref, Schema } from "effect";
+import { Context, Data, Effect, Layer, Ref, Schema } from "effect";
 import type { InferenceSession } from "onnxruntime-node";
 import sharp from "sharp";
 import { SettingsConfig } from "../config/Config.ts";
@@ -37,6 +37,8 @@ type ZoneModels = {
 
 export class LocalClassifierError extends Data.TaggedError("LocalClassifierError")<{
   readonly reason: string;
+  // True when this failure was already logged. The frame loop must not log it again.
+  readonly logged?: boolean;
 }> {}
 
 export class LocalClassifier extends Context.Service<
@@ -49,7 +51,10 @@ export class LocalClassifier extends Context.Service<
   }
 >()("LocalClassifier") {}
 
-const classifierError = (reason: string) => new LocalClassifierError({ reason });
+const classifierError = (reason: string, logged = false) =>
+  logged
+    ? new LocalClassifierError({ reason, logged: true })
+    : new LocalClassifierError({ reason });
 
 const errorFrom = (fallback: string) => (error: unknown) =>
   classifierError(error instanceof Error ? error.message : fallback);
@@ -64,7 +69,8 @@ const readMetadata = (dir: string) =>
   Effect.tryPromise({
     try: async () => {
       const text = await readFile(join(dir, "metadata.json"), "utf8");
-      return JSON.parse(text) as unknown;
+      const parsed: unknown = JSON.parse(text);
+      return parsed;
     },
     catch: errorFrom("metadata_read_failed"),
   }).pipe(
@@ -179,72 +185,34 @@ export const makeLocalClassifier = () =>
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
       const modelRef = yield* Ref.make<ZoneModels | undefined>(undefined);
-      const skipLogged = yield* Ref.make(false);
-      const unavailable = yield* Ref.make(false);
-      const errorLogged = yield* Ref.make<number | undefined>(undefined);
-      const WARN_INTERVAL_MS = 60_000;
-
-      const active = settings.localMode === "shadow" || settings.localMode === "on";
+      const skipped = yield* Ref.make(false);
       const modelDir = settings.localModelDir;
 
-      const warnOnce = (now: number, message: Record<string, string>) =>
-        Ref.modify(errorLogged, (last): readonly [boolean, number | undefined] => {
-          const due = last === undefined || now - last >= WARN_INTERVAL_MS;
-          return [due, due ? now : last];
-        }).pipe(Effect.flatMap((due) => (due ? Effect.logWarning(message) : Effect.void)));
-
-      const models = (now: number) =>
+      // Missing model files: log once, then skip later frames.
+      const skip = (reason: string) =>
         Effect.gen(function* () {
-          if (!active) {
-            return yield* Effect.fail(classifierError("local_mode_off"));
+          const already = yield* Ref.getAndSet(skipped, true);
+          if (!already) {
+            yield* Effect.logWarning({ event: "local_classifier_skipped", reason });
           }
-          if (yield* Ref.get(unavailable)) {
-            return yield* Effect.fail(classifierError("local_classifier_unavailable"));
-          }
-          if (modelDir === undefined) {
-            if (!(yield* Ref.getAndSet(skipLogged, true))) {
-              yield* Effect.logWarning({
-                event: "local_classifier_skipped",
-                reason: "model_dir_missing",
-              });
-            }
-            yield* Ref.set(unavailable, true);
-            return yield* Effect.fail(classifierError("local_model_dir_missing"));
-          }
-          const cached = yield* Ref.get(modelRef);
-          if (cached !== undefined) {
-            return cached;
-          }
-          return yield* loadModels(modelDir).pipe(
-            Effect.tap((value) => Ref.set(modelRef, value)),
-            Effect.tapError(() =>
-              Ref.getAndSet(skipLogged, true).pipe(
-                Effect.flatMap((first) =>
-                  Effect.gen(function* () {
-                    yield* Ref.set(unavailable, true);
-                    if (first) {
-                      yield* Effect.logWarning({
-                        event: "local_classifier_skipped",
-                        reason: "model_load_failed",
-                      });
-                    }
-                  }),
-                ),
-              ),
-            ),
-          );
-        }).pipe(
-          Effect.catchTag("LocalClassifierError", (error) =>
-            warnOnce(now, { event: "local_classifier_failed", reason: error.reason }).pipe(
-              Effect.andThen(Effect.fail(error)),
-            ),
-          ),
-        );
+          return yield* Effect.fail(classifierError(reason, true));
+        });
 
       const label = (crops: ReadonlyArray<ZoneCrop>) =>
         Effect.gen(function* () {
-          const now = yield* Clock.currentTimeMillis;
-          const loaded = yield* models(now);
+          if (yield* Ref.get(skipped)) {
+            return yield* Effect.fail(classifierError("local_classifier_unavailable", true));
+          }
+          let loaded = yield* Ref.get(modelRef);
+          if (loaded === undefined) {
+            if (modelDir === undefined) {
+              return yield* skip("model_dir_missing");
+            }
+            loaded = yield* loadModels(modelDir).pipe(
+              Effect.tap((value) => Ref.set(modelRef, value)),
+              Effect.catchTag("LocalClassifierError", (error) => skip(error.reason)),
+            );
+          }
           const labels: Array<ZoneLabel> = [];
           for (const crop of crops) {
             labels.push(yield* predictZone(loaded, crop.zone, crop));

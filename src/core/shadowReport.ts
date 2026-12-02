@@ -2,12 +2,25 @@ import { Schema } from "effect";
 import type { ShadowReport, ShadowZoneMetrics } from "./shadowMetrics.ts";
 import { RECEPTION_STATE_ORDER } from "./shadowRecord.ts";
 
+const CountCells = Schema.Struct({
+  "0": Schema.Int,
+  "1": Schema.Int,
+  "2+": Schema.Int,
+});
+
 const ShadowZoneMetricsSchema = Schema.Struct({
   count: Schema.Int,
   agreementRate: Schema.Finite,
   precision1Plus: Schema.Finite,
   recall1Plus: Schema.Finite,
   f11Plus: Schema.Finite,
+  confusion: Schema.Struct({
+    matrix: Schema.Struct({
+      "0": CountCells,
+      "1": CountCells,
+      "2+": CountCells,
+    }),
+  }),
 });
 
 export const ModelReportSchema = Schema.Struct({
@@ -71,7 +84,7 @@ export const formatShadowTable = (report: ShadowReport): string => {
 export const shadowSummaryLine = (report: ShadowReport, agreementRate: number): string =>
   `shadow_frames ${report.frames} shadow_agreement_rate ${fixed(agreementRate)} guest_waiting_guest_recall_1+ ${fixed(report.guestWaitingOccupiedRecall)}`;
 
-const summaryMetrics = (metrics: ShadowZoneMetrics | undefined) =>
+const zoneJson = (metrics: ShadowZoneMetrics | undefined) =>
   metrics === undefined
     ? undefined
     : {
@@ -80,16 +93,21 @@ const summaryMetrics = (metrics: ShadowZoneMetrics | undefined) =>
         precision1Plus: metrics.precision1Plus,
         recall1Plus: metrics.recall1Plus,
         f11Plus: metrics.f11Plus,
+        confusion: metrics.confusion,
       };
 
 export const shadowReportJson = (report: ShadowReport) => ({
   frames: report.frames,
   guestWaitingOccupiedRecall: report.guestWaitingOccupiedRecall,
-  states: report.states.map((block) => ({
-    state: block.state,
-    zones: {
-      guest: summaryMetrics(block.zones.guest),
-      staff: summaryMetrics(block.zones.staff),
-    },
-  })),
+  states: report.states.map((block) => {
+    const guest = zoneJson(block.zones.guest);
+    const staff = zoneJson(block.zones.staff);
+    return {
+      state: block.state,
+      zones: {
+        ...(guest === undefined ? {} : { guest }),
+        ...(staff === undefined ? {} : { staff }),
+      },
+    };
+  }),
 });

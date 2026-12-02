@@ -1,12 +1,19 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Clock, Context, Data, Effect, Layer, Option, Ref, Schema } from "effect";
-import type { ReceptionState } from "../core/receptionState.ts";
-import { ShadowRecordSchema, type ShadowRecord, zonesAgree } from "../core/shadowRecord.ts";
-import { utcDayKey } from "../core/utcDay.ts";
-import { type Settings, SettingsConfig } from "../config/Config.ts";
-import type { GatedZoneLabel } from "./GatedLabeler.ts";
+import { SettingsConfig, usesLocalShadow } from "../config/Config.ts";
+import { type HumanStoredLabel, HumanStoredLabelSchema } from "../core/labelMerge.ts";
 import type { PersonFilterResult } from "../core/personFilter.ts";
+import type { ReceptionState } from "../core/receptionState.ts";
+import {
+  labelOf,
+  ShadowRecordSchema,
+  type ShadowRecordView,
+  type ShadowZoneSnapshot,
+  zonesAgree,
+} from "../core/shadowRecord.ts";
+import { utcDayKey } from "../core/utcDay.ts";
+import type { GatedZoneLabel } from "./GatedLabeler.ts";
 import type { ZoneLabel } from "./Labeler.ts";
 import { labelStoreFs } from "./LabelStore.ts";
 
@@ -35,12 +42,46 @@ export class ShadowStore extends Context.Service<
 const shadowPath = (dataDir: string, at: number) => join(dataDir, utcDayKey(at), "shadow.jsonl");
 
 const decodeShadowLine = Schema.decodeUnknownOption(Schema.fromJsonString(ShadowRecordSchema));
+const decodeHumanLine = Schema.decodeUnknownOption(Schema.fromJsonString(HumanStoredLabelSchema));
+
+const linesOf = <A>(text: string, decode: (line: string) => Option.Option<A>): Array<A> => {
+  const rows: Array<A> = [];
+  for (const line of text.split("\n")) {
+    const trimmed = line.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    const decoded = decode(trimmed);
+    if (Option.isSome(decoded)) {
+      rows.push(decoded.value);
+    }
+  }
+  return rows;
+};
+
+const readText = (path: string) =>
+  labelStoreFs
+    .readText(path)
+    .pipe(Effect.mapError((error) => new ShadowStoreWriteError({ reason: error.reason })));
+
+const humanByFrame = (rows: ReadonlyArray<HumanStoredLabel>) => {
+  const map = new Map<string, Array<HumanStoredLabel>>();
+  for (const row of rows) {
+    const found = map.get(row.frameId);
+    if (found === undefined) {
+      map.set(row.frameId, [row]);
+    } else {
+      found.push(row);
+    }
+  }
+  return map;
+};
 
 export const readShadowRecords = (
   dataDir: string,
   fromDay?: string,
   toDay?: string,
-): Effect.Effect<ReadonlyArray<ShadowRecord>, ShadowStoreWriteError> =>
+): Effect.Effect<ReadonlyArray<ShadowRecordView>, ShadowStoreWriteError> =>
   Effect.gen(function* () {
     const names = yield* labelStoreFs
       .listDayDirs(dataDir)
@@ -54,77 +95,65 @@ export const readShadowRecords = (
       }
       return true;
     });
-    const rows: Array<ShadowRecord> = [];
+    const rows: Array<ShadowRecordView> = [];
     for (const day of inRange) {
-      const path = join(dataDir, day, "shadow.jsonl");
-      const text = yield* labelStoreFs
-        .readText(path)
-        .pipe(Effect.mapError((error) => new ShadowStoreWriteError({ reason: error.reason })));
+      const folder = join(dataDir, day);
+      const text = yield* readText(join(folder, "shadow.jsonl"));
       if (text === undefined) {
         continue;
       }
-      for (const line of text.split("\n")) {
-        const trimmed = line.trim();
-        if (trimmed.length === 0) {
-          continue;
-        }
-        const decoded = decodeShadowLine(trimmed);
-        if (Option.isSome(decoded)) {
-          rows.push(decoded.value);
-        }
+      const humanText = yield* readText(join(folder, "human.jsonl"));
+      const humans =
+        humanText === undefined ? undefined : humanByFrame(linesOf(humanText, decodeHumanLine));
+      for (const record of linesOf(text, decodeShadowLine)) {
+        const human = humans?.get(record.frameId);
+        rows.push(human === undefined ? record : { ...record, human });
       }
     }
     return rows;
   });
 
-const toShadow = (input: ShadowSaveInput): ShadowRecord => {
-  const llm = input.llm.map((label) => ({
-    zone: label.zone,
-    persons: label.persons,
-    confidence: label.confidence,
-    model: label.model,
-    reused: label.reused,
-  }));
-  const local = input.local?.map((label) => ({
-    zone: label.zone,
-    persons: label.persons,
-    confidence: label.confidence,
-    model: label.model,
-  }));
-  const agreeGuest =
-    local === undefined
-      ? false
-      : zonesAgree(
-          llm.find((label) => label.zone === "guest") ?? {
-            zone: "guest",
-            persons: 0,
-            confidence: 0,
-            model: "",
-          },
-          local.find((label) => label.zone === "guest"),
-        );
-  const staffLlm = llm.find((label) => label.zone === "staff");
-  const staffLocal = local?.find((label) => label.zone === "staff");
-  const agreeStaff =
-    staffLlm === undefined
-      ? undefined
-      : staffLocal === undefined
-        ? false
-        : zonesAgree(staffLlm, staffLocal);
+const zoneSnapshot = (
+  label: GatedZoneLabel | ZoneLabel,
+  reused: boolean | undefined,
+): ShadowZoneSnapshot => ({
+  zone: label.zone,
+  persons: label.persons,
+  confidence: label.confidence,
+  model: label.model,
+  ...(reused === undefined ? {} : { reused }),
+});
+
+const agreeFlag = (
+  llm: ReadonlyArray<ShadowZoneSnapshot>,
+  local: ReadonlyArray<ShadowZoneSnapshot> | undefined,
+  zone: "guest" | "staff",
+): boolean | undefined => {
+  const llmLabel = labelOf(llm, zone);
+  if (llmLabel === undefined) {
+    return zone === "guest" ? false : undefined;
+  }
+  return zonesAgree(llmLabel, local === undefined ? undefined : labelOf(local, zone));
+};
+
+const toShadow = (input: ShadowSaveInput): ShadowRecordView => {
+  const llm = input.llm.map((label) => zoneSnapshot(label, label.reused));
+  const local = input.local?.map((label) => zoneSnapshot(label, undefined));
+  const staff = agreeFlag(llm, local, "staff");
   return {
     frameId: input.frameId,
     at: input.at,
     receptionState: input.receptionState,
     llm,
     ...(local === undefined ? {} : { local }),
-    agree: { guest: agreeGuest, ...(agreeStaff === undefined ? {} : { staff: agreeStaff }) },
+    agree: {
+      guest: agreeFlag(llm, local, "guest") === true,
+      ...(staff === undefined ? {} : { staff }),
+    },
     periodicSample: input.filter?.periodicSample ?? false,
     personFilterSkip: input.filter?.decision === "skip_empty",
   };
 };
-
-const shadowActive = (settings: Settings): boolean =>
-  settings.localMode === "shadow" || settings.localMode === "on";
 
 export const makeShadowStore = () =>
   Layer.effect(
@@ -146,7 +175,7 @@ export const makeShadowStore = () =>
         });
 
       const save = (input: ShadowSaveInput) => {
-        if (!shadowActive(settings)) {
+        if (!usesLocalShadow(settings.localMode)) {
           return Effect.void;
         }
         const record = toShadow(input);
