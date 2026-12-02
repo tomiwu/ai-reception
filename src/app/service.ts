@@ -51,30 +51,16 @@ export const runService = Effect.gen(function* () {
   yield* logStartup(settings);
   const { stream } = yield* makeFrameStream(settings.frameSeconds ?? 2);
   const reception = yield* ReceptionStateService;
-  const hasStaffZone = settings.staffZone !== undefined;
-  const occupancy = reception.occupancy.pipe(
-    Stream.map(({ guest, staff, at }) => ({
-      guest,
-      serving: hasStaffZone && guest && staff,
-      at,
-    })),
-  );
-  const served = hasStaffZone
-    ? reception.changes.pipe(
-        Stream.filter(
-          (event) =>
-            event.state === "SERVING" && event.zone === "staff" && event.change === "occupied",
-        ),
-        Stream.map((event) => ({ at: event.at })),
-      )
-    : Stream.empty;
   yield* Effect.all(
     [
       logReceptionChanges,
       logLlmUsage,
       runFramePipeline(stream),
       labelStoreRetention,
-      runReception({ settings: visitSettingsFrom(settings), occupancy, served }),
+      runReception({
+        settings: visitSettingsFrom(settings),
+        occupancy: reception.occupancy,
+      }),
     ],
     { concurrency: "unbounded", discard: true },
   );
