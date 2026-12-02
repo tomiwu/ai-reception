@@ -591,6 +591,16 @@ describe("loadSettings", () => {
     ),
   );
 
+  it.effect("defaults LOCAL_MIN_CONFIDENCE to 0.8", () =>
+    loadSettings({ ...validEnv }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.localMinConfidence).toBe(0.8);
+        }),
+      ),
+    ),
+  );
+
   it.effect("reads process.env when the layer runs", () =>
     withEnv(
       validEnv,

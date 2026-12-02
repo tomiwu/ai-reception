@@ -72,6 +72,12 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
       usesLocalShadow(settings.localMode) ? makeLocalClassifier() : LocalClassifierNoop,
     ),
   );
+  const gatedLabelerLayer = GatedLabelerLive.pipe(
+    Layer.provide(
+      Layer.mergeAll(options.labelerLayer ?? GeminiLabelerLive, makeOnnxPersonDetector()),
+    ),
+    Layer.provide(localClassifierLayer),
+  );
   return Layer.mergeAll(
     ImageOpsLive,
     LabelStoreLive,
@@ -80,11 +86,7 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     FrameStreamStatusLive,
     frameSourceLayer,
     localClassifierLayer,
-    GatedLabelerLive.pipe(
-      Layer.provide(
-        Layer.mergeAll(options.labelerLayer ?? GeminiLabelerLive, makeOnnxPersonDetector()),
-      ),
-    ),
+    gatedLabelerLayer,
     reviewLayer,
     NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),
     UpdatesLive.pipe(Layer.provide(reviewLayer)),

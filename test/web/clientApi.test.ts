@@ -30,6 +30,7 @@ import { FrameSourceTest } from "../../src/frames/FrameSourceTest.ts";
 import { FrameStreamStatusLive } from "../../src/frames/FrameStreamStatus.ts";
 import { LatestFrame, LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
+import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
 import { NotifierTestLive, NotifierTestRecorder } from "../../src/notify/NotifierTest.ts";
@@ -111,7 +112,9 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
   const services = Layer.mergeAll(
     FrameStreamStatusLive,
     FrameSourceTest([{ jpeg: tinyJpeg, at: 1 }]),
-    makeGatedLabeler().pipe(Layer.provide(Layer.mergeAll(LabelerTest([]), PersonDetectorTest([])))),
+    makeGatedLabeler().pipe(
+      Layer.provide(Layer.mergeAll(LabelerTest([]), PersonDetectorTest([]), LocalClassifierNoop)),
+    ),
     LatestFrameLive,
     ClientApiEventsLive,
     ClientFeedbackLive,

@@ -3,6 +3,7 @@ import { Effect, Fiber, Layer, Logger, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import type { ZoneCrop } from "../../src/frames/ImageOps.ts";
+import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
 import { Labeler, LabelerBadResponse, type ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
@@ -79,6 +80,7 @@ const testLayer = (
       Layer.succeed(SettingsConfig, cfg),
       LabelerTest(script),
       PersonDetectorTest(detectorScript),
+      LocalClassifierNoop,
     ),
   );
 
@@ -307,6 +309,7 @@ describe("GatedLabeler", () => {
           Layer.succeed(SettingsConfig, baseSettings()),
           slowLabeler,
           PersonDetectorTest([]),
+          LocalClassifierNoop,
         ),
       );
       const results = yield* Effect.gen(function* () {

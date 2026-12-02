@@ -1,5 +1,10 @@
 import { Clock, Effect, Option, Ref, Stream } from "effect";
-import { type Settings, SettingsConfig, usesLocalShadow } from "../config/Config.ts";
+import {
+  type Settings,
+  SettingsConfig,
+  usesLocalForState,
+  usesLocalShadow,
+} from "../config/Config.ts";
 import { configuredZones } from "../core/zones.ts";
 import type { Frame, FrameSourceError } from "../frames/FrameSource.ts";
 import { ImageOps, type ZoneCrop } from "../frames/ImageOps.ts";
@@ -46,6 +51,7 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
     const localClassifier = yield* LocalClassifier;
     const shadowStore = yield* ShadowStore;
     const shadowMode = usesLocalShadow(settings.localMode);
+    const localOn = usesLocalForState(settings.localMode);
     const lastLocalWarnAt = yield* Ref.make<number | undefined>(undefined);
 
     // A skip is already logged. Other local errors log once per minute.
@@ -80,6 +86,17 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
         const crops = yield* cropZones(settings, frame);
         const outcome = yield* labeler.label({ frameJpeg: frame.jpeg, crops });
         const labels = outcome.labels;
+        if (localOn && outcome.chosen !== undefined) {
+          yield* Effect.logInfo({
+            event: "local_mode_label",
+            mode: "on",
+            chosen: outcome.chosen,
+            confidences: labels.map((label) => ({
+              zone: label.zone,
+              confidence: label.confidence,
+            })),
+          });
+        }
         yield* labelStore.save({
           frame,
           crops,
@@ -92,20 +109,32 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
         yield* reception.observe(labels.map((label) => ({ ...label, at: frame.at })));
         const snapshot = yield* reception.current;
         if (shadowMode) {
-          const local = yield* localLabels(crops);
+          const local = localOn ? outcome.local : yield* localLabels(crops);
+          const llmForShadow =
+            localOn && outcome.chosen === "local"
+              ? []
+              : localOn
+                ? labels.filter((label) => label.source === "llm")
+                : labels;
           yield* shadowStore.save({
             frameId: String(frame.at),
             at: frame.at,
             receptionState: snapshot.state,
-            llm: labels,
+            llm: llmForShadow,
             local,
             filter: outcome.filter,
+            chosen: (localOn ? outcome.chosen : "llm") ?? "llm",
           });
         }
         const change = snapshot.recentChanges.find((event) => event.at === frame.at);
+        const localForReview = outcome.local?.map((label) => ({
+          zone: label.zone,
+          persons: label.persons,
+        }));
         yield* review.consider({
           frame,
           labels,
+          ...(localForReview === undefined ? {} : { localLabels: localForReview }),
           ...(change === undefined ? {} : { zoneChange: change.zone }),
         });
       }).pipe(

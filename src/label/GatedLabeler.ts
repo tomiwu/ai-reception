@@ -1,5 +1,6 @@
 import { Clock, Context, Effect, Layer, Ref, Semaphore } from "effect";
-import { SettingsConfig } from "../config/Config.ts";
+import { SettingsConfig, usesLocalForState } from "../config/Config.ts";
+import { decideLocalSwitch } from "../core/localSwitch.ts";
 import {
   decide,
   emptyGateState,
@@ -17,19 +18,25 @@ import {
 import { emptyRateLimitState, type RateLimitState, tryTake } from "../core/rateLimit.ts";
 import { configuredZones } from "../core/zones.ts";
 import type { ZoneCrop } from "../frames/ImageOps.ts";
+import { LocalClassifier } from "./LocalClassifier.ts";
 import { Labeler, type LabelerError, LabelerRateLimited, type ZoneLabel } from "./Labeler.ts";
 import { PersonDetector } from "./PersonDetector.ts";
 
 export type GatedZoneLabel = ZoneLabel & {
   readonly reused: boolean;
-  // "person_filter": the local detector made the label, not the LLM.
-  readonly source?: "llm" | "person_filter";
+  // "person_filter": the ONNX person detector made the label, not the LLM or the zone classifier.
+  readonly source?: "llm" | "person_filter" | "local";
 };
+
+export type LocalLabelChosen = "local" | "llm" | "llm_fallback";
 
 export type GatedLabelOutcome = {
   readonly labels: ReadonlyArray<GatedZoneLabel>;
   readonly gate: { readonly reason: GateDecisionReason };
   readonly filter?: PersonFilterResult | undefined;
+  // Local classifier labels from this frame. Set in local mode.
+  readonly local?: ReadonlyArray<ZoneLabel>;
+  readonly chosen?: LocalLabelChosen;
 };
 
 export type GatedLabelerHealth = {
@@ -80,6 +87,7 @@ export const makeGatedLabeler = () =>
       const settings = yield* SettingsConfig;
       const inner = yield* Labeler;
       const detector = yield* PersonDetector;
+      const localClassifier = yield* LocalClassifier;
       const stateRef = yield* Ref.make<GatedState>({
         gate: emptyGateState(),
         rateLimit: emptyRateLimitState(),
@@ -102,6 +110,8 @@ export const makeGatedLabeler = () =>
       const sampleIntervalMs = (settings.llmSampleSeconds ?? 900) * 1_000;
       const maxCallsPerDay = settings.llmMaxCallsPerDay ?? 500;
       const minConfidence = settings.personMinConfidence ?? 0.5;
+      const localOn = usesLocalForState(settings.localMode);
+      const localMinConfidence = settings.localMinConfidence ?? 0.8;
 
       const setLabelerStatus = (status: GatedState["labelerStatus"]) =>
         Ref.update(stateRef, (state) => ({ ...state, labelerStatus: status }));
@@ -212,6 +222,56 @@ export const makeGatedLabeler = () =>
               }
               return yield* reuseOrFail(fresh, new LabelerRateLimited({}), gate);
             }
+
+            let pendingLocal:
+              | {
+                  readonly local: ReadonlyArray<ZoneLabel> | undefined;
+                  readonly chosen: LocalLabelChosen;
+                }
+              | undefined;
+
+            if (localOn) {
+              const local = yield* localClassifier.label(crops).pipe(
+                Effect.match({
+                  onFailure: () => undefined,
+                  onSuccess: (labels) => labels,
+                }),
+              );
+              const decision = decideLocalSwitch({
+                zones: zones.map(({ zone }) => zone),
+                local,
+                localMinConfidence,
+                personFilter: filter,
+              });
+              if (decision === "use_local" && local !== undefined) {
+                const labels = local.map(
+                  (label): GatedZoneLabel => ({
+                    ...label,
+                    reused: false,
+                    source: "local",
+                  }),
+                );
+                yield* Ref.update(stateRef, (current) => ({
+                  ...current,
+                  rateLimit: take.state,
+                  gate: remember(current.gate, crops, now),
+                  last: { labels, at: now },
+                  labelerStatus: "ok" as const,
+                }));
+                return {
+                  labels,
+                  gate,
+                  filter,
+                  local,
+                  chosen: "local" as const,
+                };
+              }
+              pendingLocal = {
+                local,
+                chosen: local === undefined ? "llm_fallback" : "llm",
+              };
+            }
+
             // A failed call also uses the daily budget. Thus keep the time before the call.
             yield* Ref.update(stateRef, (current) => ({
               ...current,
@@ -230,7 +290,17 @@ export const makeGatedLabeler = () =>
                   labelerStatus: "ok" as const,
                 })),
               ),
-              Effect.map((labels) => ({ labels, gate, filter })),
+              Effect.map((labels): GatedLabelOutcome => {
+                const outcome: GatedLabelOutcome = { labels, gate, filter };
+                if (pendingLocal === undefined) {
+                  return outcome;
+                }
+                return {
+                  ...outcome,
+                  ...(pendingLocal.local === undefined ? {} : { local: pendingLocal.local }),
+                  chosen: pendingLocal.chosen,
+                };
+              }),
               Effect.catch((error) =>
                 setLabelerStatus("failing").pipe(Effect.andThen(reuseOrFail(fresh, error, gate))),
               ),
