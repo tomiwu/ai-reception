@@ -73,3 +73,4 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+      - run: docker build -t ai-reception:ci .
