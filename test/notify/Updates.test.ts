@@ -8,6 +8,8 @@ import {
   type TelegramClientService,
   type TelegramUpdate,
 } from "../../src/notify/TelegramClient.ts";
+import { Review, ReviewNoop } from "../../src/notify/Review.ts";
+import { alertFalseData, reviewOkData } from "../../src/notify/reviewCallbackData.ts";
 import { ActiveVisit, Updates, UpdatesLive } from "../../src/notify/Updates.ts";
 
 const callbackUpdate = (
@@ -66,6 +68,7 @@ const scriptedClient = (
     sendPhoto: () => Effect.succeed({ messageId: 1 }),
     editMessageText: () => Effect.void,
     editMessageCaption: () => Effect.void,
+    editMessageReplyMarkup: () => Effect.void,
     answerCallbackQuery: answer,
     getUpdates: (input) =>
       Effect.gen(function* () {
@@ -81,14 +84,64 @@ const scriptedClient = (
   };
 };
 
-const updatesLayer = (client: TelegramClientService, activeVisit: Ref.Ref<Option.Option<string>>) =>
+const updatesLayer = (
+  client: TelegramClientService,
+  activeVisit: Ref.Ref<Option.Option<string>>,
+  review: Layer.Layer<Review> = ReviewNoop,
+) =>
   UpdatesLive.pipe(
     Layer.provide(Layer.succeed(TelegramClient, client)),
     Layer.provide(Layer.succeed(SettingsConfig, testSettings)),
     Layer.provide(Layer.succeed(ActiveVisit, activeVisit)),
+    Layer.provide(review),
   );
 
 describe("Updates", () => {
+  it.effect(
+    "answers review and alert taps from the chat, routes them, and ignores other chats",
+    () =>
+      Effect.gen(function* () {
+        const scripts = yield* Ref.make<ReadonlyArray<ReadonlyArray<TelegramUpdate>>>([
+          [
+            callbackUpdate(1, 222222222, reviewOkData("1000"), "other"),
+            callbackUpdate(2, 222222222, alertFalseData("visit-1"), "other"),
+            callbackUpdate(3, mainChatId, reviewOkData("1000")),
+            callbackUpdate(4, mainChatId, alertFalseData("visit-1")),
+          ],
+        ]);
+        const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
+        const routed = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
+        const idleOffset = yield* Deferred.make<number | undefined>();
+        const client = scriptedClient(
+          scripts,
+          (offset) => Deferred.succeed(idleOffset, offset).pipe(Effect.asVoid),
+          recordAnswer(answers),
+        );
+        const review = Layer.succeed(Review, {
+          consider: () => Effect.void,
+          registerAlertFrame: () => Effect.void,
+          handleCallback: (query) => Ref.update(routed, (items) => [...items, query.data]),
+        });
+
+        yield* Effect.gen(function* () {
+          const updates = yield* Updates;
+          yield* updates.run.pipe(Effect.forkChild);
+          yield* Deferred.await(idleOffset);
+        }).pipe(
+          Effect.provide(updatesLayer(client, yield* Ref.make(Option.none<string>()), review)),
+        );
+
+        assert.deepStrictEqual(yield* Ref.get(routed), [
+          reviewOkData("1000"),
+          alertFalseData("visit-1"),
+        ]);
+        assert.deepStrictEqual(
+          (yield* Ref.get(answers)).map((answer) => answer.callback_query_id),
+          ["cq-3", "cq-4"],
+        );
+      }),
+  );
+
   it.effect(
     "emits a valid tap, ignores other chats and bad data, and keeps offset",
     () =>
@@ -235,6 +288,7 @@ describe("Updates", () => {
           sendPhoto: () => Effect.succeed({ messageId: 1 }),
           editMessageText: () => Effect.void,
           editMessageCaption: () => Effect.void,
+          editMessageReplyMarkup: () => Effect.void,
           answerCallbackQuery: () => Effect.void,
           getUpdates: () =>
             Effect.gen(function* () {
@@ -321,6 +375,7 @@ describe("Updates", () => {
               Layer.provide(Layer.succeed(TelegramClient, client)),
               Layer.provide(Layer.succeed(SettingsConfig, multiSettings)),
               Layer.provide(Layer.succeed(ActiveVisit, activeVisit)),
+              Layer.provide(ReviewNoop),
             ),
           ),
         );

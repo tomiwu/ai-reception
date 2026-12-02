@@ -96,6 +96,51 @@ describe("loadSettings", () => {
           expect(settings.frameStoreDays).toBe(7);
           expect(settings.dataMaxGb).toBe(20);
           expect(settings.telegramSnapshot).toBe("off");
+          expect(settings.telegramReview).toBe("off");
+          expect(settings.reviewMaxPerHour).toBe(6);
+          expect(settings.reviewLowConfidence).toBe(0.7);
+          expect(settings.reviewSamplePerDay).toBe(4);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("reads the Telegram review settings, and 0 samples per day turns sampling off", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_TELEGRAM_REVIEW`]: "on",
+      [`${PREFIX}_REVIEW_MAX_PER_HOUR`]: "3",
+      [`${PREFIX}_REVIEW_LOW_CONFIDENCE`]: "0.55",
+      [`${PREFIX}_REVIEW_SAMPLE_PER_DAY`]: "0",
+    }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.telegramReview).toBe("on");
+          expect(settings.reviewMaxPerHour).toBe(3);
+          expect(settings.reviewLowConfidence).toBe(0.55);
+          expect(settings.reviewSamplePerDay).toBe(0);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("rejects bad Telegram review settings", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_TELEGRAM_REVIEW`]: "yes",
+      [`${PREFIX}_REVIEW_MAX_PER_HOUR`]: "0",
+      [`${PREFIX}_REVIEW_LOW_CONFIDENCE`]: "1.5",
+      [`${PREFIX}_REVIEW_SAMPLE_PER_DAY`]: "-1",
+    }).pipe(
+      Effect.flip,
+      Effect.tap((err) =>
+        Effect.sync(() => {
+          expect(ConfigError.is(err) ? err.keys : []).toEqual([
+            `${PREFIX}_REVIEW_LOW_CONFIDENCE`,
+            `${PREFIX}_REVIEW_MAX_PER_HOUR`,
+            `${PREFIX}_REVIEW_SAMPLE_PER_DAY`,
+            `${PREFIX}_TELEGRAM_REVIEW`,
+          ]);
         }),
       ),
     ),

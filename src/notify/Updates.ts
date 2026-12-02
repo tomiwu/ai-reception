@@ -1,6 +1,8 @@
 import { Context, Duration, Effect, Layer, Option, Queue, Ref, Stream } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
 import { parseAckVisitId } from "./callbackData.ts";
+import { isReviewCallback } from "./reviewCallbackData.ts";
+import { Review, type ReviewService } from "./Review.ts";
 import {
   TelegramClient,
   type TelegramClientService,
@@ -62,11 +64,13 @@ const answerTap = (client: TelegramClientService, callbackQueryId: string, text?
     })
     .pipe(Effect.catchTag("TelegramError", logTelegramFailure));
 
+// Taps from other chats are ignored (R9).
 const handleUpdate = (
   update: TelegramUpdate,
   chatIds: ReadonlySet<number>,
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
+  review: ReviewService,
 ): Effect.Effect<ButtonTap | undefined> =>
   Effect.gen(function* () {
     const message = update.message;
@@ -78,6 +82,15 @@ const handleUpdate = (
           firstName: message.firstName,
         });
       }
+      return undefined;
+    }
+    const query = update.callbackQuery;
+    if (query === undefined || query.chatId === undefined || !chatIds.has(query.chatId)) {
+      return undefined;
+    }
+    if (isReviewCallback(query.data)) {
+      yield* answerTap(client, query.id);
+      yield* review.handleCallback(query);
       return undefined;
     }
     const tap = parsedTap(update, chatIds);
@@ -99,6 +112,7 @@ const pollLoop = (
   chatIds: ReadonlySet<number>,
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
+  review: ReviewService,
 ): Effect.Effect<never, never, never> =>
   Effect.forever(
     Effect.gen(function* () {
@@ -115,7 +129,7 @@ const pollLoop = (
         );
       for (const update of updates) {
         yield* Ref.set(offsetRef, update.updateId + 1);
-        const tap = yield* handleUpdate(update, chatIds, activeVisit, client);
+        const tap = yield* handleUpdate(update, chatIds, activeVisit, client, review);
         if (tap !== undefined) {
           yield* Queue.offer(out, tap);
         }
@@ -126,17 +140,18 @@ const pollLoop = (
 export const UpdatesLive: Layer.Layer<
   Updates,
   never,
-  TelegramClient | SettingsConfig | ActiveVisit
+  TelegramClient | SettingsConfig | ActiveVisit | Review
 > = Layer.effect(
   Updates,
   Effect.gen(function* () {
     const client = yield* TelegramClient;
     const settings = yield* SettingsConfig;
     const activeVisit = yield* ActiveVisit;
+    const review = yield* Review;
     const offsetRef = yield* Ref.make<number | undefined>(undefined);
     const out = yield* Queue.unbounded<ButtonTap>();
     const chatIds = new Set(settings.telegramChatIds);
-    const run = pollLoop(offsetRef, out, chatIds, activeVisit, client);
+    const run = pollLoop(offsetRef, out, chatIds, activeVisit, client, review);
 
     return {
       taps: Stream.fromQueue(out),

@@ -171,6 +171,11 @@ export type EditMessageCaptionInput = {
   readonly caption: string;
 };
 
+export type EditMessageReplyMarkupInput = {
+  readonly messageId: number;
+  readonly replyMarkup?: Schema.Schema.Type<typeof InlineKeyboardMarkupSchema>;
+};
+
 export type AnswerCallbackQueryInput = {
   readonly callbackQueryId: string;
   readonly text?: string;
@@ -246,6 +251,9 @@ export interface TelegramClientService {
   readonly editMessageText: (input: EditMessageTextInput) => Effect.Effect<void, TelegramError>;
   readonly editMessageCaption: (
     input: EditMessageCaptionInput,
+  ) => Effect.Effect<void, TelegramError>;
+  readonly editMessageReplyMarkup: (
+    input: EditMessageReplyMarkupInput,
   ) => Effect.Effect<void, TelegramError>;
   readonly answerCallbackQuery: (
     input: AnswerCallbackQueryInput,
@@ -503,6 +511,19 @@ const makeTelegramClient = (
           callMethod(
             "editMessageCaption",
             { chat_id: target.chatId, message_id: target.messageId, caption: input.caption },
+            Schema.decodeUnknownEffect(MessageSchema),
+          ),
+        ),
+
+      editMessageReplyMarkup: (input) =>
+        editInAllChats(input.messageId, (target) =>
+          callMethod(
+            "editMessageReplyMarkup",
+            {
+              chat_id: target.chatId,
+              message_id: target.messageId,
+              ...(input.replyMarkup === undefined ? {} : { reply_markup: input.replyMarkup }),
+            },
             Schema.decodeUnknownEffect(MessageSchema),
           ),
         ),

@@ -13,6 +13,7 @@ import { GatedLabelerLive } from "../../src/label/GatedLabeler.ts";
 import { LabelerTimeout } from "../../src/label/Labeler.ts";
 import { LabelStoreLive } from "../../src/label/LabelStore.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
+import { ReviewNoop } from "../../src/notify/Review.ts";
 
 const settings: Settings = {
   dahuaUrl: new URL("http://192.0.2.10/"),
@@ -46,6 +47,7 @@ describe("runFramePipeline", () => {
       const layers = Layer.mergeAll(
         ImageOpsLive,
         LabelStoreLive,
+        ReviewNoop,
         LatestFrameLive,
         GatedLabelerLive.pipe(
           Layer.provide(

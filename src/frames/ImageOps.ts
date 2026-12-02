@@ -2,6 +2,7 @@ import { Context, Data, Effect, Layer } from "effect";
 import sharp from "sharp";
 import {
   boundingBox,
+  type NamedZoneShape,
   type PixelBox,
   polygonMask,
   type Zone,
@@ -38,6 +39,10 @@ export class ImageOps extends Context.Service<
       readonly at: number;
       readonly maxSide: number;
     }) => Effect.Effect<ZoneCrop, ImageDecodeError>;
+    readonly reviewJpeg: (input: {
+      readonly jpeg: Uint8Array;
+      readonly zones: ReadonlyArray<NamedZoneShape>;
+    }) => Effect.Effect<Uint8Array, ImageDecodeError>;
   }
 >()("ImageOps") {}
 
@@ -87,6 +92,17 @@ const readSize = (jpeg: Uint8Array) =>
       return Effect.succeed({ width: meta.width, height: meta.height });
     }),
   );
+
+const zoneStroke = (zone: Zone): string => (zone === "guest" ? "#00cc66" : "#3388ff");
+
+const shapeSvg = ({ zone, shape }: NamedZoneShape, width: number, height: number): string => {
+  const style = `fill="none" stroke="${zoneStroke(zone)}" stroke-width="3"`;
+  if (shape._tag === "Rect") {
+    return `<rect x="${shape.x * width}" y="${shape.y * height}" width="${shape.w * width}" height="${shape.h * height}" ${style} />`;
+  }
+  const points = shape.points.map((point) => `${point.x * width},${point.y * height}`).join(" ");
+  return `<polygon points="${points}" ${style} />`;
+};
 
 const encodeCrop = async (
   jpeg: Uint8Array,
@@ -140,5 +156,20 @@ export const ImageOpsLive = Layer.sync(ImageOps, () => ({
         height: scaled.height,
         at: input.at,
       };
+    }),
+  reviewJpeg: (input) =>
+    Effect.gen(function* () {
+      const { width, height } = yield* readSize(input.jpeg);
+      const shapes = input.zones.map((zone) => shapeSvg(zone, width, height)).join("");
+      const svg = `<svg width="${width}" height="${height}">${shapes}</svg>`;
+      const jpeg = yield* Effect.tryPromise({
+        try: () =>
+          sharp(Buffer.from(input.jpeg))
+            .composite([{ input: Buffer.from(svg), top: 0, left: 0 }])
+            .jpeg({ quality: JPEG_QUALITY })
+            .toBuffer(),
+        catch: mapSharpError,
+      });
+      return new Uint8Array(jpeg);
     }),
 }));
