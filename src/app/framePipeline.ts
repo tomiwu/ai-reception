@@ -7,6 +7,7 @@ import { ImageOps } from "../frames/ImageOps.ts";
 import { GatedLabeler } from "../label/GatedLabeler.ts";
 import { LabelStore } from "../label/LabelStore.ts";
 import { Review } from "../notify/Review.ts";
+import { AlertFrames } from "./AlertFrames.ts";
 import { ReceptionStateService } from "./ReceptionStateService.ts";
 
 // One crop for each zone in the settings.
@@ -37,6 +38,7 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
     const labelStore = yield* LabelStore;
     const review = yield* Review;
     const latestFrame = yield* LatestFrame;
+    const alertFrames = Option.getOrUndefined(yield* Effect.serviceOption(AlertFrames));
 
     const storeZones =
       settings.staffZone === undefined
@@ -46,6 +48,7 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
     const processFrame = (frame: Frame) =>
       Effect.gen(function* () {
         yield* Ref.set(latestFrame, Option.some(frame));
+        yield* alertFrames?.noteFrame(frame.at) ?? Effect.void;
         const crops = yield* cropZones(settings, frame);
         const outcome = yield* labeler.label({ frameJpeg: frame.jpeg, crops });
         const labels = outcome.labels;

@@ -83,6 +83,14 @@ describe("mergeZoneLabels", () => {
     expect(merged[0]?.labelSource).toBe("person_filter");
   });
 
+  it("treats human labels without source as human_explicit", () => {
+    const merged = mergeZoneLabels(
+      [llmGuest(2, 1_000)],
+      [human({ source: undefined, persons: 0, at: 2_000, verdict: "wrong" })],
+    );
+    expect(merged[0]?.labelSource).toBe("human_explicit");
+  });
+
   it("human_implicit overrides llm only", () => {
     const merged = mergeZoneLabels(
       [llmGuest(2, 1_000)],

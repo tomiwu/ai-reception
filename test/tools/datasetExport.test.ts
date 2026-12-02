@@ -137,7 +137,16 @@ describe("dataset export tool", () => {
         yield* Effect.promise(() =>
           writeFile(
             join(feedbackDir, "feedback.jsonl"),
-            `${JSON.stringify({ frameIds: ["1800000"], outcome: "useful" })}\n`,
+            `${JSON.stringify({
+              alertId: "visit-1800000",
+              frameIds: ["1800000"],
+              action: "outcome",
+              source: "human_implicit",
+              channel: "service",
+              by: "service",
+              at: 1_800_001,
+              outcome: "useful",
+            })}\n`,
           ),
         );
 

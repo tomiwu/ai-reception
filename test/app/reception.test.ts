@@ -14,6 +14,7 @@ import {
   Stream,
 } from "effect";
 import { TestClock } from "effect/testing";
+import { AlertFramesNoop } from "../../src/app/AlertFrames.ts";
 import { cameraStatusStream } from "../../src/app/cameraStatus.ts";
 import { runReception } from "../../src/app/reception.ts";
 import { VisitNotifyGateLive } from "../../src/app/VisitNotifyGate.ts";
@@ -35,6 +36,7 @@ import {
   type TelegramUpdate,
 } from "../../src/notify/TelegramClient.ts";
 import { ActiveVisit, UpdatesLive } from "../../src/notify/Updates.ts";
+import { FeedbackSinkLogLive } from "../../src/web/api/FeedbackSink.ts";
 
 const settings: VisitSettings = {
   waitMs: 10_000,
@@ -96,7 +98,14 @@ const updatesLayer = (
 const receptionLayer = (
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
-) => Layer.mergeAll(NotifierTestLive, VisitNotifyGateLive, updatesLayer(activeVisit, client));
+) =>
+  Layer.mergeAll(
+    NotifierTestLive,
+    VisitNotifyGateLive,
+    AlertFramesNoop,
+    FeedbackSinkLogLive,
+    updatesLayer(activeVisit, client),
+  );
 
 const blockingClient = (): TelegramClientService => ({
   sendMessage: () => Effect.succeed({ messageId: 1 }),
@@ -161,6 +170,8 @@ describe("reception", () => {
           Layer.mergeAll(
             NotifierTestLive,
             VisitNotifyGateLive,
+            AlertFramesNoop,
+            FeedbackSinkLogLive,
             updatesLayer(activeVisit, blockingClient(), review),
           ),
         ),
@@ -462,6 +473,8 @@ describe("reception", () => {
           Layer.mergeAll(
             Layer.succeed(Notifier, notifier),
             VisitNotifyGateLive,
+            AlertFramesNoop,
+            FeedbackSinkLogLive,
             updatesLayer(activeVisit, blockingClient()),
           ),
         ),

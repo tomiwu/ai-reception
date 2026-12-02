@@ -93,11 +93,22 @@ describe("export crops of a frame", () => {
 
 describe("alert outcome from feedback.jsonl", () => {
   it("maps frame ids to the outcome and skips bad lines", () => {
+    const line = (frameIds: ReadonlyArray<string>, extra: Record<string, unknown> = {}): string =>
+      JSON.stringify({
+        alertId: "visit-1000",
+        frameIds,
+        action: "outcome",
+        source: "human_implicit",
+        channel: "service",
+        by: "service",
+        at: 1000,
+        ...extra,
+      });
     const text = [
-      JSON.stringify({ frameIds: ["1", "2"], outcome: "useful" }),
+      line(["1", "2"], { outcome: "useful" }),
       "not json",
-      JSON.stringify({ frameIds: ["3"], action: "coming" }),
-      JSON.stringify({ frameIds: ["4"], outcome: "missed" }),
+      line(["3"], { action: "coming", source: "human_explicit", channel: "telegram" }),
+      line(["4"], { outcome: "missed" }),
     ].join("\n");
     expect([...alertOutcomeByFrame(text)]).toEqual([
       ["1", "useful"],

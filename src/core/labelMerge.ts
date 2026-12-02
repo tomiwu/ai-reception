@@ -23,7 +23,7 @@ export const HumanStoredLabelSchema = Schema.Struct({
   verdict: Schema.Literals(["correct", "wrong"] as const),
   persons: finite,
   by: Schema.String,
-  source: Schema.Literals(["human_explicit", "human_implicit"] as const),
+  source: Schema.optional(Schema.Literals(["human_explicit", "human_implicit"] as const)),
   channel: Schema.Literals(["telegram", "bar_app", "dashboard", "service"] as const),
   at: finite,
 });
@@ -42,8 +42,11 @@ export type MergedZoneLabel = {
   readonly labelSource: LabelSource;
 };
 
+const humanSource = (source: HumanStoredLabel["source"]): NonNullable<HumanStoredLabel["source"]> =>
+  source ?? "human_explicit";
+
 const humanRank = (source: HumanStoredLabel["source"]): number =>
-  source === "human_explicit" ? 0 : 1;
+  humanSource(source) === "human_explicit" ? 0 : 1;
 
 const pickHuman = (
   zone: Zone,
@@ -66,7 +69,7 @@ const fromHuman = (label: HumanStoredLabel): MergedZoneLabel => ({
   model: undefined,
   reused: undefined,
   at: label.at,
-  labelSource: label.source,
+  labelSource: humanSource(label.source),
 });
 
 const fromLlm = (label: LlmStoredLabel): MergedZoneLabel => ({

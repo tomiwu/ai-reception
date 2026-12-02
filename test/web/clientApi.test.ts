@@ -20,6 +20,7 @@ import {
   Stream,
 } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
+import { AlertFramesNoop } from "../../src/app/AlertFrames.ts";
 import { runReception } from "../../src/app/reception.ts";
 import { ReceptionStateServiceLive } from "../../src/app/ReceptionStateService.ts";
 import { visitSettingsFrom } from "../../src/app/service.ts";
@@ -115,6 +116,7 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
     LatestFrameLive,
     ClientApiEventsLive,
     ClientFeedbackLive,
+    AlertFramesNoop,
     FeedbackSinkLogLive,
     NotifierTestLive,
     ReviewNoop,

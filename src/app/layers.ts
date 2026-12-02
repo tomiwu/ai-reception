@@ -17,7 +17,9 @@ import { makeTelegramClientLayer } from "../notify/TelegramClient.ts";
 import { ActiveVisit, UpdatesLive } from "../notify/Updates.ts";
 import { ClientApiEventsLive } from "../web/api/ClientApiEvents.ts";
 import { ClientFeedbackLive } from "../web/api/ClientFeedback.ts";
-import { FeedbackSinkLogLive } from "../web/api/FeedbackSink.ts";
+import { AlertFramesLive, AlertFramesNoop } from "./AlertFrames.ts";
+import { AlertOutcomeServiceLive, AlertOutcomeServiceNoop } from "./AlertOutcomeService.ts";
+import { FeedbackSinkLive, FeedbackSinkLogLive } from "../web/api/FeedbackSink.ts";
 import { ReceptionStateServiceLive } from "./ReceptionStateService.ts";
 import { VisitNotifyGateLive } from "./VisitNotifyGate.ts";
 
@@ -53,6 +55,13 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
   );
   const frameSourceLayer = makeDahuaSnapshotSource();
   const reviewLayer = ReviewLive.pipe(Layer.provide(Layer.mergeAll(ImageOpsLive, LabelStoreLive)));
+  const feedbackServices = Layer.unwrap(
+    Effect.map(SettingsConfig, (settings) =>
+      settings.labelStore === "off"
+        ? Layer.mergeAll(AlertFramesNoop, AlertOutcomeServiceNoop, FeedbackSinkLogLive)
+        : Layer.mergeAll(AlertFramesLive, AlertOutcomeServiceLive, FeedbackSinkLive),
+    ),
+  );
   return Layer.mergeAll(
     ImageOpsLive,
     LabelStoreLive,
@@ -68,7 +77,7 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),
     UpdatesLive.pipe(Layer.provide(reviewLayer)),
     ClientFeedbackLive,
-    FeedbackSinkLogLive,
+    feedbackServices,
     ClientApiEventsLive,
   ).pipe(Layer.provideMerge(shared));
 };

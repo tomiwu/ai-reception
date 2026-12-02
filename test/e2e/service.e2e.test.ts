@@ -1,5 +1,15 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Duration, Effect, Layer, Option, Redacted, Schedule, Schema, Stream } from "effect";
+import {
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Redacted,
+  Schedule,
+  Schema,
+  type Scope,
+  Stream,
+} from "effect";
 import sharp from "sharp";
 import { makeServiceLayers } from "../../src/app/layers.ts";
 import { runService } from "../../src/app/service.ts";
@@ -142,7 +152,7 @@ describe("service e2e", () => {
 
         // The service runs until the checks end or fail.
         yield* Effect.raceFirst(checks, runService).pipe(Effect.provide(layers));
-      }),
+      }) as unknown as Effect.Effect<void, string, Scope.Scope>,
     10_000,
   );
 });

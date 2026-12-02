@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { Clock, Console, Effect } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
+import type { StoredFeedback } from "../core/feedback.ts";
 import type { HumanStoredLabel } from "../core/labelMerge.ts";
 import { runEntry } from "../entry.ts";
 import { type LabelStoreFrameRecord, readLabelDirectory } from "./LabelStore.ts";
@@ -28,6 +29,49 @@ const countLabels = (
 const cropCount = (frames: ReadonlyArray<LabelStoreFrameRecord>, zone: "guest" | "staff"): number =>
   frames.filter((row) => row.crops[zone] !== undefined).length;
 
+const feedbackCounts = (
+  feedback: ReadonlyArray<StoredFeedback>,
+): {
+  readonly byAction: ReadonlyArray<readonly [string, number]>;
+  readonly byChannel: ReadonlyArray<readonly [string, number]>;
+  readonly byOutcome: ReadonlyArray<readonly [string, number]>;
+  readonly medianStaffArrivalSeconds: number | undefined;
+} => {
+  const action = new Map<string, number>();
+  const channel = new Map<string, number>();
+  const outcome = new Map<string, number>();
+  const arrivals: Array<number> = [];
+  for (const row of feedback) {
+    action.set(row.action, (action.get(row.action) ?? 0) + 1);
+    channel.set(row.channel, (channel.get(row.channel) ?? 0) + 1);
+    if (row.outcome !== undefined) {
+      outcome.set(row.outcome, (outcome.get(row.outcome) ?? 0) + 1);
+    }
+    if (row.staffArrivalSeconds !== undefined) {
+      arrivals.push(row.staffArrivalSeconds);
+    }
+  }
+  arrivals.sort((left, right) => left - right);
+  const median = (() => {
+    if (arrivals.length === 0) {
+      return undefined;
+    }
+    if (arrivals.length % 2 === 1) {
+      return arrivals[(arrivals.length - 1) / 2];
+    }
+    const mid = arrivals.length / 2;
+    const lower = arrivals[mid - 1];
+    const upper = arrivals[mid];
+    return lower === undefined || upper === undefined ? undefined : (lower + upper) / 2;
+  })();
+  return {
+    byAction: [...action.entries()].sort(([left], [right]) => left.localeCompare(right)),
+    byChannel: [...channel.entries()].sort(([left], [right]) => left.localeCompare(right)),
+    byOutcome: [...outcome.entries()].sort(([left], [right]) => left.localeCompare(right)),
+    medianStaffArrivalSeconds: median,
+  };
+};
+
 const verdictCounts = (
   human: ReadonlyArray<HumanStoredLabel>,
 ): { correct: number; wrong: number } => {
@@ -54,17 +98,30 @@ export const printLabelStats = Effect.gen(function* () {
 
   for (const day of days) {
     totalBytes += day.bytes;
-    if (day.frames === undefined || day.human === undefined) {
+    if (day.frames === undefined || day.human === undefined || day.feedback === undefined) {
       lines.push(`day ${day.day} unreadable`);
       lines.push(`  size_bytes ${day.bytes}`);
       continue;
     }
     const verdicts = verdictCounts(day.human);
+    const feedback = feedbackCounts(day.feedback);
     lines.push(`day ${day.day}`);
     lines.push(`  frames ${day.frames.length}`);
     lines.push(`  crops guest ${cropCount(day.frames, "guest")}`);
     lines.push(`  crops staff ${cropCount(day.frames, "staff")}`);
     lines.push(`  human correct ${verdicts.correct} wrong ${verdicts.wrong}`);
+    for (const [key, count] of feedback.byAction) {
+      lines.push(`  feedback action ${key} count ${count}`);
+    }
+    for (const [key, count] of feedback.byChannel) {
+      lines.push(`  feedback channel ${key} count ${count}`);
+    }
+    for (const [key, count] of feedback.byOutcome) {
+      lines.push(`  feedback outcome ${key} count ${count}`);
+    }
+    if (feedback.medianStaffArrivalSeconds !== undefined) {
+      lines.push(`  feedback median_staff_arrival_seconds ${feedback.medianStaffArrivalSeconds}`);
+    }
     lines.push(`  size_bytes ${day.bytes}`);
     for (const [key, count] of countLabels(day.frames)) {
       lines.push(`  label ${key} count ${count}`);

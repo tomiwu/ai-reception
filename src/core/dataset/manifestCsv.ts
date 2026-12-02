@@ -101,6 +101,8 @@ export const parsePredictionsCsv = (text: string): ReadonlyArray<PredictionRow> 
   parseCsv(text, PREDICTION_COLUMNS, Schema.decodeUnknownOption(PredictionRowSchema));
 
 export const formatManifestCsv = (rows: ReadonlyArray<ManifestRow>): string => {
-  const body = rows.map((row) => MANIFEST_COLUMNS.map((name) => csvCell(row[name])).join(","));
+  const body = rows.map((row) =>
+    MANIFEST_COLUMNS.map((name) => csvCell(row[name as keyof ManifestRow] ?? "")).join(","),
+  );
   return `${[MANIFEST_HEADER, ...body].join("\n")}\n`;
 };
