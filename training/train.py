@@ -11,16 +11,18 @@ import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterable
 
+import onnx
 import torch
 import torch.nn as nn
+import torchvision
 from PIL import Image
 from torch.utils.data import DataLoader, Dataset
 from torchvision import transforms
 from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
 
 COUNT_CLASSES = ("0", "1", "2+")
+TEACHER_SOURCES = frozenset({"human_explicit", "llm"})
 ZONES = ("guest", "staff")
 INPUT_SIZE = 224
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
@@ -33,7 +35,15 @@ class Sample:
     zone: str
     split: str
     class_name: str
+    label_source: str
     at: int
+
+
+def image_path(export_dir: Path, rel: str) -> Path:
+    path = Path(rel)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"manifest path must stay in the export folder: {rel}")
+    return export_dir / path
 
 
 def read_summary(export_dir: Path) -> dict:
@@ -59,10 +69,11 @@ def load_manifest(export_dir: Path) -> list[Sample]:
                 )
             rows.append(
                 Sample(
-                    path=export_dir / row["path"],
+                    path=image_path(export_dir, row["path"]),
                     zone=row["zone"],
                     split=row["split"],
                     class_name=class_name,
+                    label_source=row["labelSource"],
                     at=int(row["at"]),
                 )
             )
@@ -81,8 +92,7 @@ class CropDataset(Dataset):
         sample = self.samples[index]
         with Image.open(sample.path) as image:
             tensor = self.transform(image.convert("RGB"))
-        label = COUNT_CLASSES.index(sample.class_name)
-        return tensor, label
+        return tensor, COUNT_CLASSES.index(sample.class_name)
 
 
 def build_transform() -> transforms.Compose:
@@ -98,8 +108,8 @@ def build_transform() -> transforms.Compose:
 def make_model(num_classes: int, dry_run: bool) -> nn.Module:
     weights = None if dry_run else MobileNet_V3_Small_Weights.IMAGENET1K_V1
     model = mobilenet_v3_small(weights=weights)
-    in_features = model.classifier[3].in_features
-    model.classifier[3] = nn.Linear(in_features, num_classes)
+    head = model.classifier[-1]
+    model.classifier[-1] = nn.Linear(head.in_features, num_classes)
     return model
 
 
@@ -108,9 +118,9 @@ def train_one_epoch(
     loader: DataLoader,
     device: torch.device,
     optimizer: torch.optim.Optimizer,
+    loss_fn: nn.Module,
 ) -> float:
     model.train()
-    loss_fn = nn.CrossEntropyLoss()
     total_loss = 0.0
     count = 0
     for batch_x, batch_y in loader:
@@ -145,26 +155,25 @@ def export_onnx(model: nn.Module, onnx_path: Path) -> None:
     dummy = torch.randn(1, 3, INPUT_SIZE, INPUT_SIZE)
     torch.onnx.export(
         model,
-        dummy,
+        (dummy,),
         onnx_path,
         input_names=["input"],
         output_names=["logits"],
-        dynamic_axes={"input": {0: "batch"}, "logits": {0: "batch"}},
         opset_version=18,
+        dynamo=True,
+        external_data=False,
+        artifacts_dir=onnx_path.parent,
     )
 
 
 def zone_rows(manifest: list[Sample], zone: str) -> tuple[list[Sample], list[Sample]]:
-    zone_manifest = [row for row in manifest if row.zone == zone]
-    train_rows = [row for row in zone_manifest if row.split == "train"]
-    val_rows = [row for row in zone_manifest if row.split == "val"]
-    if not val_rows:
-        val_rows = [row for row in zone_manifest if row.split == "test"]
+    rows = [row for row in manifest if row.zone == zone and row.label_source in TEACHER_SOURCES]
+    train_rows = [row for row in rows if row.split == "train"]
+    val_rows = [row for row in rows if row.split == "val"]
     return train_rows, val_rows
 
 
 def train_zone(
-    export_dir: Path,
     zone: str,
     manifest: list[Sample],
     out_dir: Path,
@@ -182,26 +191,33 @@ def train_zone(
     random.seed(seed)
     torch.manual_seed(seed)
     transform = build_transform()
-    train_ds = CropDataset(train_rows, transform)
-    val_ds = CropDataset(val_rows, transform) if val_rows else None
-
-    train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=0)
+    train_loader = DataLoader(
+        CropDataset(train_rows, transform),
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=0,
+    )
     val_loader = (
-        DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=0) if val_ds else None
+        DataLoader(
+            CropDataset(val_rows, transform),
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=0,
+        )
+        if val_rows
+        else None
     )
 
     model = make_model(len(COUNT_CLASSES), dry_run).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3 if not dry_run else 1e-2)
-
+    loss_fn = nn.CrossEntropyLoss()
     for _ in range(epochs):
-        train_one_epoch(model, train_loader, device, optimizer)
+        train_one_epoch(model, train_loader, device, optimizer, loss_fn)
 
     train_acc = accuracy_on_loader(model, train_loader, device)
-    val_acc = accuracy_on_loader(model, val_loader, device) if val_loader else train_acc
-
+    val_acc = accuracy_on_loader(model, val_loader, device) if val_loader is not None else None
     onnx_path = out_dir / f"{zone}.onnx"
     export_onnx(model.cpu(), onnx_path)
-
     return {
         "zone": zone,
         "onnx": onnx_path.name,
@@ -209,30 +225,28 @@ def train_zone(
         "valRows": len(val_rows),
         "metrics": {
             "trainAccuracy": round(train_acc, 4),
-            "valAccuracy": round(val_acc, 4),
+            "valAccuracy": None if val_acc is None else round(val_acc, 4),
         },
     }
 
 
-def metadata_payload(
-    export_dir: Path,
-    zones_meta: Iterable[dict],
-    *,
-    dry_run: bool,
-) -> dict:
+def metadata_payload(export_dir: Path, zones_meta: list[dict], *, dry_run: bool) -> dict:
     summary = read_summary(export_dir)
     return {
         "schemaVersion": 1,
         "classes": list(COUNT_CLASSES),
         "input": {
+            "name": "input",
             "layout": "NCHW",
+            "batch": 1,
             "size": [INPUT_SIZE, INPUT_SIZE],
             "channels": 3,
             "dtype": "float32",
-            "range": "[0,1] after ToTensor",
+            "range": "(pixel / 255 - mean) / std",
             "normalize": {"mean": list(IMAGENET_MEAN), "std": list(IMAGENET_STD)},
         },
         "output": {
+            "name": "logits",
             "type": "logits",
             "softmax": "apply in the runtime if probabilities are needed",
             "classOrder": list(COUNT_CLASSES),
@@ -241,8 +255,8 @@ def metadata_payload(
         "modelArchitecture": "mobilenet_v3_small",
         "framework": {
             "torch": torch.__version__,
-            "torchvision": __import__("torchvision").__version__,
-            "onnx": __import__("onnx").__version__,
+            "torchvision": torchvision.__version__,
+            "onnx": onnx.__version__,
         },
         "trainedAt": datetime.now(UTC).isoformat(),
         "dryRun": dry_run,
@@ -255,6 +269,12 @@ def metadata_payload(
             "blockMs": summary.get("blockMs"),
         },
     }
+
+
+def resolve_device(name: str) -> torch.device:
+    if name == "cpu" or not torch.cuda.is_available():
+        return torch.device("cpu")
+    return torch.device(name)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -274,11 +294,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--epochs", type=int, default=15)
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument(
-        "--device",
-        default="cpu",
-        help="cpu or cuda; default cpu",
-    )
+    parser.add_argument("--device", default="cpu", help="cpu or cuda; default cpu")
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -294,22 +310,19 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     epochs = 1 if args.dry_run else args.epochs
-    batch_size = min(args.batch_size, 4 if args.dry_run else args.batch_size)
-    device = torch.device(args.device if torch.cuda.is_available() or args.device == "cpu" else "cpu")
-
+    batch_size = min(args.batch_size, 4) if args.dry_run else args.batch_size
     manifest = load_manifest(export_dir)
     zone_results: list[dict] = []
     for zone in ZONES:
-        if not any(row.zone == zone for row in manifest):
+        if not any(row.zone == zone and row.label_source in TEACHER_SOURCES for row in manifest):
             continue
         zone_results.append(
             train_zone(
-                export_dir,
                 zone,
                 manifest,
                 out_dir,
                 dry_run=args.dry_run,
-                device=device,
+                device=resolve_device(args.device),
                 epochs=epochs,
                 batch_size=batch_size,
                 seed=args.seed,

@@ -7,9 +7,10 @@ Weights and ONNX output stay on disk only. The folder `training/output/` is giti
 
 ## Licence
 
-Stack: PyTorch and TorchVision (BSD-style), ONNX (Apache-2.0). No AGPL packages (no Ultralytics).
+Stack: PyTorch and TorchVision (BSD-style), ONNX (Apache-2.0), ONNX Script (MIT).
+No AGPL packages (no Ultralytics).
 
-Pinned versions are in `requirements.txt` (`torch==2.15.0`, `torchvision==0.29.2`).
+Pinned versions are in `requirements.txt` (`torch==2.15.0`, `torchvision==0.29.2`, `onnxscript==0.7.2`).
 
 ## Prepare data
 
@@ -19,8 +20,9 @@ From the repo root, with a configured label store:
 npm run dataset:export -- --out /path/to/export --classes 0,1,2+
 ```
 
-Train rows use `human_explicit` and confident LLM labels (same rules as the default export).
-The test split still uses only `human_explicit` as ground truth.
+Train rows in the export are `human_explicit`, confident LLM labels, and weak `human_implicit` labels.
+The script trains on `human_explicit` and `llm` only. It skips `human_implicit` rows.
+The test split still uses only `human_explicit` as ground truth. Val accuracy uses the val split only.
 
 ## Install (Python 3.12+)
 
@@ -57,15 +59,19 @@ Outputs:
 
 ### ONNX contract
 
-| Item           | Value                                                    |
-| -------------- | -------------------------------------------------------- |
-| Input name     | `input`                                                  |
-| Input layout   | `NCHW` (batch, 3, 224, 224)                              |
-| Input dtype    | `float32`                                                |
-| Pixel pipeline | Resize 224×224, `ToTensor` (0–1), then ImageNet mean/std |
-| Output name    | `logits`                                                 |
-| Output         | Raw logits length 3; softmax gives class probabilities   |
-| Class order    | `0`, `1`, `2+` (index 0, 1, 2)                           |
+| Item         | Value                                                                      |
+| ------------ | -------------------------------------------------------------------------- |
+| Input name   | `input`                                                                    |
+| Input layout | `NCHW`, fixed batch 1, shape `1 x 3 x 224 x 224`                           |
+| Input dtype  | `float32`                                                                  |
+| Input range  | `(pixel / 255 - mean) / std` with ImageNet mean and std                    |
+| Mean         | `0.485, 0.456, 0.406`                                                      |
+| Std          | `0.229, 0.224, 0.225`                                                      |
+| Output name  | `logits`                                                                   |
+| Output       | Raw logits length 3. Apply softmax in the runtime for class probabilities. |
+| Class order  | `0`, `1`, `2+` (index 0, 1, 2)                                             |
+
+Each ONNX file holds its own weights. There is no sidecar weight file.
 
 The same fields are in `metadata.json` under `classes`, `input`, and `output`, plus per-zone
 train/val accuracy and export source dates from `summary.json`.

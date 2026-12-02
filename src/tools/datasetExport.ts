@@ -145,13 +145,8 @@ const integer = (text: string): number | undefined => {
 
 const COUNT_CLASS_ARG = "0,1,2+";
 
-const parseClassScheme = (text: string): ExportClassScheme | undefined => {
-  const normalized = text.replace(/\s/g, "");
-  if (normalized === COUNT_CLASS_ARG || normalized === "0,1,2%2B") {
-    return "count";
-  }
-  return undefined;
-};
+const parseClassScheme = (text: string): ExportClassScheme | undefined =>
+  text.replace(/\s/g, "") === COUNT_CLASS_ARG ? "count" : undefined;
 
 // Gives the options, or the error text for a missing or bad argument.
 export const parseExportArgs = (args: ReadonlyArray<string>): ExportCliOptions | string => {

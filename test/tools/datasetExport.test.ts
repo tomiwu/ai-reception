@@ -167,6 +167,61 @@ describe("dataset export tool", () => {
       }),
     ),
   );
+
+  it.effect("writes count class folders and the manifest class column", () =>
+    withTempDir((dataDir) =>
+      Effect.gen(function* () {
+        const outDir = join(dataDir, "out");
+        const jpeg = yield* tinyJpeg();
+        const storeLayer = Layer.provideMerge(
+          makeLabelStore(),
+          Layer.succeed(SettingsConfig, baseSettings(dataDir)),
+        );
+        yield* Effect.gen(function* () {
+          const store = yield* LabelStore;
+          yield* store.save(saveInput(jpeg, 600_000, 0));
+          yield* store.save(saveInput(jpeg, 1_200_000, 1));
+          yield* store.save(saveInput(jpeg, 1_800_000, 4));
+          yield* store.save(saveInput(jpeg, 2_400_000, 2));
+          yield* store.saveHuman({
+            frameId: "2400000",
+            zone: "guest",
+            verdict: "wrong",
+            persons: 0,
+            by: "owner",
+            source: "human_explicit",
+            channel: "telegram",
+            at: 2_400_100,
+          });
+        }).pipe(Effect.provide(storeLayer));
+
+        yield* runDatasetExport({ ...exportOptions(outDir), classScheme: "count" }).pipe(
+          Effect.provide(Layer.succeed(SettingsConfig, baseSettings(dataDir))),
+        );
+
+        const manifestText = yield* Effect.promise(() =>
+          readFile(join(outDir, "manifest.csv"), "utf8"),
+        );
+        const manifest = parseManifestCsv(manifestText);
+        const byFrame = new Map(manifest.map((row) => [row.frameId, row]));
+        expect(byFrame.get("600000")?.class).toBe("0");
+        expect(byFrame.get("1200000")?.class).toBe("1");
+        expect(byFrame.get("1800000")?.class).toBe("2+");
+        expect(byFrame.get("2400000")).toMatchObject({
+          class: "0",
+          persons: 0,
+          labelSource: "human_explicit",
+          llmPersons: 2,
+        });
+        expect(manifestText).toContain(",2+,");
+        for (const row of manifest) {
+          expect(row.path).toBe(`guest/${row.split}/${row.class}/${row.frameId}-guest.jpg`);
+          const cropStat = yield* Effect.promise(() => stat(join(outDir, row.path)));
+          expect(cropStat.isFile()).toBe(true);
+        }
+      }),
+    ),
+  );
 });
 
 describe("dataset export tool errors", () => {
