@@ -1,0 +1,19 @@
+[package]
+name = "bar-app"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bar-app-core = { path = "../bar-app-core" }
+eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "glow"] }
+
+[target.'cfg(windows)'.dependencies]
+auto-launch = "0.6.0"
+rodio = "0.23.0"
+single-instance = "0.3.3"
+tray-icon = "0.27.0"

@@ -1,0 +1,15 @@
+[workspace]
+resolver = "3"
+members = ["apps/bar-app-core", "apps/bar-app"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+
+# bar-app lists crates for later issues. This scaffold does not use them yet.
+[workspace.lints.cargo]
+unused_dependencies = "allow"
