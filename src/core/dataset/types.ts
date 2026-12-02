@@ -1,0 +1,71 @@
+import type { LabelSource } from "../labelMerge.ts";
+import type { Zone } from "../zones.ts";
+
+export type DatasetSplit = "train" | "val" | "test";
+
+export type DatasetClass = "empty" | "person";
+
+export type AlertOutcome = "useful" | "missed";
+
+export type ManifestRow = {
+  readonly path: string;
+  readonly zone: Zone;
+  readonly split: DatasetSplit;
+  readonly class: DatasetClass;
+  readonly persons: number;
+  readonly labelSource: LabelSource;
+  readonly llmPersons: number | "";
+  readonly llmConfidence: number | "";
+  readonly model: string;
+  readonly at: number;
+  readonly frameId: string;
+  readonly alertOutcome: AlertOutcome | "";
+};
+
+export type ExportRatios = {
+  readonly train: number;
+  readonly val: number;
+  readonly test: number;
+};
+
+export type ExportSelection = {
+  readonly zones: ReadonlySet<Zone>;
+  readonly fromAt: number | undefined;
+  readonly toAt: number | undefined;
+  readonly minConfidence: number;
+  readonly humanOnly: boolean;
+  readonly includeReused: boolean;
+  readonly includeImplicitTrain: boolean;
+  readonly includeImplicitVal: boolean;
+};
+
+export type ExportCropInput = {
+  readonly frameId: string;
+  readonly at: number;
+  readonly zone: Zone;
+  readonly cropRel: string;
+  readonly mergedPersons: number;
+  readonly labelSource: LabelSource;
+  readonly llmPersons: number | undefined;
+  readonly llmConfidence: number | undefined;
+  readonly llmReused: boolean | undefined;
+  readonly model: string | undefined;
+  readonly alertOutcome: AlertOutcome | undefined;
+};
+
+export type SummaryCounts = {
+  readonly byZoneSplitClass: ReadonlyArray<readonly [string, number]>;
+  readonly byZoneSplitSource: ReadonlyArray<readonly [string, number]>;
+  readonly models: ReadonlyArray<string>;
+  readonly dateFrom: number | undefined;
+  readonly dateTo: number | undefined;
+  readonly total: number;
+};
+
+export type TruthMode = "explicit" | "human";
+
+export type PredictionRow = {
+  readonly path: string;
+  readonly class: DatasetClass;
+  readonly confidence: number;
+};
