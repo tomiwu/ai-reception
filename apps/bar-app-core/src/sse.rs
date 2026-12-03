@@ -1,3 +1,8 @@
+const MAX_EVENT_BYTES: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SseTooLarge;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseMessage {
     pub id: Option<String>,
@@ -18,7 +23,10 @@ impl SseParser {
         Self::default()
     }
 
-    pub fn push(&mut self, chunk: &str) -> Vec<SseMessage> {
+    pub fn push(&mut self, chunk: &str) -> Result<Vec<SseMessage>, SseTooLarge> {
+        if self.stored_len().saturating_add(chunk.len()) > MAX_EVENT_BYTES {
+            return Err(SseTooLarge);
+        }
         self.buffer.push_str(chunk);
         let mut out = Vec::new();
         while let Some((line_end, next)) = line_span(&self.buffer) {
@@ -35,7 +43,14 @@ impl SseParser {
             }
             self.apply_field(&line);
         }
-        out
+        Ok(out)
+    }
+
+    fn stored_len(&self) -> usize {
+        self.buffer.len()
+            + self.id.as_ref().map_or(0, String::len)
+            + self.event.as_ref().map_or(0, String::len)
+            + self.data.iter().map(String::len).sum::<usize>()
     }
 
     fn dispatch(&mut self) -> Option<SseMessage> {
@@ -88,7 +103,7 @@ mod tests {
     fn parses_basic_event_with_crlf() {
         let mut parser = SseParser::new();
         let chunk = "id: 1\r\nevent: state\r\ndata: {\"state\":\"EMPTY\"}\r\n\r\n";
-        let msgs = parser.push(chunk);
+        let msgs = parser.push(chunk).expect("sse");
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].id.as_deref(), Some("1"));
         assert_eq!(msgs[0].event.as_deref(), Some("state"));
@@ -98,13 +113,15 @@ mod tests {
     #[test]
     fn splits_chunks_and_skips_comments() {
         let mut parser = SseParser::new();
-        let first = parser.push("id: 2\r\nevent: alert\r\n");
+        let first = parser.push("id: 2\r\nevent: alert\r\n").expect("sse");
         assert!(first.is_empty());
-        let second = parser.push(": keep-alive\r\ndata: {}\r\n\r\nid: 3\r\ndata: x\r\n");
+        let second = parser
+            .push(": keep-alive\r\ndata: {}\r\n\r\nid: 3\r\ndata: x\r\n")
+            .expect("sse");
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].id.as_deref(), Some("2"));
         assert_eq!(second[0].event.as_deref(), Some("alert"));
-        let third = parser.push("\r\n");
+        let third = parser.push("\r\n").expect("sse");
         assert_eq!(third.len(), 1);
         assert_eq!(third[0].id.as_deref(), Some("3"));
         assert_eq!(third[0].data, vec!["x".to_string()]);
@@ -113,8 +130,8 @@ mod tests {
     #[test]
     fn splits_a_crlf_across_chunks() {
         let mut parser = SseParser::new();
-        assert!(parser.push("data: z\r").is_empty());
-        let msgs = parser.push("\n\r\n");
+        assert!(parser.push("data: z\r").expect("sse").is_empty());
+        let msgs = parser.push("\n\r\n").expect("sse");
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].data, vec!["z".to_string()]);
     }
@@ -122,7 +139,7 @@ mod tests {
     #[test]
     fn blank_line_of_lf_and_crlf_ends_the_event() {
         let mut parser = SseParser::new();
-        let msgs = parser.push("data: q\n\r\n");
+        let msgs = parser.push("data: q\n\r\n").expect("sse");
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].data, vec!["q".to_string()]);
     }
@@ -130,7 +147,9 @@ mod tests {
     #[test]
     fn does_not_merge_events_across_a_blank_line() {
         let mut parser = SseParser::new();
-        let msgs = parser.push("event: state\r\n\r\ndata: {}\n\n");
+        let msgs = parser
+            .push("event: state\r\n\r\ndata: {}\n\n")
+            .expect("sse");
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].event, None);
         assert_eq!(msgs[0].data, vec!["{}".to_string()]);
@@ -139,8 +158,8 @@ mod tests {
     #[test]
     fn skips_comment_only_blocks_and_keeps_the_id() {
         let mut parser = SseParser::new();
-        assert!(parser.push(": keep-alive\n\n").is_empty());
-        let msgs = parser.push("id: 4\n\ndata: b\n\n");
+        assert!(parser.push(": keep-alive\n\n").expect("sse").is_empty());
+        let msgs = parser.push("id: 4\n\ndata: b\n\n").expect("sse");
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].id.as_deref(), Some("4"));
         assert_eq!(msgs[0].data, vec!["b".to_string()]);
@@ -149,7 +168,7 @@ mod tests {
     #[test]
     fn strips_one_leading_space_from_a_field() {
         let mut parser = SseParser::new();
-        let msgs = parser.push("data:  hi\n\n");
+        let msgs = parser.push("data:  hi\n\n").expect("sse");
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].data, vec![" hi".to_string()]);
     }
@@ -157,9 +176,16 @@ mod tests {
     #[test]
     fn keeps_each_data_line_and_skips_an_empty_one() {
         let mut parser = SseParser::new();
-        assert!(parser.push("data:\n\n").is_empty());
-        let msgs = parser.push("data: a\ndata: b\n\n");
+        assert!(parser.push("data:\n\n").expect("sse").is_empty());
+        let msgs = parser.push("data: a\ndata: b\n\n").expect("sse");
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].data, vec!["a".to_string(), "b".to_string()]);
+    }
+
+    #[test]
+    fn rejects_an_event_past_the_size_limit() {
+        let mut parser = SseParser::new();
+        let chunk = format!("data: {}\n\n", "x".repeat(MAX_EVENT_BYTES));
+        assert_eq!(parser.push(&chunk), Err(SseTooLarge));
     }
 }
