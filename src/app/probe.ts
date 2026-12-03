@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { Effect, FileSystem } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
 import { FrameSource } from "../frames/FrameSource.ts";
+import { FaceBlur } from "../label/FaceBlur.ts";
 import { Labeler, type ZoneLabel } from "../label/Labeler.ts";
 import { LlmUsage, type LlmUsageSnapshot } from "../label/LlmUsage.ts";
 import { cropZones } from "./framePipeline.ts";
@@ -18,6 +19,7 @@ export type ProbeLabels = {
 
 // Takes one frame. Writes `frame.jpg` and `crop-<zone>.jpg` to `outDir`.
 // With `label`, calls the labeler once and gives the labels and the token counts.
+// The labeler gets the crops with blurred faces, as in the frame pipeline.
 export const runProbe = (options: ProbeOptions) =>
   Effect.gen(function* () {
     const settings = yield* SettingsConfig;
@@ -32,7 +34,12 @@ export const runProbe = (options: ProbeOptions) =>
     if (!options.label) {
       return undefined;
     }
-    const labels = yield* (yield* Labeler).label(crops);
+    const llmCrops = yield* (yield* FaceBlur).llmCrops({
+      frameJpeg: frame.jpeg,
+      crops,
+      personBoxes: undefined,
+    });
+    const labels = yield* (yield* Labeler).label(llmCrops);
     const tokens = yield* (yield* LlmUsage).drain();
     return { labels, tokens } satisfies ProbeLabels;
   });

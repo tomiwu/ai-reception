@@ -14,6 +14,7 @@ import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import { utcDayKey } from "../../src/core/utcDay.ts";
 import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
 import { LatestFrameLive } from "../../src/frames/LatestFrame.ts";
+import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
 import { GatedLabelerLive } from "../../src/label/GatedLabeler.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
 import { LabelStoreLive } from "../../src/label/LabelStore.ts";
@@ -67,7 +68,7 @@ const pipelineLayers = (
     LatestFrameLive,
     localLayer,
     GatedLabelerLive.pipe(
-      Layer.provide(Layer.mergeAll(LabelerTest(labelScript), PersonDetectorTest([]))),
+      Layer.provide(Layer.mergeAll(LabelerTest(labelScript), PersonDetectorTest([]), FaceBlurNoop)),
       Layer.provide(localLayer),
     ),
     ReceptionStateServiceLive({

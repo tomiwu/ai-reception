@@ -9,6 +9,7 @@ import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts
 import { LocalClassifierError, LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { LocalClassifierTest } from "../../src/label/LocalClassifierTest.ts";
 import { PersonDetectorError } from "../../src/label/PersonDetector.ts";
+import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
 import {
   type PersonDetectorScriptEntry,
   PersonDetectorTest,
@@ -67,6 +68,7 @@ const baseSettings = (overrides: Partial<Settings> = {}): Settings => ({
   motionThreshold: 6,
   maxLabelAgeSeconds: 60,
   llmMaxCallsPerMinute: 12,
+  faceBlur: "off",
   ...overrides,
 });
 
@@ -82,6 +84,7 @@ const testLayer = (
       LabelerTest(script),
       PersonDetectorTest(detectorScript),
       LocalClassifierNoop,
+      FaceBlurNoop,
     ),
   );
 
@@ -106,6 +109,7 @@ const localLayer = (
       LabelerTest(labelScript),
       PersonDetectorTest(detectorScript),
       LocalClassifierTest(script),
+      FaceBlurNoop,
     ),
   );
 
@@ -335,6 +339,7 @@ describe("GatedLabeler", () => {
           slowLabeler,
           PersonDetectorTest([]),
           LocalClassifierNoop,
+          FaceBlurNoop,
         ),
       );
       const results = yield* Effect.gen(function* () {

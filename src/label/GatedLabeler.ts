@@ -1,4 +1,4 @@
-import { Clock, Context, Effect, Layer, Ref, Semaphore } from "effect";
+import { Clock, Context, Effect, Layer, Option, Ref, Semaphore } from "effect";
 import { SettingsConfig, usesLocalForState } from "../config/Config.ts";
 import { decideLocalSwitch } from "../core/localSwitch.ts";
 import {
@@ -18,7 +18,14 @@ import {
 import { emptyRateLimitState, type RateLimitState, tryTake } from "../core/rateLimit.ts";
 import { configuredZones } from "../core/zones.ts";
 import type { ZoneCrop } from "../frames/ImageOps.ts";
-import { Labeler, type LabelerError, LabelerRateLimited, type ZoneLabel } from "./Labeler.ts";
+import { FaceBlur } from "./FaceBlur.ts";
+import {
+  Labeler,
+  LabelerBadResponse,
+  type LabelerError,
+  LabelerRateLimited,
+  type ZoneLabel,
+} from "./Labeler.ts";
 import { LocalClassifier } from "./LocalClassifier.ts";
 import { PersonDetector } from "./PersonDetector.ts";
 
@@ -87,6 +94,7 @@ export const makeGatedLabeler = () =>
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
       const inner = yield* Labeler;
+      const faceBlur = yield* FaceBlur;
       const detector = yield* PersonDetector;
       const localClassifier = yield* LocalClassifier;
       const stateRef = yield* Ref.make<GatedState>({
@@ -295,13 +303,33 @@ export const makeGatedLabeler = () =>
               return yield* reuseOrFail(fresh, new LabelerRateLimited({}), gate);
             }
 
+            // Blur before the budget is used. A frame that is not sent does not use the budget.
+            const llmCrops = yield* faceBlur
+              .llmCrops({ frameJpeg: input.frameJpeg, crops, personBoxes: filtered?.boxes })
+              .pipe(
+                Effect.tapError((error) =>
+                  Effect.logWarning({ event: "face_blur_failed", reason: error.reason }),
+                ),
+                Effect.option,
+              );
+            if (Option.isNone(llmCrops)) {
+              if (fresh === undefined) {
+                yield* setLabelerStatus("failing");
+              }
+              return yield* reuseOrFail(
+                fresh,
+                new LabelerBadResponse({ reason: "face_blur_failed" }),
+                gate,
+              );
+            }
+
             // A failed call also uses the daily budget. Thus keep the time before the call.
             yield* Ref.update(stateRef, (current) => ({
               ...current,
               rateLimit: take.state,
               llmCallTimes: [...llmCallTimes, now],
             }));
-            return yield* inner.label(crops).pipe(
+            return yield* inner.label(llmCrops.value).pipe(
               Effect.map((labels) =>
                 labels.map((item) => ({ ...item, reused: false, source: "llm" as const })),
               ),
