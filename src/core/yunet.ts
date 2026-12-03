@@ -1,9 +1,18 @@
 import type { FaceBox } from "./faceBlur.ts";
+import { nms } from "./nms.ts";
 
-export const YUNET_INPUT_SIZE = 320;
+// OpenCV Zoo YuNet (2023mar) has anchor-free heads at three strides.
+// Each stride has the outputs cls_<s>, obj_<s>, bbox_<s> and kps_<s>.
+const STRIDES = [8, 16, 32] as const;
+// Same value as the OpenCV FaceDetectorYN default.
+const NMS_IOU = 0.3;
 
-const DETECTION_FIELDS = 15;
-const SCORE_INDEX = 14;
+// A multiple of 32. The frame fits in this square, with black padding at the right and bottom.
+export const YUNET_INPUT_SIZE = 640;
+
+export const yunetOutputNames: ReadonlyArray<string> = ["cls", "obj", "bbox"].flatMap((head) =>
+  STRIDES.map((stride) => `${head}_${stride}`),
+);
 
 export type YunetDecodeOptions = {
   readonly imageWidth: number;
@@ -11,56 +20,61 @@ export type YunetDecodeOptions = {
   readonly minConfidence: number;
 };
 
-// RGB bytes (HWC) at YUNET_INPUT_SIZE to NCHW float32, values 0-255 (YuNet uses RGB).
+// RGB bytes (HWC) to the YuNet input: BGR planes (CHW), values 0-255, as OpenCV blobFromImage.
 export const yunetInput = (rgb: Uint8Array): Float32Array => {
   const plane = YUNET_INPUT_SIZE * YUNET_INPUT_SIZE;
   const tensor = new Float32Array(3 * plane);
   for (let pixel = 0; pixel < plane; pixel++) {
-    tensor[pixel] = rgb[pixel * 3] ?? 0;
+    tensor[pixel] = rgb[pixel * 3 + 2] ?? 0;
     tensor[plane + pixel] = rgb[pixel * 3 + 1] ?? 0;
-    tensor[2 * plane + pixel] = rgb[pixel * 3 + 2] ?? 0;
+    tensor[2 * plane + pixel] = rgb[pixel * 3] ?? 0;
   }
   return tensor;
 };
 
-// Output shape is 1 x N x 15. Each row is x,y,w,h, five landmarks, score (OpenCV YuNet).
+const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));
+
+// Gives face boxes in normalised 0-1 frame coordinates. The decode is the same as in
+// OpenCV FaceDetectorYN: score = sqrt(cls * obj), box centre = (cell + offset) * stride,
+// box size = exp(log size) * stride.
+// Gives undefined when an output is missing or does not have the shape for the input size.
 export const decodeYunet = (
-  rows: Float32Array,
-  detectionCount: number,
+  outputs: Readonly<Record<string, Float32Array | undefined>>,
   options: YunetDecodeOptions,
 ): ReadonlyArray<FaceBox> | undefined => {
-  if (detectionCount < 0 || rows.length !== detectionCount * DETECTION_FIELDS) {
-    return undefined;
-  }
-  // The runtime resizes the frame to 320x320 with fit fill, as in OpenCV blobFromImage.
-  const toNormX = (modelX: number): number => clamp01(modelX / YUNET_INPUT_SIZE);
-  const toNormY = (modelY: number): number => clamp01(modelY / YUNET_INPUT_SIZE);
-  const toNormW = (modelW: number): number => clamp01(modelW / YUNET_INPUT_SIZE);
-  const toNormH = (modelH: number): number => clamp01(modelH / YUNET_INPUT_SIZE);
-
+  const scale = Math.min(
+    YUNET_INPUT_SIZE / options.imageWidth,
+    YUNET_INPUT_SIZE / options.imageHeight,
+  );
+  const toWidth = (pixels: number) => pixels / scale / options.imageWidth;
+  const toHeight = (pixels: number) => pixels / scale / options.imageHeight;
   const faces: Array<FaceBox> = [];
-  for (let index = 0; index < detectionCount; index++) {
-    const offset = index * DETECTION_FIELDS;
-    const score = rows[offset + SCORE_INDEX] ?? 0;
-    if (score < options.minConfidence) {
-      continue;
+  for (const stride of STRIDES) {
+    const cells = YUNET_INPUT_SIZE / stride;
+    const count = cells * cells;
+    const cls = outputs[`cls_${stride}`];
+    const obj = outputs[`obj_${stride}`];
+    const bbox = outputs[`bbox_${stride}`];
+    if (cls?.length !== count || obj?.length !== count || bbox?.length !== count * 4) {
+      return undefined;
     }
-    const x = rows[offset] ?? 0;
-    const y = rows[offset + 1] ?? 0;
-    const w = rows[offset + 2] ?? 0;
-    const h = rows[offset + 3] ?? 0;
-    if (w <= 0 || h <= 0) {
-      continue;
+    for (let cell = 0; cell < count; cell++) {
+      const confidence = Math.sqrt(clamp01(cls[cell] ?? 0) * clamp01(obj[cell] ?? 0));
+      if (confidence < options.minConfidence) {
+        continue;
+      }
+      const centreX = ((cell % cells) + (bbox[cell * 4] ?? 0)) * stride;
+      const centreY = (Math.floor(cell / cells) + (bbox[cell * 4 + 1] ?? 0)) * stride;
+      const w = Math.exp(bbox[cell * 4 + 2] ?? 0) * stride;
+      const h = Math.exp(bbox[cell * 4 + 3] ?? 0) * stride;
+      faces.push({
+        x: toWidth(centreX - w / 2),
+        y: toHeight(centreY - h / 2),
+        w: toWidth(w),
+        h: toHeight(h),
+        confidence,
+      });
     }
-    faces.push({
-      x: toNormX(x),
-      y: toNormY(y),
-      w: toNormW(w),
-      h: toNormH(h),
-      confidence: score,
-    });
   }
-  return faces;
+  return nms(faces, NMS_IOU);
 };
-
-const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));

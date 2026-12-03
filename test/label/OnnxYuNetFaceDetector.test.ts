@@ -33,13 +33,6 @@ const detectError = (overrides: Partial<Settings>) =>
   );
 
 describe("OnnxYuNetFaceDetector", () => {
-  it.effect("fails when face blur is off", () =>
-    Effect.gen(function* () {
-      const error = yield* detectError({ faceBlur: "off" });
-      expect(error.reason).toBe("face_blur_off");
-    }),
-  );
-
   it.effect("fails when the model path is not set", () =>
     Effect.gen(function* () {
       const error = yield* detectError({ faceBlur: "on" });

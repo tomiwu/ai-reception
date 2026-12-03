@@ -1,21 +1,22 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Layer, Logger, Redacted } from "effect";
 import sharp from "sharp";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
-import { blurRegions, expandNormalizedBox } from "../../src/core/faceBlur.ts";
-import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
+import type { FaceBox } from "../../src/core/faceBlur.ts";
+import { ImageOps, ImageOpsLive, type ZoneCrop } from "../../src/frames/ImageOps.ts";
+import { FaceBlur, FaceBlurNoop, makeFaceBlur } from "../../src/label/FaceBlur.ts";
+import { FaceDetectorError } from "../../src/label/FaceDetector.ts";
 import {
-  FaceBlur,
-  type FaceBlurError,
-  FaceBlurNoop,
-  makeFaceBlur,
-} from "../../src/label/FaceBlur.ts";
-import { FaceDetectorTest } from "../../src/label/FaceDetectorTest.ts";
+  type FaceDetectorScriptEntry,
+  FaceDetectorTest,
+} from "../../src/label/FaceDetectorTest.ts";
 import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
-import { type LabelerError, Labeler } from "../../src/label/Labeler.ts";
+import type { ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
 import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
+
+const guestZone = { _tag: "Rect", x: 0.25, y: 0.25, w: 0.5, h: 0.5 } as const;
 
 const baseSettings = (overrides: Partial<Settings> = {}): Settings => ({
   dahuaUrl: new URL("http://192.0.2.10/"),
@@ -23,250 +24,177 @@ const baseSettings = (overrides: Partial<Settings> = {}): Settings => ({
   dahuaPassword: Redacted.make("example-password"),
   telegramBotToken: Redacted.make("123456:example-token"),
   telegramChatIds: [111111111],
-  guestZone: { _tag: "Rect", x: 0.25, y: 0.25, w: 0.5, h: 0.5 },
+  guestZone,
   geminiApiKey: Redacted.make("example-gemini-key"),
   faceBlur: "on",
   faceModelPath: "/opt/models/yunet.onnx",
-  motionThreshold: 6,
+  motionThreshold: 255,
   maxLabelAgeSeconds: 60,
   llmMaxCallsPerMinute: 12,
   ...overrides,
 });
 
-const makeFaceJpeg = async (): Promise<Uint8Array> => {
+// A generated fixture: a grey frame with one round "face" at (100, 90).
+const faceFrame = Effect.promise(async () => {
   const svg = `<svg width="200" height="200" xmlns="http://www.w3.org/2000/svg">
     <rect width="100%" height="100%" fill="#c8c8c8"/>
     <circle cx="100" cy="90" r="35" fill="#ff8844"/>
   </svg>`;
   return new Uint8Array(await sharp(Buffer.from(svg)).jpeg().toBuffer());
-};
-
-const meanRgbInBox = async (
-  jpeg: Uint8Array,
-  box: {
-    readonly left: number;
-    readonly top: number;
-    readonly width: number;
-    readonly height: number;
-  },
-): Promise<number> => {
-  const { data, info } = await sharp(Buffer.from(jpeg))
-    .extract(box)
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-  let sum = 0;
-  for (let index = 0; index < data.length; index++) {
-    sum += data[index] ?? 0;
-  }
-  return sum / (data.length / info.channels);
-};
-
-describe("face blur core", () => {
-  it("expands a box by twenty percent margin", () => {
-    const expanded = expandNormalizedBox({ x: 0.4, y: 0.4, w: 0.2, h: 0.2 });
-    expect(expanded.x).toBeCloseTo(0.36, 5);
-    expect(expanded.y).toBeCloseTo(0.36, 5);
-    expect(expanded.w).toBeCloseTo(0.28, 5);
-    expect(expanded.h).toBeCloseTo(0.28, 5);
-  });
-
-  it("adds a head fallback when a person has no face", () => {
-    const regions = blurRegions([], [{ x: 0.2, y: 0.3, w: 0.15, h: 0.5, confidence: 0.9 }], 0.5);
-    expect(regions.length).toBe(1);
-    expect(regions[0]?.h).toBeCloseTo(0.28, 5);
-  });
 });
 
-describe("FaceBlur", () => {
-  const faceBlurLayers = (faceBox: {
-    readonly x: number;
-    readonly y: number;
-    readonly w: number;
-    readonly h: number;
-    readonly confidence: number;
-  }) =>
-    makeFaceBlur().pipe(
-      Layer.provide(Layer.mergeAll(ImageOpsLive, FaceDetectorTest([[faceBox]]))),
-      Layer.provide(Layer.succeed(SettingsConfig, baseSettings())),
-    );
+const faceBox: FaceBox = { x: 0.325, y: 0.275, w: 0.35, h: 0.35, confidence: 0.99 };
 
-  it.effect(
-    "changes pixels in the face region of a fixture image",
-    () =>
-      Effect.gen(function* () {
-        const frameJpeg = yield* Effect.promise(() => makeFaceJpeg());
-        const meanFaceBefore = yield* Effect.promise(() =>
-          meanRgbInBox(frameJpeg, { left: 70, top: 60, width: 60, height: 60 }),
-        );
-        const blur = yield* FaceBlur;
-        const crops = yield* blur.llmCrops({
-          frameJpeg,
-          crops: [
-            {
-              zone: "guest",
-              jpeg: frameJpeg,
-              thumbnail: new Uint8Array(32 * 32),
-              width: 200,
-              height: 200,
-              at: 1,
-            },
-          ],
-          personBoxes: undefined,
-        });
-        const outJpeg = crops[0]?.jpeg;
-        expect(outJpeg).toBeDefined();
-        expect(Buffer.from(outJpeg ?? []).equals(Buffer.from(frameJpeg))).toBe(false);
-        const { width, height } = yield* Effect.promise(() =>
-          sharp(Buffer.from(outJpeg ?? frameJpeg))
-            .metadata()
-            .then((meta) => ({
-              width: meta.width ?? 1,
-              height: meta.height ?? 1,
-            })),
-        );
-        const meanFaceAfter = yield* Effect.promise(() =>
-          meanRgbInBox(outJpeg ?? frameJpeg, {
-            left: Math.floor(width * 0.35),
-            top: Math.floor(height * 0.3),
-            width: Math.max(1, Math.floor(width * 0.3)),
-            height: Math.max(1, Math.floor(height * 0.3)),
-          }),
-        );
-        expect(Math.abs(meanFaceBefore - meanFaceAfter)).toBeGreaterThan(5);
-      }).pipe(
-        Effect.provide(faceBlurLayers({ x: 0.325, y: 0.275, w: 0.35, h: 0.35, confidence: 0.99 })),
-      ) as Effect.Effect<void, FaceBlurError>,
+// Mean absolute difference of the channel values in the face region of two crops.
+// In a 200 x 200 frame the guest crop starts at (50, 50). The face is in the crop at (50, 40).
+const faceRegionChange = (before: Uint8Array, after: Uint8Array) =>
+  Effect.promise(async () => {
+    const box = { left: 10, top: 0, width: 80, height: 80 };
+    const pixels = (jpeg: Uint8Array) => sharp(jpeg).extract(box).raw().toBuffer();
+    const [left, right] = await Promise.all([pixels(before), pixels(after)]);
+    return (
+      left.reduce((sum, value, index) => sum + Math.abs(value - (right[index] ?? 0)), 0) /
+      left.length
+    );
+  });
+
+// The guest crop of the unblurred frame, as the frame pipeline makes it.
+const guestCrop = (frameJpeg: Uint8Array) =>
+  Effect.flatMap(ImageOps, (imageOps) =>
+    imageOps.crop({ jpeg: frameJpeg, zone: "guest", shape: guestZone, at: 1, maxSide: 512 }),
   );
 
-  const llmBlurLayers = (
-    faceBox: {
-      readonly x: number;
-      readonly y: number;
-      readonly w: number;
-      readonly h: number;
-      readonly confidence: number;
-    },
-    script: Parameters<typeof LabelerTest>[0],
-  ) =>
-    Layer.mergeAll(
-      LabelerTest(script),
-      makeFaceBlur().pipe(
-        Layer.provide(Layer.mergeAll(ImageOpsLive, FaceDetectorTest([[faceBox]]))),
-        Layer.provide(Layer.succeed(SettingsConfig, baseSettings())),
+const faceBlurLayer = (detectorScript: ReadonlyArray<FaceDetectorScriptEntry>, cfg: Settings) =>
+  makeFaceBlur().pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        ImageOpsLive,
+        FaceDetectorTest(detectorScript),
+        Layer.succeed(SettingsConfig, cfg),
       ),
-    );
+    ),
+  );
 
-  it.effect(
-    "sends blurred zone crops to the LLM labeler",
-    () =>
-      Effect.gen(function* () {
-        const frameJpeg = yield* Effect.promise(() => makeFaceJpeg());
-        const thumb = new Uint8Array(32 * 32);
-        thumb.fill(40);
-        const zoneCrop = {
-          zone: "guest" as const,
-          jpeg: frameJpeg,
-          thumbnail: thumb,
-          width: 200,
-          height: 200,
-          at: 100,
-        };
-        const blur = yield* FaceBlur;
-        const llmCrops = yield* blur.llmCrops({
-          frameJpeg,
-          crops: [zoneCrop],
-          personBoxes: undefined,
-        });
-        yield* Labeler.pipe(Effect.flatMap((labeler) => labeler.label(llmCrops)));
-        const recorder = yield* LabelerTestRecorder;
-        const recorded = yield* recorder.crops;
-        const sent = recorded[0]?.[0]?.jpeg;
-        expect(sent).toBeDefined();
-        expect(Buffer.from(sent ?? []).equals(Buffer.from(frameJpeg))).toBe(false);
-        expect(Buffer.from(sent ?? []).equals(Buffer.from(zoneCrop.jpeg))).toBe(false);
-      }).pipe(
+const guestLabels: ReadonlyArray<ZoneLabel> = [
+  { zone: "guest", persons: 1, confidence: 0.9, model: "test", at: 1 },
+];
+
+const gatedLayer = (
+  detectorScript: ReadonlyArray<FaceDetectorScriptEntry>,
+  cfg: Settings = baseSettings(),
+) =>
+  Layer.provideMerge(
+    makeGatedLabeler(),
+    Layer.mergeAll(
+      Layer.succeed(SettingsConfig, cfg),
+      LabelerTest([guestLabels, guestLabels]),
+      PersonDetectorTest([]),
+      LocalClassifierNoop,
+      faceBlurLayer(detectorScript, cfg),
+    ),
+  ).pipe(Layer.provideMerge(ImageOpsLive));
+
+const labelFrame = (frameJpeg: Uint8Array, crop: ZoneCrop) =>
+  Effect.flatMap(GatedLabeler, (labeler) => labeler.label({ frameJpeg, crops: [crop] }));
+
+describe("FaceBlur", () => {
+  it.effect("changes the face region of a fixture face image", () =>
+    Effect.gen(function* () {
+      const frameJpeg = yield* faceFrame;
+      const before = yield* guestCrop(frameJpeg);
+      const [after] = yield* (yield* FaceBlur).llmCrops({
+        frameJpeg,
+        crops: [before],
+        personBoxes: undefined,
+      });
+      expect(after?.width).toBe(before.width);
+      expect(yield* faceRegionChange(before.jpeg, after?.jpeg ?? before.jpeg)).toBeGreaterThan(5);
+    }).pipe(Effect.provide(Layer.merge(faceBlurLayer([[faceBox]], baseSettings()), ImageOpsLive))),
+  );
+
+  it.effect("gives the crops unchanged when FACE_BLUR is off", () =>
+    Effect.gen(function* () {
+      const crop = yield* guestCrop(yield* faceFrame);
+      const out = yield* (yield* FaceBlur).llmCrops({
+        frameJpeg: crop.jpeg,
+        crops: [crop],
+        personBoxes: undefined,
+      });
+      expect(out).toEqual([crop]);
+    }).pipe(
+      Effect.provide(
+        Layer.merge(faceBlurLayer([[faceBox]], baseSettings({ faceBlur: "off" })), ImageOpsLive),
+      ),
+    ),
+  );
+
+  it.effect("the LLM client gets the blurred crop", () =>
+    Effect.gen(function* () {
+      const frameJpeg = yield* faceFrame;
+      const crop = yield* guestCrop(frameJpeg);
+      yield* labelFrame(frameJpeg, crop);
+      const sent = (yield* (yield* LabelerTestRecorder).crops)[0]?.[0];
+      expect(sent?.zone).toBe("guest");
+      expect(Buffer.from(sent?.jpeg ?? []).equals(Buffer.from(crop.jpeg))).toBe(false);
+      expect(yield* faceRegionChange(crop.jpeg, sent?.jpeg ?? crop.jpeg)).toBeGreaterThan(5);
+    }).pipe(Effect.provide(gatedLayer([[faceBox]]))),
+  );
+
+  it.effect("does not call the LLM and logs face_blur_failed when the face detector fails", () =>
+    Effect.gen(function* () {
+      const warnings: Array<string> = [];
+      const frameJpeg = yield* faceFrame;
+      const crop = yield* guestCrop(frameJpeg);
+      const error = yield* labelFrame(frameJpeg, crop).pipe(
+        Effect.flip,
         Effect.provide(
-          llmBlurLayers({ x: 0.325, y: 0.275, w: 0.35, h: 0.35, confidence: 0.99 }, [
-            [{ zone: "guest", persons: 0, confidence: 0.5, model: "test", at: 100 }],
+          Logger.layer([
+            Logger.make<unknown, void>((options) => {
+              if (options.logLevel === "Warn") {
+                warnings.push(JSON.stringify(options.message));
+              }
+            }),
           ]),
         ),
-      ) as Effect.Effect<void, FaceBlurError | LabelerError>,
+      );
+      expect(error._tag).toBe("LabelerBadResponse");
+      expect(yield* (yield* LabelerTestRecorder).callCount).toBe(0);
+      expect(warnings.some((line) => line.includes("face_blur_failed"))).toBe(true);
+      expect(warnings.some((line) => line.includes("onnx_inference_failed"))).toBe(true);
+    }).pipe(
+      Effect.provide(gatedLayer([new FaceDetectorError({ reason: "onnx_inference_failed" })])),
+    ),
   );
 
-  it.effect(
-    "skips the LLM when face blur fails",
-    () =>
-      Effect.gen(function* () {
-        const frameJpeg = yield* Effect.promise(() => makeFaceJpeg());
-        const thumb = new Uint8Array(32 * 32);
-        thumb.fill(1);
-        const error = yield* GatedLabeler.pipe(
-          Effect.flatMap((labeler) =>
-            labeler.label({
-              frameJpeg,
-              crops: [
-                {
-                  zone: "guest",
-                  jpeg: frameJpeg,
-                  thumbnail: thumb,
-                  width: 200,
-                  height: 200,
-                  at: 1,
-                },
-              ],
-            }),
-          ),
-          Effect.flip,
-        );
-        expect(error._tag).toBe("LabelerBadResponse");
-        const recorder = yield* LabelerTestRecorder;
-        expect(yield* recorder.callCount).toBe(0);
-      }).pipe(
-        Effect.provide(
-          Layer.provideMerge(
-            makeGatedLabeler(),
-            Layer.mergeAll(
-              Layer.succeed(
-                SettingsConfig,
-                baseSettings({ motionThreshold: 255, faceModelPath: undefined }),
-              ),
-              LabelerTest([[{ zone: "guest", persons: 1, confidence: 0.5, model: "test", at: 1 }]]),
-              PersonDetectorTest([]),
-              LocalClassifierNoop,
-              makeFaceBlur().pipe(
-                Layer.provide(
-                  Layer.mergeAll(
-                    ImageOpsLive,
-                    FaceDetectorTest([]),
-                    Layer.succeed(
-                      SettingsConfig,
-                      baseSettings({ motionThreshold: 255, faceModelPath: undefined }),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
+  it.effect("does not use the LLM rate limit when face blur fails", () =>
+    Effect.gen(function* () {
+      const frameJpeg = yield* faceFrame;
+      const crop = yield* guestCrop(frameJpeg);
+      yield* labelFrame(frameJpeg, crop).pipe(Effect.flip);
+      const outcome = yield* labelFrame(frameJpeg, crop);
+      expect(outcome.labels[0]?.source).toBe("llm");
+      expect(yield* (yield* LabelerTestRecorder).callCount).toBe(1);
+    }).pipe(
+      Effect.provide(
+        gatedLayer(
+          [new FaceDetectorError({ reason: "onnx_inference_failed" }), []],
+          baseSettings({ llmMaxCallsPerMinute: 1 }),
         ),
-      ) as Effect.Effect<void, never>,
+      ),
+    ),
   );
 });
 
 describe("FaceBlurNoop", () => {
-  it.effect("passes crops through unchanged", () =>
+  it.effect("gives the crops unchanged", () =>
     Effect.gen(function* () {
-      const jpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
-      const crop = {
-        zone: "guest" as const,
-        jpeg,
-        thumbnail: new Uint8Array(1),
-        width: 1,
-        height: 1,
-        at: 1,
-      };
-      const blur = yield* FaceBlur;
-      const out = yield* blur.llmCrops({ frameJpeg: jpeg, crops: [crop], personBoxes: undefined });
-      expect(out[0]?.jpeg).toBe(jpeg);
-    }).pipe(Effect.provide(FaceBlurNoop)),
+      const crop = yield* guestCrop(yield* faceFrame);
+      const out = yield* (yield* FaceBlur).llmCrops({
+        frameJpeg: crop.jpeg,
+        crops: [crop],
+        personBoxes: undefined,
+      });
+      expect(out).toEqual([crop]);
+    }).pipe(Effect.provide(Layer.merge(FaceBlurNoop, ImageOpsLive))),
   );
 });

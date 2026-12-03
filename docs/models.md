@@ -55,7 +55,8 @@ When `AI_RECEPTION_FACE_BLUR=on` (default), zone crops sent to the LLM are taken
 - Name: YuNet (`face_detection_yunet_2023mar` from OpenCV Zoo)
 - Licence: MIT
 - Runtime: `onnxruntime-node` 1.31.1 (MIT), CPU only
-- Input `1×3×320×320`, RGB, values 0-255 (resize with fit fill). Output `1×N×15` with box, landmarks and score. The service decodes rows in `src/core/yunet.ts`.
+- Input `1×3×640×640`, BGR, values 0-255. The frame keeps its aspect ratio, with black padding at the right and bottom.
+- Outputs `cls_8|16|32`, `obj_8|16|32`, `bbox_8|16|32` and `kps_8|16|32` (one row per grid cell). The service decodes them in `src/core/yunet.ts`, as OpenCV `FaceDetectorYN` does, then applies NMS.
 
 Download on the deploy host (example URL — verify before use):
 

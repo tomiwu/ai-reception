@@ -1,14 +1,16 @@
 import type { PersonBox } from "./personFilter.ts";
 
-export type FaceBox = {
+// Normalised 0-1 frame coordinates, the same as a person box.
+export type FaceBox = PersonBox;
+
+export type NormalizedBox = {
   readonly x: number;
   readonly y: number;
   readonly w: number;
   readonly h: number;
-  readonly confidence: number;
 };
 
-export type PixelBlurBox = {
+export type PixelBox = {
   readonly left: number;
   readonly top: number;
   readonly width: number;
@@ -23,9 +25,9 @@ const clamp = (value: number, min: number, max: number): number =>
   Math.min(max, Math.max(min, value));
 
 export const expandNormalizedBox = (
-  box: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+  box: NormalizedBox,
   marginRatio = MARGIN_RATIO,
-): { readonly x: number; readonly y: number; readonly w: number; readonly h: number } => {
+): NormalizedBox => {
   const marginX = box.w * marginRatio;
   const marginY = box.h * marginRatio;
   const x = clamp(box.x - marginX, 0, 1);
@@ -35,35 +37,22 @@ export const expandNormalizedBox = (
   return { x, y, w: Math.max(0, right - x), h: Math.max(0, bottom - y) };
 };
 
+// Gives undefined when the box has no pixels in the image.
 export const toPixelBox = (
-  box: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
+  box: NormalizedBox,
   imageWidth: number,
   imageHeight: number,
-): PixelBlurBox => {
-  const left = Math.floor(box.x * imageWidth);
-  const top = Math.floor(box.y * imageHeight);
-  const width = Math.max(1, Math.ceil(box.w * imageWidth));
-  const height = Math.max(1, Math.ceil(box.h * imageHeight));
-  return {
-    left: clamp(left, 0, Math.max(0, imageWidth - 1)),
-    top: clamp(top, 0, Math.max(0, imageHeight - 1)),
-    width: clamp(width, 1, imageWidth - left),
-    height: clamp(height, 1, imageHeight - top),
-  };
+): PixelBox | undefined => {
+  const left = clamp(Math.floor(box.x * imageWidth), 0, imageWidth);
+  const top = clamp(Math.floor(box.y * imageHeight), 0, imageHeight);
+  const right = clamp(Math.ceil((box.x + box.w) * imageWidth), 0, imageWidth);
+  const bottom = clamp(Math.ceil((box.y + box.h) * imageHeight), 0, imageHeight);
+  return right > left && bottom > top
+    ? { left, top, width: right - left, height: bottom - top }
+    : undefined;
 };
 
-export const headFallbackBox = (person: PersonBox): FaceBox => ({
-  x: person.x,
-  y: person.y,
-  w: person.w,
-  h: person.h * HEAD_HEIGHT_RATIO,
-  confidence: person.confidence,
-});
-
-const centreInBox = (
-  face: FaceBox,
-  box: { readonly x: number; readonly y: number; readonly w: number; readonly h: number },
-): boolean => {
+const centreInBox = (face: FaceBox, box: NormalizedBox): boolean => {
   const centreX = face.x + face.w / 2;
   const centreY = face.y + face.h / 2;
   return (
@@ -71,27 +60,18 @@ const centreInBox = (
   );
 };
 
-// Face boxes win. Each unmatched person box gets a head-region fallback.
+// Each face box gets a margin. Each person box without a face gets a head-region fallback.
 export const blurRegions = (
   faces: ReadonlyArray<FaceBox>,
-  persons: ReadonlyArray<PersonBox> | undefined,
+  persons: ReadonlyArray<PersonBox>,
   minPersonConfidence: number,
-): ReadonlyArray<{
-  readonly x: number;
-  readonly y: number;
-  readonly w: number;
-  readonly h: number;
-}> => {
-  const faceRegions = faces.map((face) => expandNormalizedBox(face));
-  if (persons === undefined) {
-    return faceRegions;
-  }
-  const fallbacks = persons
+): ReadonlyArray<NormalizedBox> => {
+  const heads = persons
     .filter(
       (person) =>
         person.confidence >= minPersonConfidence &&
         !faces.some((face) => centreInBox(face, person)),
     )
-    .map((person) => expandNormalizedBox(headFallbackBox(person)));
-  return [...faceRegions, ...fallbacks];
+    .map((person) => ({ ...person, h: person.h * HEAD_HEIGHT_RATIO }));
+  return [...faces, ...heads].map((box) => expandNormalizedBox(box));
 };
