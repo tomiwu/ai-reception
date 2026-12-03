@@ -54,9 +54,9 @@ Shows the alert window with a test image and beep. Use it before the service is 
 On the bar PC after install:
 
 1. **Focus**: With another app in front, trigger a real alert (or use `--demo-alert`). The window appears, stays on top, and the taskbar entry flashes until you act.
-2. **Beep**: A tone repeats every `beep_seconds`. It stops when you press a button, press Esc (mute 60 s), or the service sends `alert-end`.
+2. **Beep**: Two short tones repeat every `beep_seconds`. The beep stops when you press a button, press Esc (mute 60 s), or the service sends `alert-end`.
 3. **Image**: While alerting, the reception snapshot updates about every `snapshot_seconds`. After a failed fetch, the last image stays and a “No new frame” note appears.
-4. **Buttons**: “I am coming”, “Not important”, and “False alert” post feedback (except in `--demo-alert`). Enter equals “I am coming”.
+4. **Buttons**: “I am coming”, “Not important”, and “False alert” stay visible below a large camera image. They post feedback (except in `--demo-alert`). Enter equals “I am coming”.
 
 ## Installer
 

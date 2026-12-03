@@ -124,22 +124,17 @@ fn toml_number(value: &toml::Value) -> Option<f64> {
 }
 
 fn optional_u32(table: &toml::Table, key: &str) -> Result<Option<u32>, ConfigError> {
-    let Some(value) = table.get(key) else {
-        return Ok(None);
-    };
-    let int = value.as_integer().ok_or_else(|| ConfigError::BadValue {
-        field: key.to_string(),
-    })?;
-    if int < 0 {
-        return Err(ConfigError::BadValue {
-            field: key.to_string(),
-        });
-    }
-    u32::try_from(int)
-        .map(Some)
-        .map_err(|_| ConfigError::BadValue {
-            field: key.to_string(),
+    table
+        .get(key)
+        .map(|value| {
+            value
+                .as_integer()
+                .and_then(|int| u32::try_from(int).ok())
+                .ok_or_else(|| ConfigError::BadValue {
+                    field: key.to_string(),
+                })
         })
+        .transpose()
 }
 
 fn positive_seconds(value: f64, field: &str) -> Result<f64, ConfigError> {
@@ -189,6 +184,14 @@ client_name = "bar-pc-1"
     }
 
     #[test]
+    fn parse_clamps_the_window_size() {
+        let text = format!("{BASE}window_width = 100\nwindow_height = 99999\n");
+        let cfg = BarAppConfig::parse(&text).expect("parse");
+        assert_eq!(cfg.window_width, 400);
+        assert_eq!(cfg.window_height, 4096);
+    }
+
+    #[test]
     fn parse_rejects_bad_values() {
         for (extra, field) in [
             ("volume = 1.5\n", "volume"),
@@ -201,6 +204,8 @@ client_name = "bar-pc-1"
             ("beep_seconds = 0\n", "beep_seconds"),
             ("beep_seconds = inf\n", "beep_seconds"),
             ("snapshot_seconds = \"fast\"\n", "snapshot_seconds"),
+            ("window_width = -1\n", "window_width"),
+            ("window_height = 1.5\n", "window_height"),
         ] {
             let err = BarAppConfig::parse(&format!("{BASE}{extra}")).unwrap_err();
             assert_eq!(

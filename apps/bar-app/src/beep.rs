@@ -8,6 +8,7 @@ use std::time::Duration;
 
 const TONE_HZ: f32 = 880.0;
 const PULSE_MS: u64 = 300;
+const PULSE_GAP_MS: u64 = 150;
 const REPEATS: u32 = 2;
 
 enum BeepCmd {
@@ -51,17 +52,13 @@ impl Drop for Beeper {
 
 fn run_beep_thread(rx: Receiver<BeepCmd>) {
     let Ok(handle) = DeviceSinkBuilder::open_default_sink() else {
-        #[cfg(debug_assertions)]
+        // The window still works. `Beeper` ignores the closed channel.
         eprintln!("bar-app: no audio output device");
-        while let Ok(cmd) = rx.recv() {
-            if matches!(cmd, BeepCmd::Quit) {
-                break;
-            }
-        }
         return;
     };
     let player = Player::connect_new(handle.mixer());
     let pulse = Duration::from_millis(PULSE_MS);
+    let gap = Duration::from_millis(PULSE_GAP_MS);
     while let Ok(cmd) = rx.recv() {
         match cmd {
             BeepCmd::Quit => break,
@@ -69,13 +66,16 @@ fn run_beep_thread(rx: Receiver<BeepCmd>) {
             BeepCmd::Play(volume) => {
                 player.stop();
                 let vol = volume.clamp(0.0, 1.0);
-                for _ in 0..REPEATS {
-                    let wave = SineWave::new(TONE_HZ).take_duration(pulse).amplify(vol);
+                for i in 0..REPEATS {
+                    let silence = if i == 0 { Duration::ZERO } else { gap };
+                    let wave = SineWave::new(TONE_HZ)
+                        .take_duration(pulse)
+                        .amplify(vol)
+                        .delay(silence);
                     player.append(wave);
                 }
             }
         }
     }
     player.stop();
-    drop(handle);
 }

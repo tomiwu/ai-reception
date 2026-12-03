@@ -9,19 +9,16 @@ use std::fs;
 use std::path::PathBuf;
 
 use bar_app_core::BarAppConfig;
+use bar_app_core::config::ConfigError;
 
 fn main() -> eframe::Result<()> {
     let demo = std::env::args().any(|arg| arg == "--demo-alert");
     let cfg = if demo {
         demo_config()
     } else {
-        load_config().map_err(to_eframe)?
+        load_config().map_err(|err| eframe::Error::AppCreation(Box::new(err)))?
     };
-    if demo {
-        app::run_demo(cfg)
-    } else {
-        app::run_with_config(cfg)
-    }
+    app::run(cfg, demo)
 }
 
 fn demo_config() -> BarAppConfig {
@@ -45,12 +42,12 @@ fn load_config() -> Result<BarAppConfig, ConfigLoadError> {
 }
 
 fn config_path() -> PathBuf {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata)
+    match std::env::var("APPDATA") {
+        Ok(appdata) => PathBuf::from(appdata)
             .join("ai-reception")
-            .join("bar-app.toml");
+            .join("bar-app.toml"),
+        Err(_) => PathBuf::from("bar-app.toml"),
     }
-    PathBuf::from("bar-app.toml")
 }
 
 #[derive(Debug)]
@@ -59,12 +56,8 @@ enum ConfigLoadError {
         path: String,
         source: std::io::Error,
     },
-    Parse(bar_app_core::config::ConfigError),
+    Parse(ConfigError),
 }
-
-// Config errors are shown once at startup on the main thread.
-unsafe impl Send for ConfigLoadError {}
-unsafe impl Sync for ConfigLoadError {}
 
 impl std::error::Error for ConfigLoadError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
@@ -84,8 +77,4 @@ impl fmt::Display for ConfigLoadError {
             ConfigLoadError::Parse(e) => write!(f, "{e}"),
         }
     }
-}
-
-fn to_eframe(err: ConfigLoadError) -> eframe::Error {
-    eframe::Error::AppCreation(Box::new(err))
 }

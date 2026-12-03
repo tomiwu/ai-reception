@@ -22,7 +22,7 @@ pub fn iso_to_unix_ms(iso: &str) -> Option<u64> {
     let (hour, min, sec, millis) = parse_time(time)?;
     let days = days_from_civil(year, month, day)?;
     let secs = days * 86_400 + u64::from(hour) * 3600 + u64::from(min) * 60 + u64::from(sec);
-    Some(secs * 1000 + u64::from(millis))
+    secs.checked_mul(1000)?.checked_add(u64::from(millis))
 }
 
 /// `M:SS` or `H:MM:SS` from `started_at` ISO and current Unix ms.
@@ -57,21 +57,18 @@ fn parse_date(date: &str) -> Option<(i32, u32, u32)> {
 }
 
 fn parse_time(time: &str) -> Option<(u32, u32, u32, u32)> {
-    let (base, millis) = if let Some((b, frac)) = time.split_once('.') {
-        let mut frac = frac.to_string();
-        frac.truncate(3.min(frac.len()));
-        while frac.len() < 3 {
-            frac.push('0');
-        }
-        (b, frac.parse().ok()?)
-    } else {
-        (time, 0)
-    };
+    let (base, frac) = time.split_once('.').unwrap_or((time, ""));
+    if !frac.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let millis: u32 = format!("{:0<3}", frac.get(..3).unwrap_or(frac))
+        .parse()
+        .ok()?;
     let mut parts = base.split(':');
     let hour: u32 = parts.next()?.parse().ok()?;
     let min: u32 = parts.next()?.parse().ok()?;
     let sec: u32 = parts.next()?.parse().ok()?;
-    if parts.next().is_some() {
+    if parts.next().is_some() || hour > 23 || min > 59 || sec > 60 {
         return None;
     }
     Some((hour, min, sec, millis))
@@ -126,5 +123,17 @@ mod tests {
     #[test]
     fn accepts_iso_without_fraction() {
         assert!(iso_to_unix_ms("2026-01-15T10:00:00Z").is_some());
+    }
+
+    #[test]
+    fn rejects_bad_times_without_a_panic() {
+        assert_eq!(
+            iso_to_unix_ms("2026-01-15T10:00:00.5Z"),
+            Some(1_768_471_200_500)
+        );
+        assert_eq!(iso_to_unix_ms("2026-01-15T10:00:00.ab€Z"), None);
+        assert_eq!(iso_to_unix_ms("2026-01-15T24:00:00Z"), None);
+        assert_eq!(iso_to_unix_ms("2147483647-12-31T23:59:59.999Z"), None);
+        assert_eq!(wait_duration_label("2026-01-15T10:00:00.€Z", 0), "0:00");
     }
 }
