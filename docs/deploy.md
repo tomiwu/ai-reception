@@ -13,6 +13,8 @@ The service runs in a Docker container on the hotel Proxmox host (small Debian L
 
 1. Copy this repository to the LXC (for example `/opt/ai-reception`). Use `git clone` or `rsync`. Do not copy a local `data/` folder from another machine.
 2. On the LXC, create `.env` from `config.example.env`. Set the Dahua camera URL (example `http://192.0.2.10`), Telegram token, Gemini API key, and zones. Do not commit `.env`.
+
+   For Telegram, set `AI_RECEPTION_TELEGRAM_CHAT_ID` at minimum. To send guest alerts to more chats than label reviews, set `AI_RECEPTION_TELEGRAM_ALERT_CHAT_IDS` and `AI_RECEPTION_TELEGRAM_REVIEW_CHAT_IDS`. When either new key is unset, it uses `AI_RECEPTION_TELEGRAM_CHAT_ID`. A chat may appear in both lists.
 3. Create a data directory on the host and set `AI_RECEPTION_DATA_DIR` in `.env` to its path (for example `./data`). Compose bind-mounts it to `/data` in the container. The container runs as user `node` (UID 1000). Give this user write access to the directory:
 
    ```bash

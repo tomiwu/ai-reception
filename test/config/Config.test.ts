@@ -6,6 +6,8 @@ import {
   loadSettings,
   PREFIX,
   SettingsConfig,
+  telegramAlertChats,
+  telegramReviewChats,
 } from "../../src/config/Config.ts";
 
 const validEnv = {
@@ -176,6 +178,32 @@ describe("loadSettings", () => {
       Effect.tap((settings) =>
         Effect.sync(() => {
           expect(settings.telegramChatIds).toEqual([111111111, 222222222]);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("falls back alert and review lists to TELEGRAM_CHAT_ID", () =>
+    loadSettings({ ...validEnv }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(telegramAlertChats(settings)).toEqual([111111111]);
+          expect(telegramReviewChats(settings)).toEqual([111111111]);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("reads separate alert and review chat lists", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_TELEGRAM_ALERT_CHAT_IDS`]: "111111111,222222222",
+      [`${PREFIX}_TELEGRAM_REVIEW_CHAT_IDS`]: "333333333",
+    }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(telegramAlertChats(settings)).toEqual([111111111, 222222222]);
+          expect(telegramReviewChats(settings)).toEqual([333333333]);
         }),
       ),
     ),

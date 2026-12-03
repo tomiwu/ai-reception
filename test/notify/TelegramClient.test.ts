@@ -426,6 +426,65 @@ describe("TelegramClient", () => {
     ),
   );
 
+  it.effect("sends and edits alert and review messages only in their own chats", () =>
+    withFake((fake) =>
+      Effect.gen(function* () {
+        const reviewChatId = 333333333;
+        const ok = (messageId: number) =>
+          ({
+            kind: "json",
+            status: 200,
+            body: { ok: true, result: { message_id: messageId } },
+          }) as const;
+        // The review photo gets the same message id as the alert in the main alert chat.
+        fake.setScripts([ok(10), ok(20), ok(10), ok(10), ok(10), ok(20)]);
+        yield* Effect.gen(function* () {
+          const client = yield* TelegramClient;
+          yield* client.sendMessage({ text: "Wait." });
+          yield* client.sendPhoto({
+            caption: "Review.",
+            jpeg: new Uint8Array([1]),
+            audience: "review",
+          });
+          yield* client.editMessageCaption({
+            messageId: 10,
+            caption: "Reviewed.",
+            audience: "review",
+          });
+          yield* client.editMessageText({ messageId: 10, text: "Serving." });
+        }).pipe(
+          Effect.provide(
+            makeTelegramClientLayer(fake.baseUrl).pipe(
+              Layer.provide(
+                Layer.succeed(SettingsConfig, {
+                  ...testSettings,
+                  telegramAlertChatIds: [mainChatId, secondChatId],
+                  telegramReviewChatIds: [reviewChatId],
+                }),
+              ),
+              Layer.provide(FetchHttpClient.layer),
+            ),
+          ),
+        );
+        const calls = fake.requests.map((request) => {
+          const body = request.body ?? "";
+          const chatId = body.startsWith("{")
+            ? (JSON.parse(body) as Record<string, unknown>).chat_id
+            : Number(/name="chat_id"\r\n\r\n(\d+)/.exec(body)?.[1]);
+          return `${request.method} ${String(chatId)}`;
+        });
+        expect(calls).toEqual([
+          `sendMessage ${mainChatId}`,
+          `sendMessage ${secondChatId}`,
+          `sendPhoto ${reviewChatId}`,
+          `editMessageCaption ${reviewChatId}`,
+          `editMessageText ${mainChatId}`,
+          `editMessageText ${secondChatId}`,
+        ]);
+      }),
+    ),
+  );
+
   it.effect("sends sendMessage to every configured chat and edits each copy", () =>
     withFake((fake) =>
       Effect.gen(function* () {
