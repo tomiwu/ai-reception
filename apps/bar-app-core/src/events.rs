@@ -1,5 +1,7 @@
 use serde::Deserialize;
 
+use crate::time_fmt::unix_ms_to_iso;
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ReceptionState {
@@ -17,6 +19,26 @@ pub struct Alert {
     pub wait_seconds: u32,
     pub reminders: u32,
     pub acknowledged_by: Option<String>,
+}
+
+const DEMO_ALERT_ID: &str = "demo-alert";
+const DEMO_WAIT_SECONDS: u32 = 42;
+
+impl Alert {
+    /// The test alert of `--demo-alert` and of the tray menu. It has no snapshot and no feedback.
+    pub fn demo(now_ms: u64) -> Self {
+        Alert {
+            alert_id: DEMO_ALERT_ID.to_string(),
+            started_at: unix_ms_to_iso(now_ms.saturating_sub(u64::from(DEMO_WAIT_SECONDS) * 1000)),
+            wait_seconds: DEMO_WAIT_SECONDS,
+            reminders: 0,
+            acknowledged_by: None,
+        }
+    }
+
+    pub fn is_demo(&self) -> bool {
+        self.alert_id == DEMO_ALERT_ID
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -157,5 +179,14 @@ mod tests {
             r#"{"alert_id":"visit-1","startedAt":"2026-01-15T10:00:00Z","waitSeconds":1,"reminders":0}"#
         )
         .is_err());
+    }
+
+    #[test]
+    fn demo_alert_is_live_and_started_42_s_ago() {
+        let demo = Alert::demo(1_768_471_242_000);
+        assert!(demo.is_demo());
+        assert_eq!(demo.started_at, "2026-01-15T10:00:00.000Z");
+        assert_eq!(demo.acknowledged_by, None);
+        assert!(!parse_alert_json(ALERT_FIXTURE).expect("alert").is_demo());
     }
 }

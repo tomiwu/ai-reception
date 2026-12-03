@@ -33,33 +33,78 @@ impl BarAppConfig {
         &self.token
     }
 
+    /// Config from the first-run settings form. The other fields get their default values.
+    pub fn from_setup(
+        service_url: &str,
+        token: &str,
+        client_name: &str,
+    ) -> Result<Self, ConfigError> {
+        let mut table = toml::Table::new();
+        for (key, value) in [
+            ("service_url", service_url),
+            ("token", token),
+            ("client_name", client_name),
+        ] {
+            let value = value.trim();
+            if value.is_empty() {
+                return Err(ConfigError::Missing {
+                    field: key.to_string(),
+                });
+            }
+            table.insert(key.to_string(), value.into());
+        }
+        Self::from_table(&table)
+    }
+
+    /// The text of `bar-app.toml`. It contains the token.
+    pub fn to_toml_string(&self) -> String {
+        let fields: [(&str, toml::Value); 8] = [
+            ("service_url", self.service_url.as_str().into()),
+            ("token", self.token().into()),
+            ("client_name", self.client_name.as_str().into()),
+            ("snapshot_seconds", self.snapshot_seconds.into()),
+            ("beep_seconds", self.beep_seconds.into()),
+            ("volume", self.volume.into()),
+            ("window_width", self.window_width.into()),
+            ("window_height", self.window_height.into()),
+        ];
+        let table: toml::Table = fields
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value))
+            .collect();
+        table.to_string()
+    }
+
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         let table: toml::Table = toml::from_str(text).map_err(|source| ConfigError::Parse {
             message: source.message().to_string(),
         })?;
+        Self::from_table(&table)
+    }
 
-        let service_url = required_string(&table, "service_url")?;
-        let token = required_string(&table, "token")?;
-        let client_name = required_string(&table, "client_name")?;
+    fn from_table(table: &toml::Table) -> Result<Self, ConfigError> {
+        let service_url = required_string(table, "service_url")?;
+        let token = required_string(table, "token")?;
+        let client_name = required_string(table, "client_name")?;
         let snapshot_seconds = positive_seconds(
-            optional_f64(&table, "snapshot_seconds")?.unwrap_or(1.5),
+            optional_f64(table, "snapshot_seconds")?.unwrap_or(1.5),
             "snapshot_seconds",
         )?;
         let beep_seconds = positive_seconds(
-            optional_f64(&table, "beep_seconds")?.unwrap_or(2.0),
+            optional_f64(table, "beep_seconds")?.unwrap_or(2.0),
             "beep_seconds",
         )?;
-        let volume = optional_f64(&table, "volume")?.unwrap_or(1.0);
+        let volume = optional_f64(table, "volume")?.unwrap_or(1.0);
         if !volume.is_finite() || !(0.0..=1.0).contains(&volume) {
             return Err(ConfigError::BadValue {
                 field: "volume".to_string(),
             });
         }
 
-        let window_width = optional_u32(&table, "window_width")?
+        let window_width = optional_u32(table, "window_width")?
             .unwrap_or(900)
             .clamp(400, 4096);
-        let window_height = optional_u32(&table, "window_height")?
+        let window_height = optional_u32(table, "window_height")?
             .unwrap_or(700)
             .clamp(300, 4096);
 
@@ -214,6 +259,59 @@ client_name = "bar-pc-1"
                     field: field.to_string(),
                 },
                 "{extra}"
+            );
+        }
+    }
+
+    #[test]
+    fn to_toml_round_trips_through_parse() {
+        let cfg = BarAppConfig::parse(
+            r#"
+service_url = "http://192.0.2.10:8080"
+token = "round-trip-token"
+client_name = "bar-setup-pc"
+snapshot_seconds = 2
+beep_seconds = 3
+volume = 0.5
+window_width = 800
+window_height = 600
+"#,
+        )
+        .expect("parse");
+        let text = cfg.to_toml_string();
+        let again = BarAppConfig::parse(&text).expect("parse again");
+        assert_eq!(cfg, again);
+        assert!(text.contains("round-trip-token"));
+    }
+
+    #[test]
+    fn setup_form_values_with_quotes_and_new_lines_round_trip() {
+        let cfg = BarAppConfig::from_setup(
+            " http://192.0.2.10:8080 ",
+            "tok\"en\\with\nnew line",
+            "bar \"pc\"",
+        )
+        .expect("setup");
+        assert_eq!(cfg.service_url, "http://192.0.2.10:8080");
+        assert_eq!(cfg.token(), "tok\"en\\with\nnew line");
+        assert_eq!(cfg.snapshot_seconds, 1.5);
+        assert_eq!(cfg.window_width, 900);
+        let again = BarAppConfig::parse(&cfg.to_toml_string()).expect("parse");
+        assert_eq!(cfg, again);
+    }
+
+    #[test]
+    fn setup_form_rejects_an_empty_field() {
+        for (url, token, name, field) in [
+            ("", "t", "pc", "service_url"),
+            ("http://192.0.2.10", "  ", "pc", "token"),
+            ("http://192.0.2.10", "t", "", "client_name"),
+        ] {
+            assert_eq!(
+                BarAppConfig::from_setup(url, token, name),
+                Err(ConfigError::Missing {
+                    field: field.to_string()
+                })
             );
         }
     }

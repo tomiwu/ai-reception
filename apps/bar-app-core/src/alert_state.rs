@@ -6,6 +6,8 @@ use crate::feedback::FeedbackAction;
 pub const HIDE_AFTER_MS: u64 = 10_000;
 /// Esc mute duration in the alert window (no button label).
 pub const BEEP_MUTE_MS: u64 = 60_000;
+/// Tray menu "Mute for 15 min".
+pub const TRAY_MUTE_MS: u64 = 15 * 60 * 1000;
 /// The app sends a failed feedback POST again this number of times. Then the window shows an error.
 pub const FEEDBACK_RETRIES: u8 = 3;
 
@@ -14,6 +16,22 @@ pub enum TrayStatus {
     Connected,
     Disconnected,
     Alert,
+}
+
+/// The tray mute. It applies to the current alert and to each alert that starts before it ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrayMute {
+    until_ms: Option<u64>,
+}
+
+impl TrayMute {
+    pub fn start(&mut self, now_ms: u64) {
+        self.until_ms = Some(now_ms.saturating_add(TRAY_MUTE_MS));
+    }
+
+    pub fn is_muted(&self, now_ms: u64) -> bool {
+        self.until_ms.is_some_and(|until| now_ms < until)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -460,6 +478,18 @@ mod tests {
             action,
             at_ms,
         }
+    }
+
+    #[test]
+    fn tray_mute_holds_for_15_minutes_and_a_new_start_extends_it() {
+        let mut mute = TrayMute::default();
+        assert!(!mute.is_muted(NOW));
+        mute.start(NOW);
+        assert!(mute.is_muted(NOW));
+        assert!(mute.is_muted(NOW + TRAY_MUTE_MS - 1));
+        assert!(!mute.is_muted(NOW + TRAY_MUTE_MS));
+        mute.start(NOW + TRAY_MUTE_MS);
+        assert!(mute.is_muted(NOW + TRAY_MUTE_MS + 1));
     }
 
     #[test]

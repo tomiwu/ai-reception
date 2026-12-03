@@ -18,3 +18,5 @@ auto-launch = "0.6.0"
 rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 single-instance = "0.3.3"
 tray-icon = "0.27.0"
+widestring = "0.4.3"
+winapi = { version = "0.3.9", features = ["handleapi", "synchapi", "winbase", "winnt", "minwindef"] }
