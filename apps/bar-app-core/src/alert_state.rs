@@ -4,6 +4,8 @@ use crate::events::{Alert, AlertEndEventData, StateEventData};
 use crate::feedback::FeedbackAction;
 
 pub const HIDE_AFTER_MS: u64 = 10_000;
+/// Esc mute duration in the alert window (no button label).
+pub const BEEP_MUTE_MS: u64 = 60_000;
 /// The app sends a failed feedback POST again this number of times. Then the window shows an error.
 pub const FEEDBACK_RETRIES: u8 = 3;
 
@@ -52,6 +54,8 @@ pub enum AppInput {
     SseAlert(Alert),
     SseAlertEnd(AlertEndEventData),
     ButtonPress(FeedbackAction),
+    /// Staff pressed Esc: stop the beep and mute further beeps for `BEEP_MUTE_MS`.
+    MuteBeep,
     ConnectionLost,
     ConnectionBack,
     Tick,
@@ -175,6 +179,16 @@ pub fn step(state: &AppState, input: &AppInput, cfg: StepConfig) -> (AppState, V
                         post_feedback(alert, *action, now),
                         AppEffect::SetAlwaysOnTop(false),
                     ],
+                ),
+                AppInput::MuteBeep => (
+                    AppState::Alerting {
+                        alert: alert.clone(),
+                        since_ms: *since_ms,
+                        muted_until_ms: Some(now.saturating_add(BEEP_MUTE_MS)),
+                        last_beep_ms: *last_beep_ms,
+                        last_snapshot_ms: *last_snapshot_ms,
+                    },
+                    vec![AppEffect::StopBeep],
                 ),
                 AppInput::ConnectionLost => (
                     AppState::Disconnected {
@@ -569,6 +583,21 @@ mod tests {
                 alerting("visit-1"),
                 alert_end("visit-0"),
                 same(alerting("visit-1")),
+            ),
+            (
+                "alerting + mute beep",
+                alerting("visit-1"),
+                AppInput::MuteBeep,
+                (
+                    AppState::Alerting {
+                        alert: alert("visit-1"),
+                        since_ms: 0,
+                        muted_until_ms: Some(NOW + BEEP_MUTE_MS),
+                        last_beep_ms: 0,
+                        last_snapshot_ms: 0,
+                    },
+                    vec![StopBeep],
+                ),
             ),
             (
                 "alerting + button stops the beep before the post answer",
