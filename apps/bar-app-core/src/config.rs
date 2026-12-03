@@ -8,6 +8,8 @@ pub struct BarAppConfig {
     pub snapshot_seconds: f64,
     pub beep_seconds: f64,
     pub volume: f64,
+    pub window_width: u32,
+    pub window_height: u32,
 }
 
 impl fmt::Debug for BarAppConfig {
@@ -20,6 +22,8 @@ impl fmt::Debug for BarAppConfig {
             .field("snapshot_seconds", &self.snapshot_seconds)
             .field("beep_seconds", &self.beep_seconds)
             .field("volume", &self.volume)
+            .field("window_width", &self.window_width)
+            .field("window_height", &self.window_height)
             .finish()
     }
 }
@@ -52,6 +56,13 @@ impl BarAppConfig {
             });
         }
 
+        let window_width = optional_u32(&table, "window_width")?
+            .unwrap_or(900)
+            .clamp(400, 4096);
+        let window_height = optional_u32(&table, "window_height")?
+            .unwrap_or(700)
+            .clamp(300, 4096);
+
         Ok(BarAppConfig {
             service_url,
             token,
@@ -59,6 +70,8 @@ impl BarAppConfig {
             snapshot_seconds,
             beep_seconds,
             volume,
+            window_width,
+            window_height,
         })
     }
 }
@@ -110,6 +123,20 @@ fn toml_number(value: &toml::Value) -> Option<f64> {
     value.as_integer()?.to_string().parse().ok()
 }
 
+fn optional_u32(table: &toml::Table, key: &str) -> Result<Option<u32>, ConfigError> {
+    table
+        .get(key)
+        .map(|value| {
+            value
+                .as_integer()
+                .and_then(|int| u32::try_from(int).ok())
+                .ok_or_else(|| ConfigError::BadValue {
+                    field: key.to_string(),
+                })
+        })
+        .transpose()
+}
+
 fn positive_seconds(value: f64, field: &str) -> Result<f64, ConfigError> {
     if value.is_finite() && value > 0.0 {
         Ok(value)
@@ -138,6 +165,8 @@ client_name = "bar-pc-1"
         assert_eq!(cfg.snapshot_seconds, 1.5);
         assert_eq!(cfg.beep_seconds, 2.0);
         assert_eq!(cfg.volume, 1.0);
+        assert_eq!(cfg.window_width, 900);
+        assert_eq!(cfg.window_height, 700);
         assert_eq!(cfg.token(), "test-secret-token");
         let debug = format!("{cfg:?}");
         assert!(!debug.contains("test-secret-token"));
@@ -155,6 +184,14 @@ client_name = "bar-pc-1"
     }
 
     #[test]
+    fn parse_clamps_the_window_size() {
+        let text = format!("{BASE}window_width = 100\nwindow_height = 99999\n");
+        let cfg = BarAppConfig::parse(&text).expect("parse");
+        assert_eq!(cfg.window_width, 400);
+        assert_eq!(cfg.window_height, 4096);
+    }
+
+    #[test]
     fn parse_rejects_bad_values() {
         for (extra, field) in [
             ("volume = 1.5\n", "volume"),
@@ -167,6 +204,8 @@ client_name = "bar-pc-1"
             ("beep_seconds = 0\n", "beep_seconds"),
             ("beep_seconds = inf\n", "beep_seconds"),
             ("snapshot_seconds = \"fast\"\n", "snapshot_seconds"),
+            ("window_width = -1\n", "window_width"),
+            ("window_height = 1.5\n", "window_height"),
         ] {
             let err = BarAppConfig::parse(&format!("{BASE}{extra}")).unwrap_err();
             assert_eq!(
