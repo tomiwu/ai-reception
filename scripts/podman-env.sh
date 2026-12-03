@@ -8,4 +8,7 @@ mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
 # The loop checks out other commits in this work tree, so point podman at a copy outside it.
 export CONTAINERS_STORAGE_CONF="$HOME/.config/containers/ai-reception/storage.conf"
 install -D -m 644 "$_repo/.sandcastle/podman-storage.conf" "$CONTAINERS_STORAGE_CONF"
+# After a box restart there is no systemd user session. Use cgroupfs so podman does not call sd-bus.
+export CONTAINERS_CONF="$HOME/.config/containers/ai-reception/containers.conf"
+printf '[engine]\ncgroup_manager = "cgroupfs"\nevents_logger = "file"\n' >"$CONTAINERS_CONF"
 unset DBUS_SESSION_BUS_ADDRESS _repo

@@ -20,7 +20,17 @@ cd "$DIR"
 # shellcheck disable=SC1091
 source scripts/podman-env.sh
 command -v podman >/dev/null || { echo "podman is missing. See the project-blueprint skill" >&2; exit 1; }
-podman image exists localhost/sandcastle:ai-reception || { echo "image is missing. Run scripts/build-image.sh" >&2; exit 1; }
+# After a box restart the image store can miss layers. Then a short run fails. Remove the loop
+# image and its base image (the FROM line of the Containerfile), and build again.
+LOOP_IMAGE=localhost/sandcastle:ai-reception
+if ! { podman image exists "$LOOP_IMAGE" &&
+  podman run --rm --userns=keep-id --entrypoint sh "$LOOP_IMAGE" -c 'touch /tmp'; }; then
+  echo "loop image is missing or does not run: building it again" >&2
+  for image in "$LOOP_IMAGE" "$(awk '/^FROM /{print $2; exit}' .sandcastle/Containerfile)"; do
+    podman rmi -f "$image" 2>/dev/null || true
+  done
+  bash scripts/build-image.sh
+fi
 # The box GH_TOKEN is invalid. Drop it, then load the project file (PAT, Claude token, webhook).
 unset GH_TOKEN
 [ -f .sandcastle/.env ] || { echo ".sandcastle/.env is missing" >&2; exit 1; }
