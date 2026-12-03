@@ -1,3 +1,4 @@
+import { nms } from "./nms.ts";
 import type { PersonBox } from "./personFilter.ts";
 
 // YOLOX ONNX export without decode_in_inference: one row per grid cell,
@@ -28,24 +29,6 @@ export const yoloxInput = (rgb: Uint8Array): Float32Array => {
     tensor[2 * plane + pixel] = rgb[pixel * 3] ?? 0;
   }
   return tensor;
-};
-
-const iou = (left: PersonBox, right: PersonBox): number => {
-  const width = Math.min(left.x + left.w, right.x + right.w) - Math.max(left.x, right.x);
-  const height = Math.min(left.y + left.h, right.y + right.h) - Math.max(left.y, right.y);
-  const inter = Math.max(0, width) * Math.max(0, height);
-  const union = left.w * left.h + right.w * right.h - inter;
-  return union <= 0 ? 0 : inter / union;
-};
-
-const nms = (boxes: ReadonlyArray<PersonBox>): ReadonlyArray<PersonBox> => {
-  const kept: Array<PersonBox> = [];
-  for (const candidate of [...boxes].sort((left, right) => right.confidence - left.confidence)) {
-    if (kept.every((box) => iou(candidate, box) < NMS_IOU)) {
-      kept.push(candidate);
-    }
-  }
-  return kept;
 };
 
 // Gives person boxes in normalised 0-1 frame coordinates.
@@ -88,5 +71,5 @@ export const decodeYolox = (
       }
     }
   }
-  return nms(boxes);
+  return nms(boxes, NMS_IOU);
 };

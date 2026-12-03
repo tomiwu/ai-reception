@@ -29,6 +29,7 @@ import type { Occupancy } from "../../src/core/visit.ts";
 import { FrameSourceTest } from "../../src/frames/FrameSourceTest.ts";
 import { FrameStreamStatusLive } from "../../src/frames/FrameStreamStatus.ts";
 import { LatestFrame, LatestFrameLive } from "../../src/frames/LatestFrame.ts";
+import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
 import { makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
 import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
@@ -113,7 +114,9 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
     FrameStreamStatusLive,
     FrameSourceTest([{ jpeg: tinyJpeg, at: 1 }]),
     makeGatedLabeler().pipe(
-      Layer.provide(Layer.mergeAll(LabelerTest([]), PersonDetectorTest([]), LocalClassifierNoop)),
+      Layer.provide(
+        Layer.mergeAll(LabelerTest([]), PersonDetectorTest([]), LocalClassifierNoop, FaceBlurNoop),
+      ),
     ),
     LatestFrameLive,
     ClientApiEventsLive,

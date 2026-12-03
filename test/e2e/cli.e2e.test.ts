@@ -90,6 +90,8 @@ describe("entry commands", () => {
       AI_RECEPTION_STAFF_ZONE: "rect:0,0,0.5,0.5",
       AI_RECEPTION_GEMINI_API_KEY: "example-gemini-key",
       AI_RECEPTION_GEMINI_BASE_URL: gemini.baseUrl,
+      // CI has no face model. test/app/probe.test.ts covers the blur step.
+      AI_RECEPTION_FACE_BLUR: "off",
     });
 
     expect(result.stderr).not.toContain("example-password");

@@ -45,3 +45,38 @@ On a typical hotel mini-PC CPU, expect about 80–200 ms inference per full fram
 - Do not commit `.onnx` weights to this repository.
 - Do not bake the file into the image; mount or copy it on the host only.
 - AGPL/YOLOv8 or YOLO11 weights are not used (licence mismatch with MIT).
+
+# Face blur (YuNet ONNX)
+
+When `AI_RECEPTION_FACE_BLUR=on` (default), zone crops sent to the LLM are taken from a blurred copy of the frame. Staff Telegram photos and the local label store keep the original image.
+
+## Recommended model
+
+- Name: YuNet (`face_detection_yunet_2023mar` from OpenCV Zoo)
+- Licence: MIT
+- Runtime: `onnxruntime-node` 1.31.1 (MIT), CPU only
+- Input `1×3×640×640`, BGR, values 0-255. The frame keeps its aspect ratio, with black padding at the right and bottom.
+- Outputs `cls_8|16|32`, `obj_8|16|32`, `bbox_8|16|32` and `kps_8|16|32` (one row per grid cell). The service decodes them in `src/core/yunet.ts`, as OpenCV `FaceDetectorYN` does, then applies NMS.
+
+Download on the deploy host (example URL — verify before use):
+
+```bash
+curl -L -o /opt/models/yunet.onnx \
+  "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
+```
+
+Set in the environment:
+
+```
+AI_RECEPTION_FACE_BLUR=on
+AI_RECEPTION_FACE_MODEL_PATH=/opt/models/yunet.onnx
+```
+
+## Performance
+
+Target below 300 ms blur step (detector plus sharp) per frame on 2 vCPU. The service logs `durationMs` on each LLM-bound frame.
+
+## Notes
+
+- Do not commit `.onnx` weights to this repository.
+- AGPL face models are not used (licence mismatch with MIT).
