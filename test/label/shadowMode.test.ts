@@ -25,7 +25,7 @@ import {
 import { LocalClassifierTest } from "../../src/label/LocalClassifierTest.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
 import { ShadowStoreLive } from "../../src/label/ShadowStore.ts";
-import { ReviewNoop } from "../../src/notify/Review.ts";
+import { Review, ReviewNoop } from "../../src/notify/Review.ts";
 
 const grayJpeg = (fill: number) =>
   Effect.promise(() =>
@@ -57,16 +57,18 @@ const pipelineLayers = (
   labelScript: Parameters<typeof LabelerTest>[0],
   localLayer: Layer.Layer<LocalClassifier, never, SettingsConfig>,
   patch?: Partial<Settings>,
+  reviewLayer: Layer.Layer<Review> = ReviewNoop,
 ) =>
   Layer.mergeAll(
     ImageOpsLive,
     LabelStoreLive,
     ShadowStoreLive,
-    ReviewNoop,
+    reviewLayer,
     LatestFrameLive,
     localLayer,
     GatedLabelerLive.pipe(
       Layer.provide(Layer.mergeAll(LabelerTest(labelScript), PersonDetectorTest([]))),
+      Layer.provide(localLayer),
     ),
     ReceptionStateServiceLive({
       occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
@@ -106,54 +108,211 @@ const guestLocal = (persons: number, at: number) => ({
 });
 
 describe("shadow mode", () => {
-  for (const mode of ["shadow", "on"] as const) {
-    it.effect(`writes shadow.jsonl lines and keeps the LLM visit state in ${mode} mode`, () =>
-      Effect.gen(function* () {
-        const dataDir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "shadow-")));
-        const at = 1_000;
-        const layers = pipelineLayers(
-          dataDir,
-          mode,
-          [[guestLlm(1, at), staffLlm(0, at)]],
-          localScript([
-            [
-              guestLocal(0, at),
-              { zone: "staff", persons: 0, confidence: 0.6, model: "local-test", at },
-            ],
-          ]),
+  it.effect("writes shadow.jsonl lines and keeps the LLM visit state in shadow mode", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "shadow-")));
+      const at = 1_000;
+      const layers = pipelineLayers(
+        dataDir,
+        "shadow",
+        [[guestLlm(1, at), staffLlm(0, at)]],
+        localScript([
+          [
+            guestLocal(0, at),
+            { zone: "staff", persons: 0, confidence: 0.6, model: "local-test", at },
+          ],
+        ]),
+      );
+      const jpeg = yield* grayJpeg(120);
+      yield* Effect.gen(function* () {
+        yield* runFramePipeline(Stream.make({ jpeg, at }));
+        const current = yield* (yield* ReceptionStateService).current;
+        assert.isTrue(current.guest);
+        const text = yield* Effect.promise(() =>
+          readFile(join(dataDir, utcDayKey(at), "shadow.jsonl"), "utf8"),
         );
-        const jpeg = yield* grayJpeg(120);
-        yield* Effect.gen(function* () {
-          yield* runFramePipeline(Stream.make({ jpeg, at }));
-          const current = yield* (yield* ReceptionStateService).current;
-          assert.isTrue(current.guest);
-          const text = yield* Effect.promise(() =>
-            readFile(join(dataDir, utcDayKey(at), "shadow.jsonl"), "utf8"),
-          );
-          const line = JSON.parse(text.trim()) as {
-            frameId: string;
-            agree: { guest: boolean; staff: boolean };
-            periodicSample: boolean;
-            personFilterSkip: boolean;
-            llm: Array<{ zone: string; persons: number; reused: boolean }>;
-            local: Array<{ zone: string; persons: number }>;
-          };
-          assert.strictEqual(line.frameId, "1000");
-          assert.strictEqual(line.agree.guest, false);
-          assert.strictEqual(line.agree.staff, true);
-          assert.strictEqual(line.periodicSample, false);
-          assert.strictEqual(line.personFilterSkip, false);
-          assert.strictEqual(line.llm.find((label) => label.zone === "guest")?.persons, 1);
-          assert.strictEqual(line.llm.find((label) => label.zone === "guest")?.reused, false);
-          assert.strictEqual(line.local.find((label) => label.zone === "guest")?.persons, 0);
-          assert.isFalse(text.includes("example-gemini-key"));
-          assert.isFalse(text.includes("example-password"));
-          assert.isFalse(text.includes("123456:example-token"));
-          assert.isFalse(text.includes("JFIF"));
-        }).pipe(Effect.provide(layers));
-      }),
-    );
-  }
+        const line = JSON.parse(text.trim()) as {
+          frameId: string;
+          agree: { guest: boolean; staff: boolean };
+          periodicSample: boolean;
+          personFilterSkip: boolean;
+          llm: Array<{ zone: string; persons: number; reused: boolean }>;
+          local: Array<{ zone: string; persons: number }>;
+          chosen?: string;
+        };
+        assert.strictEqual(line.frameId, "1000");
+        assert.isUndefined(line.chosen);
+        assert.strictEqual(line.agree.guest, false);
+        assert.strictEqual(line.agree.staff, true);
+        assert.strictEqual(line.periodicSample, false);
+        assert.strictEqual(line.personFilterSkip, false);
+        assert.strictEqual(line.llm.find((label) => label.zone === "guest")?.persons, 1);
+        assert.strictEqual(line.llm.find((label) => label.zone === "guest")?.reused, false);
+        assert.strictEqual(line.local.find((label) => label.zone === "guest")?.persons, 0);
+        assert.isFalse(text.includes("example-gemini-key"));
+        assert.isFalse(text.includes("example-password"));
+        assert.isFalse(text.includes("123456:example-token"));
+        assert.isFalse(text.includes("JFIF"));
+      }).pipe(Effect.provide(layers));
+    }),
+  );
+
+  it.effect("on mode with high local confidence uses local visit state and skips the LLM", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "local-on-high-")));
+      const at = 1_000;
+      const logs: Array<string> = [];
+      const layers = pipelineLayers(
+        dataDir,
+        "on",
+        [[guestLlm(0, at)]],
+        localScript([
+          [
+            { zone: "guest", persons: 1, confidence: 0.95, model: "local-test", at },
+            { zone: "staff", persons: 0, confidence: 0.9, model: "local-test", at },
+          ],
+        ]),
+        { labelStore: "all" },
+      );
+      const jpeg = yield* grayJpeg(120);
+      return yield* Effect.gen(function* () {
+        yield* runFramePipeline(Stream.make({ jpeg, at }));
+        const current = yield* (yield* ReceptionStateService).current;
+        assert.isTrue(current.guest);
+        const text = yield* Effect.promise(() =>
+          readFile(join(dataDir, utcDayKey(at), "shadow.jsonl"), "utf8"),
+        );
+        const line = JSON.parse(text.trim()) as {
+          chosen: string;
+          llm: Array<unknown>;
+          local: Array<{ zone: string; persons: number }>;
+        };
+        assert.strictEqual(line.chosen, "local");
+        assert.strictEqual(line.llm.length, 0);
+        assert.strictEqual(line.local.find((label) => label.zone === "guest")?.persons, 1);
+        const stored = JSON.parse(
+          yield* Effect.promise(() =>
+            readFile(join(dataDir, utcDayKey(at), "labels.jsonl"), "utf8"),
+          ),
+        ) as { labels: Array<{ source?: string; model: string; zone: string }> };
+        assert.strictEqual(stored.labels.find((label) => label.zone === "guest")?.source, "local");
+        assert.strictEqual(
+          stored.labels.find((label) => label.zone === "guest")?.model,
+          "local-test",
+        );
+        const logged = logs.join("\n");
+        assert.isTrue(logged.includes('"event":"local_mode_label"'));
+        assert.isTrue(logged.includes('"chosen":"local"'));
+        assert.isFalse(logged.includes("JFIF"));
+        assert.isFalse(logged.includes("example-gemini-key"));
+      }).pipe(
+        Effect.provide(layers),
+        Effect.provide(
+          Logger.layer([Logger.make((options) => logs.push(JSON.stringify(options.message)))]),
+        ),
+      );
+    }),
+  );
+
+  it.effect("on mode with low guest confidence calls the LLM and uses LLM visit state", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "local-on-low-")));
+      const at = 1_000;
+      const layers = pipelineLayers(
+        dataDir,
+        "on",
+        [[guestLlm(1, at), staffLlm(0, at)]],
+        localScript([
+          [
+            { zone: "guest", persons: 0, confidence: 0.5, model: "local-test", at },
+            { zone: "staff", persons: 0, confidence: 0.9, model: "local-test", at },
+          ],
+        ]),
+      );
+      const jpeg = yield* grayJpeg(120);
+      return yield* Effect.gen(function* () {
+        yield* runFramePipeline(Stream.make({ jpeg, at }));
+        const current = yield* (yield* ReceptionStateService).current;
+        assert.isTrue(current.guest);
+        const text = yield* Effect.promise(() =>
+          readFile(join(dataDir, utcDayKey(at), "shadow.jsonl"), "utf8"),
+        );
+        const line = JSON.parse(text.trim()) as {
+          chosen: string;
+          llm: Array<{ zone: string; persons: number }>;
+        };
+        assert.strictEqual(line.chosen, "llm");
+        assert.strictEqual(line.llm.find((label) => label.zone === "guest")?.persons, 1);
+      }).pipe(Effect.provide(layers));
+    }),
+  );
+
+  it.effect("passes disagreeing local labels to review", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "local-on-review-")));
+      const at = 1_000;
+      const seen: Array<{
+        readonly persons: number | undefined;
+        readonly localPersons: number | undefined;
+      }> = [];
+      const reviewLayer = Layer.succeed(Review, {
+        consider: (input) =>
+          Effect.sync(() => {
+            seen.push({
+              persons: input.labels.find((label) => label.zone === "guest")?.persons,
+              localPersons: input.localLabels?.find((label) => label.zone === "guest")?.persons,
+            });
+          }),
+        registerAlertFrame: () => Effect.void,
+        handleCallback: () => Effect.void,
+      });
+      const layers = pipelineLayers(
+        dataDir,
+        "on",
+        [[guestLlm(1, at), staffLlm(0, at)]],
+        localScript([
+          [
+            { zone: "guest", persons: 0, confidence: 0.4, model: "local-test", at },
+            { zone: "staff", persons: 0, confidence: 0.9, model: "local-test", at },
+          ],
+        ]),
+        undefined,
+        reviewLayer,
+      );
+      yield* Effect.gen(function* () {
+        yield* runFramePipeline(Stream.make({ jpeg: yield* grayJpeg(12), at }));
+        assert.deepStrictEqual(seen, [{ persons: 1, localPersons: 0 }]);
+      }).pipe(Effect.provide(layers));
+    }),
+  );
+
+  it.effect("on mode falls back to the LLM when the local classifier fails", () =>
+    Effect.gen(function* () {
+      const dataDir = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "local-on-fallback-")));
+      const at = 1_000;
+      const layers = pipelineLayers(
+        dataDir,
+        "on",
+        [[guestLlm(1, at)]],
+        localScript([new LocalClassifierError({ reason: "broken" })]),
+      );
+      const jpeg = yield* grayJpeg(120);
+      return yield* Effect.gen(function* () {
+        yield* runFramePipeline(Stream.make({ jpeg, at }));
+        const current = yield* (yield* ReceptionStateService).current;
+        assert.isTrue(current.guest);
+        const text = yield* Effect.promise(() =>
+          readFile(join(dataDir, utcDayKey(at), "shadow.jsonl"), "utf8"),
+        );
+        const line = JSON.parse(text.trim()) as {
+          chosen: string;
+          llm: Array<{ zone: string; persons: number }>;
+        };
+        assert.strictEqual(line.chosen, "llm_fallback");
+        assert.strictEqual(line.llm.find((label) => label.zone === "guest")?.persons, 1);
+      }).pipe(Effect.provide(layers));
+    }),
+  );
 
   it.effect("uses LLM labels for visit state when local disagrees", () =>
     Effect.gen(function* () {

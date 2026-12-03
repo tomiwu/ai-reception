@@ -44,4 +44,8 @@ describe("shouldExportCrop", () => {
       false,
     );
   });
+
+  it("does not export local labels as teacher labels", () => {
+    expect(shouldExportCrop(crop({ labelSource: "local" }), selection(), "train")).toBe(false);
+  });
 });

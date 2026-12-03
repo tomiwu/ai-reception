@@ -8,4 +8,4 @@ podman build -t localhost/sandcastle:ai-reception \
   --build-arg AGENT_UID="$(id -u)" --build-arg AGENT_GID="$(id -g)" \
   -f .sandcastle/Containerfile .sandcastle
 podman run --rm --userns=keep-id --entrypoint sh localhost/sandcastle:ai-reception \
-  -c 'touch /tmp/smoke && node -v && npm -v && claude --version && agent --version && gh --version | head -1 && git --version && jq --version'
+  -c 'touch /tmp/smoke && node -v && npm -v && cargo --version && rustfmt --version && claude --version && agent --version && gh --version | head -1 && git --version && jq --version'

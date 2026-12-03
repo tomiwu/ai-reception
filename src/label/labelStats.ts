@@ -14,7 +14,9 @@ const DAY_MS = 86_400_000;
 const personsBucket = (count: number): string => (count >= 2 ? "2+" : String(count));
 
 const isRealLlmCall = (row: LabelStoreFrameRecord): boolean =>
-  row.labels.some((label) => !label.reused && label.source !== "person_filter");
+  row.labels.some(
+    (label) => !label.reused && label.source !== "person_filter" && label.source !== "local",
+  );
 
 const countLabels = (
   frames: ReadonlyArray<LabelStoreFrameRecord>,

@@ -27,6 +27,7 @@ export const ShadowRecordSchema = Schema.Struct({
   }),
   periodicSample: Schema.Boolean,
   personFilterSkip: Schema.Boolean,
+  chosen: Schema.optional(Schema.Literals(["local", "llm", "llm_fallback"] as const)),
 });
 
 export type ShadowRecord = Schema.Schema.Type<typeof ShadowRecordSchema>;

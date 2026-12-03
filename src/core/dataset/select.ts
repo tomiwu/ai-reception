@@ -31,6 +31,7 @@ export const shouldExportCrop = (
         (crop.llmReused !== true || selection.includeReused)
       );
     case "person_filter":
+    case "local":
       return false;
   }
 };

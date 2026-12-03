@@ -264,6 +264,10 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed("off" as const)),
   ),
+  localMinConfidence: confidence.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(0.8)),
+  ),
   localModelDir: Schema.NonEmptyString.pipe(Schema.optional),
   clientToken,
   outcomeWindowSeconds: positiveInt.pipe(
@@ -284,9 +288,10 @@ export const SettingsSchema = Schema.Struct(settingsShape);
 
 export type Settings = Schema.Schema.Type<typeof SettingsSchema>;
 
-// `on` stays in shadow until the switch issue. Missing mode is off.
 export const usesLocalShadow = (mode: Settings["localMode"]): boolean =>
   mode === "shadow" || mode === "on";
+
+export const usesLocalForState = (mode: Settings["localMode"]): boolean => mode === "on";
 
 const fieldSuffix = {
   dahuaUrl: "DAHUA_URL",
@@ -334,6 +339,7 @@ const fieldSuffix = {
   llmSampleSeconds: "LLM_SAMPLE_SECONDS",
   llmMaxCallsPerDay: "LLM_MAX_CALLS_PER_DAY",
   localMode: "LOCAL_MODE",
+  localMinConfidence: "LOCAL_MIN_CONFIDENCE",
   localModelDir: "LOCAL_MODEL_DIR",
   clientToken: "CLIENT_TOKEN",
   outcomeWindowSeconds: "OUTCOME_WINDOW_SECONDS",

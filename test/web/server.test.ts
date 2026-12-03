@@ -31,6 +31,7 @@ import {
 import { makeFrameStream } from "../../src/frames/frameStream.ts";
 import type { ZoneCrop } from "../../src/frames/ImageOps.ts";
 import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
+import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { LabelerBadResponse, type ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
@@ -133,6 +134,7 @@ const serverLayer = (
               Layer.succeed(SettingsConfig, serviceSettings),
               LabelerTest(labels),
               PersonDetectorTest([]),
+              LocalClassifierNoop,
             ),
           ),
         ),

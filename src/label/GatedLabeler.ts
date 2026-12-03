@@ -1,5 +1,6 @@
 import { Clock, Context, Effect, Layer, Ref, Semaphore } from "effect";
-import { SettingsConfig } from "../config/Config.ts";
+import { SettingsConfig, usesLocalForState } from "../config/Config.ts";
+import { decideLocalSwitch } from "../core/localSwitch.ts";
 import {
   decide,
   emptyGateState,
@@ -18,18 +19,24 @@ import { emptyRateLimitState, type RateLimitState, tryTake } from "../core/rateL
 import { configuredZones } from "../core/zones.ts";
 import type { ZoneCrop } from "../frames/ImageOps.ts";
 import { Labeler, type LabelerError, LabelerRateLimited, type ZoneLabel } from "./Labeler.ts";
+import { LocalClassifier } from "./LocalClassifier.ts";
 import { PersonDetector } from "./PersonDetector.ts";
 
 export type GatedZoneLabel = ZoneLabel & {
   readonly reused: boolean;
-  // "person_filter": the local detector made the label, not the LLM.
-  readonly source?: "llm" | "person_filter";
+  // "person_filter": the ONNX person detector made the label, not the LLM or the zone classifier.
+  readonly source?: "llm" | "person_filter" | "local";
 };
+
+export type LocalLabelChosen = "local" | "llm" | "llm_fallback";
 
 export type GatedLabelOutcome = {
   readonly labels: ReadonlyArray<GatedZoneLabel>;
   readonly gate: { readonly reason: GateDecisionReason };
   readonly filter?: PersonFilterResult | undefined;
+  // Local classifier labels from this frame. Set in local mode.
+  readonly local?: ReadonlyArray<ZoneLabel>;
+  readonly chosen?: LocalLabelChosen;
 };
 
 export type GatedLabelerHealth = {
@@ -55,6 +62,7 @@ type GatedState = {
     | undefined;
   readonly lastRateLimitWarnAt: number | undefined;
   readonly lastDetectorWarnAt: number | undefined;
+  readonly lastLocalWarnAt: number | undefined;
   // Start times of LLM calls in the last 24 hours, oldest first.
   readonly llmCallTimes: ReadonlyArray<number>;
   readonly labelerStatus: "ok" | "failing";
@@ -80,12 +88,14 @@ export const makeGatedLabeler = () =>
       const settings = yield* SettingsConfig;
       const inner = yield* Labeler;
       const detector = yield* PersonDetector;
+      const localClassifier = yield* LocalClassifier;
       const stateRef = yield* Ref.make<GatedState>({
         gate: emptyGateState(),
         rateLimit: emptyRateLimitState(),
         last: undefined,
         lastRateLimitWarnAt: undefined,
         lastDetectorWarnAt: undefined,
+        lastLocalWarnAt: undefined,
         llmCallTimes: [],
         labelerStatus: "ok",
       });
@@ -102,6 +112,8 @@ export const makeGatedLabeler = () =>
       const sampleIntervalMs = (settings.llmSampleSeconds ?? 900) * 1_000;
       const maxCallsPerDay = settings.llmMaxCallsPerDay ?? 500;
       const minConfidence = settings.personMinConfidence ?? 0.5;
+      const localOn = usesLocalForState(settings.localMode);
+      const localMinConfidence = settings.localMinConfidence ?? 0.8;
 
       const setLabelerStatus = (status: GatedState["labelerStatus"]) =>
         Ref.update(stateRef, (state) => ({ ...state, labelerStatus: status }));
@@ -116,7 +128,7 @@ export const makeGatedLabeler = () =>
           : Effect.succeed({ labels: asReused(fresh), gate });
 
       const warnOncePerMinute = (
-        key: "lastRateLimitWarnAt" | "lastDetectorWarnAt",
+        key: "lastRateLimitWarnAt" | "lastDetectorWarnAt" | "lastLocalWarnAt",
         now: number,
         message: Record<string, string>,
       ) =>
@@ -172,6 +184,23 @@ export const makeGatedLabeler = () =>
           source: "person_filter",
         }));
 
+      const reusedOutcome = (
+        labels: ReadonlyArray<GatedZoneLabel>,
+        gate: GatedLabelOutcome["gate"],
+      ): GatedLabelOutcome => {
+        const reused = asReused(labels);
+        if (!localOn) {
+          return { labels: reused, gate };
+        }
+        if (reused.some((label) => label.source === "local")) {
+          return { labels: reused, gate, local: reused, chosen: "local" };
+        }
+        if (reused.some((label) => label.source === "llm")) {
+          return { labels: reused, gate, chosen: "llm" };
+        }
+        return { labels: reused, gate };
+      };
+
       const label = (input: GatedLabelInput): Effect.Effect<GatedLabelOutcome, LabelerError> =>
         lock.withPermit(
           Effect.gen(function* () {
@@ -183,25 +212,78 @@ export const makeGatedLabeler = () =>
                 ? state.last.labels
                 : undefined;
 
-            const decision = decide(state.gate, crops, now, gateSettings);
-            const gate = { reason: decision.reason };
-            if (fresh !== undefined && !decision.call) {
-              return { labels: asReused(fresh), gate };
+            const motion = decide(state.gate, crops, now, gateSettings);
+            const gate = { reason: motion.reason };
+            if (fresh !== undefined && !motion.call) {
+              return reusedOutcome(fresh, gate);
             }
 
             const llmCallTimes = trimLlmCallTimes(state.llmCallTimes, now);
-            const filtered = yield* runFilter(input.frameJpeg, decision.reason, llmCallTimes, now);
+            const filtered = yield* runFilter(input.frameJpeg, motion.reason, llmCallTimes, now);
             const filter = filtered?.result;
-            // The detector labels count as the last labels, so a still empty scene reuses them.
-            if (filtered?.result.decision === "skip_empty") {
-              const labels = detectorLabels(filtered.boxes, crops[0]?.at ?? now);
-              yield* Ref.update(stateRef, (current) => ({
+
+            const storeLabels = (labels: ReadonlyArray<GatedZoneLabel>) =>
+              Ref.update(stateRef, (current) => ({
                 ...current,
                 gate: remember(current.gate, crops, now),
                 last: { labels, at: now },
                 labelerStatus: "ok" as const,
               }));
-              return { labels, gate, filter };
+
+            // A still scene reuses these labels on the next frame.
+            const detectorOutcome = (boxes: ReadonlyArray<PersonBox>) => {
+              const labels = detectorLabels(boxes, crops[0]?.at ?? now);
+              return storeLabels(labels).pipe(Effect.as({ labels, gate, filter }));
+            };
+
+            let pendingLocal:
+              | {
+                  readonly local: ReadonlyArray<ZoneLabel> | undefined;
+                  readonly chosen: LocalLabelChosen;
+                }
+              | undefined;
+
+            if (localOn) {
+              const classified = yield* localClassifier.label(crops).pipe(
+                Effect.match({
+                  onFailure: (error) => ({ _tag: "Fail" as const, error }),
+                  onSuccess: (labels) => ({ _tag: "Ok" as const, labels }),
+                }),
+              );
+              if (classified._tag === "Fail") {
+                if (classified.error.logged !== true) {
+                  yield* warnOncePerMinute("lastLocalWarnAt", now, {
+                    event: "local_classifier_failed",
+                    reason: classified.error.reason,
+                  });
+                }
+                if (filtered !== undefined && filtered.result.decision === "skip_empty") {
+                  return yield* detectorOutcome(filtered.boxes);
+                }
+                pendingLocal = { local: undefined, chosen: "llm_fallback" };
+              } else {
+                const local = classified.labels;
+                const switchDecision = decideLocalSwitch({
+                  zones: zones.map(({ zone }) => zone),
+                  local,
+                  localMinConfidence,
+                  personFilter: filter,
+                });
+                if (switchDecision === "use_local") {
+                  const labels = local.map(
+                    (item): GatedZoneLabel => ({
+                      ...item,
+                      reused: false,
+                      source: "local",
+                    }),
+                  );
+                  yield* storeLabels(labels);
+                  return { labels, gate, filter, local, chosen: "local" };
+                }
+                pendingLocal = { local, chosen: "llm" };
+              }
+            } else if (filtered !== undefined && filtered.result.decision === "skip_empty") {
+              return yield* detectorOutcome(filtered.boxes);
             }
 
             const take = tryTake(state.rateLimit, now, maxCallsPerMinute);
@@ -212,6 +294,7 @@ export const makeGatedLabeler = () =>
               }
               return yield* reuseOrFail(fresh, new LabelerRateLimited({}), gate);
             }
+
             // A failed call also uses the daily budget. Thus keep the time before the call.
             yield* Ref.update(stateRef, (current) => ({
               ...current,
@@ -220,17 +303,21 @@ export const makeGatedLabeler = () =>
             }));
             return yield* inner.label(crops).pipe(
               Effect.map((labels) =>
-                labels.map((label) => ({ ...label, reused: false, source: "llm" as const })),
+                labels.map((item) => ({ ...item, reused: false, source: "llm" as const })),
               ),
-              Effect.tap((labels) =>
-                Ref.update(stateRef, (current) => ({
-                  ...current,
-                  gate: remember(current.gate, crops, now),
-                  last: { labels, at: now },
-                  labelerStatus: "ok" as const,
-                })),
-              ),
-              Effect.map((labels) => ({ labels, gate, filter })),
+              Effect.tap(storeLabels),
+              Effect.map((labels): GatedLabelOutcome => {
+                if (pendingLocal === undefined) {
+                  return { labels, gate, filter };
+                }
+                return {
+                  labels,
+                  gate,
+                  filter,
+                  ...(pendingLocal.local === undefined ? {} : { local: pendingLocal.local }),
+                  chosen: pendingLocal.chosen,
+                };
+              }),
               Effect.catch((error) =>
                 setLabelerStatus("failing").pipe(Effect.andThen(reuseOrFail(fresh, error, gate))),
               ),

@@ -13,7 +13,7 @@ import {
   zonesAgree,
 } from "../core/shadowRecord.ts";
 import { utcDayKey } from "../core/utcDay.ts";
-import type { GatedZoneLabel } from "./GatedLabeler.ts";
+import type { GatedZoneLabel, LocalLabelChosen } from "./GatedLabeler.ts";
 import type { ZoneLabel } from "./Labeler.ts";
 import { labelStoreFs } from "./LabelStore.ts";
 
@@ -30,6 +30,7 @@ export type ShadowSaveInput = {
   readonly llm: ReadonlyArray<GatedZoneLabel>;
   readonly local: ReadonlyArray<ZoneLabel> | undefined;
   readonly filter: PersonFilterResult | undefined;
+  readonly chosen?: LocalLabelChosen;
 };
 
 export class ShadowStore extends Context.Service<
@@ -152,6 +153,7 @@ const toShadow = (input: ShadowSaveInput): ShadowRecordView => {
     },
     periodicSample: input.filter?.periodicSample ?? false,
     personFilterSkip: input.filter?.decision === "skip_empty",
+    ...(input.chosen === undefined ? {} : { chosen: input.chosen }),
   };
 };
 

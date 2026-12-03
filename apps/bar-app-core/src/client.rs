@@ -588,7 +588,13 @@ mod tests {
             };
         }
         assert_eq!(posts, 3);
-        let bodies: Vec<String> = requests.try_iter().map(|request| request.body).collect();
+        let mut bodies = Vec::with_capacity(posts);
+        for _ in 0..posts {
+            let request = requests
+                .recv_timeout(Duration::from_secs(1))
+                .expect("request");
+            bodies.push(request.body);
+        }
         assert_eq!(bodies.len(), 3);
         assert!(bodies.iter().all(|body| body == &bodies[0]));
     }

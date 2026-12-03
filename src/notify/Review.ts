@@ -34,6 +34,7 @@ type PendingReview = {
 export type ReviewConsiderInput = {
   readonly frame: Frame;
   readonly labels: ReadonlyArray<GatedZoneLabel>;
+  readonly localLabels?: ReadonlyArray<{ readonly zone: Zone; readonly persons: number }>;
   readonly zoneChange?: Zone;
 };
 
@@ -253,6 +254,7 @@ export const makeReviewLayer = (
                 {
                   frameId,
                   labels: input.labels,
+                  ...(input.localLabels === undefined ? {} : { localLabels: input.localLabels }),
                   ...(input.zoneChange === undefined ? {} : { zoneChange: input.zoneChange }),
                 },
                 now,

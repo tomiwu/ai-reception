@@ -158,7 +158,8 @@ export const overallAgreementRate = (records: ReadonlyArray<ShadowRecord>): numb
   let agree = 0;
   let total = 0;
   for (const record of records) {
-    if (record.local === undefined) {
+    // A local-only frame has no LLM label. It is not an agreement sample.
+    if (record.local === undefined || record.chosen === "local") {
       continue;
     }
     for (const zone of ["guest", "staff"] as const) {

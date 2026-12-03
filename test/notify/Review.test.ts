@@ -157,6 +157,24 @@ const mergedLabel = (frameId: string, zone: "guest" | "staff") =>
   });
 
 describe("Review", () => {
+  it.effect("sends a high-confidence frame when the local label disagrees", () =>
+    withReview("on", ({ fake }) =>
+      Effect.gen(function* () {
+        const review = yield* Review;
+        const jpeg = yield* tinyJpeg;
+        const sure = [label("guest", 1, 0.95), label("staff", 0, 0.95)];
+        yield* review.consider({ frame: { jpeg, at: 1_000 }, labels: sure });
+        expect(requestsOf(fake, "sendPhoto")).toHaveLength(0);
+        yield* review.consider({
+          frame: { jpeg, at: 2_000 },
+          labels: [label("guest", 1, 0.95, 2_000), label("staff", 0, 0.95, 2_000)],
+          localLabels: [{ zone: "guest", persons: 0 }],
+        });
+        expect(requestsOf(fake, "sendPhoto")).toHaveLength(1);
+      }),
+    ),
+  );
+
   it.effect("with review off sends no photo", () =>
     withReview("off", ({ fake }) =>
       Effect.gen(function* () {

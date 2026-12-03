@@ -62,6 +62,7 @@ describe("runFramePipeline", () => {
                 [{ zone: "guest", persons: 1, confidence: 0.9, model: "test-model", at: 5 }],
               ]),
               PersonDetectorTest([]),
+              LocalClassifierNoop,
             ),
           ),
         ),
