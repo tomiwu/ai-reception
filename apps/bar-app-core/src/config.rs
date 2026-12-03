@@ -8,6 +8,8 @@ pub struct BarAppConfig {
     pub snapshot_seconds: f64,
     pub beep_seconds: f64,
     pub volume: f64,
+    pub window_width: u32,
+    pub window_height: u32,
 }
 
 impl fmt::Debug for BarAppConfig {
@@ -20,6 +22,8 @@ impl fmt::Debug for BarAppConfig {
             .field("snapshot_seconds", &self.snapshot_seconds)
             .field("beep_seconds", &self.beep_seconds)
             .field("volume", &self.volume)
+            .field("window_width", &self.window_width)
+            .field("window_height", &self.window_height)
             .finish()
     }
 }
@@ -52,6 +56,13 @@ impl BarAppConfig {
             });
         }
 
+        let window_width = optional_u32(&table, "window_width")?
+            .unwrap_or(900)
+            .clamp(400, 4096);
+        let window_height = optional_u32(&table, "window_height")?
+            .unwrap_or(700)
+            .clamp(300, 4096);
+
         Ok(BarAppConfig {
             service_url,
             token,
@@ -59,6 +70,8 @@ impl BarAppConfig {
             snapshot_seconds,
             beep_seconds,
             volume,
+            window_width,
+            window_height,
         })
     }
 }
@@ -110,6 +123,25 @@ fn toml_number(value: &toml::Value) -> Option<f64> {
     value.as_integer()?.to_string().parse().ok()
 }
 
+fn optional_u32(table: &toml::Table, key: &str) -> Result<Option<u32>, ConfigError> {
+    let Some(value) = table.get(key) else {
+        return Ok(None);
+    };
+    let int = value.as_integer().ok_or_else(|| ConfigError::BadValue {
+        field: key.to_string(),
+    })?;
+    if int < 0 {
+        return Err(ConfigError::BadValue {
+            field: key.to_string(),
+        });
+    }
+    u32::try_from(int)
+        .map(Some)
+        .map_err(|_| ConfigError::BadValue {
+            field: key.to_string(),
+        })
+}
+
 fn positive_seconds(value: f64, field: &str) -> Result<f64, ConfigError> {
     if value.is_finite() && value > 0.0 {
         Ok(value)
@@ -138,6 +170,8 @@ client_name = "bar-pc-1"
         assert_eq!(cfg.snapshot_seconds, 1.5);
         assert_eq!(cfg.beep_seconds, 2.0);
         assert_eq!(cfg.volume, 1.0);
+        assert_eq!(cfg.window_width, 900);
+        assert_eq!(cfg.window_height, 700);
         assert_eq!(cfg.token(), "test-secret-token");
         let debug = format!("{cfg:?}");
         assert!(!debug.contains("test-secret-token"));

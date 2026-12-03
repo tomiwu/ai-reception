@@ -38,6 +38,25 @@ The app reads `bar-app.toml` (path is chosen by the installer in a later issue).
 | `snapshot_seconds` | Snapshot poll interval (default `1.5`)                    |
 | `beep_seconds`     | Beep interval while alerting (default `2`)                |
 | `volume`           | Beep volume `0.0`–`1.0` (default `1.0`)                   |
+| `window_width`     | Alert window width in px (default `900`)                  |
+| `window_height`    | Alert window height in px (default `700`)                 |
+
+## Demo alert (bar PC, no service)
+
+```text
+bar-app.exe --demo-alert
+```
+
+Shows the alert window with a test image and beep. Use it before the service is wired on the LAN.
+
+## Manual test list (issue #44)
+
+On the bar PC after install:
+
+1. **Focus**: With another app in front, trigger a real alert (or use `--demo-alert`). The window appears, stays on top, and the taskbar entry flashes until you act.
+2. **Beep**: A tone repeats every `beep_seconds`. It stops when you press a button, press Esc (mute 60 s), or the service sends `alert-end`.
+3. **Image**: While alerting, the reception snapshot updates about every `snapshot_seconds`. After a failed fetch, the last image stays and a “No new frame” note appears.
+4. **Buttons**: “I am coming”, “Not important”, and “False alert” post feedback (except in `--demo-alert`). Enter equals “I am coming”.
 
 ## Installer
 
