@@ -1,12 +1,12 @@
 # Sandcastle image for ai-reception.
 # Contains every CI tool: Node 24 LTS (npm installs TypeScript, Biome and Vitest from package.json),
-# Rust (rustfmt, clippy, mingw for bar-app checks), git, gh, jq, the Cursor CLI (`agent`, the
+# Rust (rustfmt, clippy, mingw, nsis for bar-app checks), git, gh, jq, the Cursor CLI (`agent`, the
 # coding agent, Composer model) and Claude Code
 # (the independent reviewer). Local CLIs only. Never Cursor cloud agents.
 FROM docker.io/library/node:24.22.3-bookworm-slim
 
 RUN apt-get -o Acquire::Retries=5 update && apt-get install -y --no-install-recommends \
-  git curl jq ca-certificates build-essential gcc-mingw-w64-x86-64 \
+  git curl jq ca-certificates build-essential pkg-config gcc-mingw-w64-x86-64 nsis \
   && rm -rf /var/lib/apt/lists/*
 
 # GitHub CLI
