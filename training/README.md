@@ -1,7 +1,7 @@
 # Zone classifier training (issue #58)
 
 Fine-tune a small MobileNetV3-Small classifier per zone (`guest`, `staff`) on crops from the
-label store export (#33). Classes match Telegram review buckets: `0`, `1`, `2+`.
+label store export (#33). Classes match count buckets: `0`, `1`, `2+`.
 
 Weights and ONNX output stay on disk only. The folder `training/output/` is gitignored.
 
@@ -20,9 +20,17 @@ From the repo root, with a configured label store:
 npm run dataset:export -- --out /path/to/export --classes 0,1,2+
 ```
 
-Train rows in the export are `human_explicit`, confident LLM labels, and weak `human_implicit` labels.
-The script trains on `human_explicit` and `llm` only. It skips `human_implicit` rows.
-The test split still uses only `human_explicit` as ground truth. Val accuracy uses the val split only.
+Train, val and test splits use **LLM labels** as the teacher. Tomasz does not label frames in
+Telegram review by default (`AI_RECEPTION_TELEGRAM_REVIEW=off`).
+
+The only human override is a **False alarm** tap on a guest alert. That sets guest `0` for the
+alert frames, keeps them in train and test (not val), and uses sample weight `3` (hard negatives).
+
+`train.py` trains on `llm` rows and `human_explicit` rows with `falseAlarm=yes` only.
+
+Evaluation (`npm run dataset:eval`) compares the local model with held-out **LLM** labels on the
+test split and prints a separate score on false-alarm frames for each split. Only the test
+split score is held out.
 
 ## Install (Python 3.12+)
 

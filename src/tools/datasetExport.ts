@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { Console, Effect } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
 import { buildManifestRows, exportFileName } from "../core/dataset/build.ts";
-import { alertFeedbackByFrame } from "../core/dataset/feedback.ts";
+import { alertFeedbackByFrame, falseAlarmFrameIds } from "../core/dataset/feedback.ts";
 import { exportCropsForFrame } from "../core/dataset/frame.ts";
 import { formatManifestCsv } from "../core/dataset/manifestCsv.ts";
 import { DEFAULT_BLOCK_MS, DEFAULT_SPLIT_SEED } from "../core/dataset/split.ts";
@@ -61,8 +61,9 @@ const readCrops = (dataDir: string) =>
       }
       const feedback = yield* labelStoreFs.readText(join(dataDir, day.day, "feedback.jsonl"));
       const alerts = alertFeedbackByFrame(feedback);
+      const falseAlarms = falseAlarmFrameIds(feedback);
       for (const frame of day.frames) {
-        crops.push(...exportCropsForFrame(frame, day.human, alerts.get(frame.frameId)));
+        crops.push(...exportCropsForFrame(frame, alerts.get(frame.frameId), falseAlarms));
       }
     }
     return crops;
@@ -187,7 +188,7 @@ export const parseExportArgs = (args: ReadonlyArray<string>): ExportCliOptions |
       toAt: toDayStart === undefined ? undefined : toDayStart + DAY_MS - 1,
       humanOnly: args.includes("--human-only"),
       includeReused: args.includes("--include-reused"),
-      includeImplicitTrain: !args.includes("--no-include-implicit"),
+      includeImplicitTrain: args.includes("--include-implicit"),
       includeImplicitVal: args.includes("--include-implicit"),
     },
   };

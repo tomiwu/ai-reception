@@ -9,10 +9,20 @@ import tempfile
 from pathlib import Path
 
 import onnx
+import torch
 from PIL import Image
 
 from to_yolo import export_yolo
-from train import COUNT_CLASSES, IMAGENET_MEAN, IMAGENET_STD, load_manifest, main as train_main
+from train import (
+    COUNT_CLASSES,
+    IMAGENET_MEAN,
+    IMAGENET_STD,
+    Sample,
+    is_teacher_row,
+    load_manifest,
+    main as train_main,
+    weighted_loss,
+)
 
 MANIFEST_HEADER = [
     "path",
@@ -27,6 +37,10 @@ MANIFEST_HEADER = [
     "at",
     "frameId",
     "alertOutcome",
+    "staffArrivalSeconds",
+    "outcomeWeight",
+    "falseAlarm",
+    "sampleWeight",
 ]
 
 
@@ -36,14 +50,32 @@ def write_jpeg(path: Path, color: tuple[int, int, int]) -> None:
 
 
 def write_export(root: Path, rows: list[tuple], date_from: int, date_to: int) -> None:
-    for rel, _zone, _split, _class_name, persons, _at, _source in rows:
-        write_jpeg(root / rel, (persons * 40 % 255, 80, 120))
     with (root / "manifest.csv").open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(MANIFEST_HEADER)
-        for rel, zone, split, class_name, persons, at, source in rows:
+        for row in rows:
+            rel, zone, split, class_name, persons, at, source, *extra = row
+            false_alarm, sample_weight = (*extra, "", "")[:2]
+            write_jpeg(root / rel, (persons * 40 % 255, 80, 120))
             writer.writerow(
-                [rel, zone, split, class_name, persons, source, "", "", "synthetic", at, str(at), ""]
+                [
+                    rel,
+                    zone,
+                    split,
+                    class_name,
+                    persons,
+                    source,
+                    "",
+                    "",
+                    "synthetic",
+                    at,
+                    str(at),
+                    "",
+                    "",
+                    "",
+                    false_alarm,
+                    sample_weight,
+                ]
             )
     summary = {
         "total": len(rows),
@@ -93,14 +125,50 @@ def assert_contract(meta: dict, date_from: int, date_to: int) -> None:
         raise AssertionError("metadata export range mismatch")
 
 
+def sample(label_source: str, false_alarm: bool) -> Sample:
+    return Sample(
+        path=Path("a.jpg"),
+        zone="guest",
+        split="train",
+        class_name="0",
+        label_source=label_source,
+        at=1,
+        false_alarm=false_alarm,
+        sample_weight=3.0 if false_alarm else 1.0,
+    )
+
+
+def test_teacher_rows_are_llm_and_false_alarm_overrides_only() -> None:
+    cases = [
+        (sample("llm", False), True),
+        (sample("human_explicit", True), True),
+        (sample("human_explicit", False), False),
+        (sample("human_implicit", False), False),
+        (sample("human_implicit", True), False),
+    ]
+    for row, expected in cases:
+        if is_teacher_row(row) != expected:
+            raise AssertionError(f"teacher filter mismatch for {row}")
+
+
+def test_sample_weight_scales_the_loss_of_each_row() -> None:
+    logits = torch.tensor([[2.0, 0.0, 0.0], [0.0, 2.0, 0.0]])
+    targets = torch.tensor([0, 0])
+    per_row = torch.nn.functional.cross_entropy(logits, targets, reduction="none")
+    loss = weighted_loss(logits, targets, torch.tensor([1.0, 3.0], dtype=torch.float64))
+    expected = (per_row[0] + 3 * per_row[1]) / 2
+    if not torch.isclose(loss, expected):
+        raise AssertionError(f"weighted loss {loss} is not {expected}")
+
+
 def test_dry_run_writes_onnx_and_metadata() -> None:
     rows = [
-        ("guest/train/0/a-guest.jpg", "guest", "train", "0", 0, 10_000, "human_explicit"),
-        ("guest/train/1/b-guest.jpg", "guest", "train", "1", 1, 20_000, "human_explicit"),
-        ("guest/train/1/weak-guest.jpg", "guest", "train", "1", 1, 25_000, "human_implicit"),
-        ("guest/val/2+/c-guest.jpg", "guest", "val", "2+", 2, 30_000, "human_explicit"),
+        ("guest/train/0/a-guest.jpg", "guest", "train", "0", 0, 10_000, "llm"),
+        ("guest/train/1/b-guest.jpg", "guest", "train", "1", 1, 20_000, "llm"),
+        ("guest/train/0/fa-guest.jpg", "guest", "train", "0", 0, 25_000, "human_explicit", "yes", "3"),
+        ("guest/val/2+/c-guest.jpg", "guest", "val", "2+", 2, 30_000, "llm"),
         ("staff/train/0/a-staff.jpg", "staff", "train", "0", 0, 40_000, "llm"),
-        ("staff/val/1/b-staff.jpg", "staff", "val", "1", 1, 50_000, "human_explicit"),
+        ("staff/val/1/b-staff.jpg", "staff", "val", "1", 1, 50_000, "llm"),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         export_dir = Path(tmp) / "export"
@@ -118,7 +186,7 @@ def test_dry_run_writes_onnx_and_metadata() -> None:
         assert_contract(meta, 10_000, 50_000)
         guest = meta["zones"]["guest"]
         staff = meta["zones"]["staff"]
-        if guest["trainRows"] != 2 or guest["valRows"] != 1:
+        if guest["trainRows"] != 3 or guest["valRows"] != 1:
             raise AssertionError(f"guest rows ignore teacher filter: {guest}")
         if staff["trainRows"] != 1 or staff["valRows"] != 1:
             raise AssertionError(f"staff rows mismatch: {staff}")
@@ -128,8 +196,8 @@ def test_dry_run_writes_onnx_and_metadata() -> None:
 
 def test_val_score_uses_only_the_val_split() -> None:
     rows = [
-        ("guest/train/0/a.jpg", "guest", "train", "0", 0, 10_000, "human_explicit"),
-        ("guest/test/1/b.jpg", "guest", "test", "1", 1, 20_000, "human_explicit"),
+        ("guest/train/0/a.jpg", "guest", "train", "0", 0, 10_000, "llm"),
+        ("guest/test/1/b.jpg", "guest", "test", "1", 1, 20_000, "llm"),
     ]
     with tempfile.TemporaryDirectory() as tmp:
         export_dir = Path(tmp) / "export"
@@ -153,7 +221,24 @@ def test_manifest_path_stays_in_the_export_folder() -> None:
             writer = csv.writer(handle)
             writer.writerow(MANIFEST_HEADER)
             writer.writerow(
-                ["../outside.jpg", "guest", "train", "0", 0, "human_explicit", "", "", "synthetic", 1, "1", ""]
+                [
+                    "../outside.jpg",
+                    "guest",
+                    "train",
+                    "0",
+                    0,
+                    "llm",
+                    "",
+                    "",
+                    "synthetic",
+                    1,
+                    "1",
+                    "",
+                    "",
+                    "",
+                    "",
+                    "",
+                ]
             )
         try:
             load_manifest(root)
@@ -201,6 +286,8 @@ def test_yolo_rejects_a_path_outside_the_export() -> None:
 
 
 if __name__ == "__main__":
+    test_teacher_rows_are_llm_and_false_alarm_overrides_only()
+    test_sample_weight_scales_the_loss_of_each_row()
     test_manifest_path_stays_in_the_export_folder()
     test_yolo_writes_a_weak_box_for_a_person_crop()
     test_yolo_rejects_a_path_outside_the_export()

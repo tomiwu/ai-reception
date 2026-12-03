@@ -34,6 +34,8 @@ export const buildManifestRows = (
       alertOutcome: crop.alert?.outcome ?? "",
       staffArrivalSeconds: crop.alert?.staffArrivalSeconds ?? "",
       outcomeWeight: crop.alert?.outcomeWeight ?? "",
+      falseAlarm: crop.falseAlarm === true ? "yes" : "",
+      sampleWeight: crop.sampleWeight ?? "",
     });
   }
   return rows.sort((left, right) => left.at - right.at || left.path.localeCompare(right.path));

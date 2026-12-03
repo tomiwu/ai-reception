@@ -75,10 +75,9 @@ describe("Notifier", () => {
       expect(first.text).toBe("Guest waiting at the reception (since 11:03:05).");
       expect(first.reply_markup).toEqual({
         inline_keyboard: [
-          [{ text: "I am coming", callback_data: "ack:visit-1" }],
           [
-            { text: "Correct alert", callback_data: "alt:visit-1:ok" },
-            { text: "False alert", callback_data: "alt:visit-1:no" },
+            { text: "I am coming", callback_data: "ack:visit-1" },
+            { text: "False alarm", callback_data: "alt:visit-1:no" },
           ],
         ],
       });

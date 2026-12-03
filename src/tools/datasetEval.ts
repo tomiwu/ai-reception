@@ -1,6 +1,10 @@
 import { join } from "node:path";
 import { Console, Effect } from "effect";
-import { buildGroupedEval, formatEvalTable } from "../core/dataset/evalReport.ts";
+import {
+  buildFalseAlarmEval,
+  buildGroupedEval,
+  formatEvalTable,
+} from "../core/dataset/evalReport.ts";
 import { parseManifestCsv, parsePredictionsCsv } from "../core/dataset/manifestCsv.ts";
 import type { TruthMode } from "../core/dataset/types.ts";
 import { LabelStoreWriteError, labelStoreFs } from "../label/LabelStore.ts";
@@ -33,14 +37,17 @@ export const runDatasetEval = (
     );
     const predictions = parsePredictionsCsv(yield* readRequired(options.predictionsPath));
     const paths = new Set(manifest.map((row) => row.path));
+    const falseAlarms = buildFalseAlarmEval(manifest, predictions);
+    const groups = buildGroupedEval(manifest, predictions, options.truth);
     const report = {
       truth: options.truth,
       predictions: predictions.length,
       unmatchedPredictions: predictions.filter((row) => !paths.has(row.path)).length,
-      groups: buildGroupedEval(manifest, predictions, options.truth),
+      groups,
+      falseAlarms,
     };
     yield* Console.log(
-      `truth ${report.truth} predictions ${report.predictions} unmatched ${report.unmatchedPredictions}\n${formatEvalTable(report.groups)}`,
+      `truth ${report.truth} predictions ${report.predictions} unmatched ${report.unmatchedPredictions}\n${formatEvalTable(groups, falseAlarms)}`,
     );
     const jsonPath = options.jsonOut ?? join(options.datasetDir, "eval.json");
     yield* labelStoreFs.writeText(jsonPath, `${JSON.stringify(report, null, 2)}\n`);

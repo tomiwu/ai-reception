@@ -4,7 +4,6 @@ const inRange = (at: number, selection: ExportSelection): boolean =>
   (selection.fromAt === undefined || at >= selection.fromAt) &&
   (selection.toAt === undefined || at <= selection.toAt);
 
-// Weak labels never go into the test split.
 const implicitAllowed = (split: DatasetSplit, selection: ExportSelection): boolean =>
   split === "train"
     ? selection.includeImplicitTrain
@@ -18,9 +17,12 @@ export const shouldExportCrop = (
   if (!selection.zones.has(crop.zone) || !inRange(crop.at, selection)) {
     return false;
   }
+  if (crop.falseAlarm === true) {
+    return split === "train" || split === "test";
+  }
   switch (crop.labelSource) {
     case "human_explicit":
-      return true;
+      return selection.humanOnly;
     case "human_implicit":
       return !selection.humanOnly && implicitAllowed(split, selection);
     case "llm":
