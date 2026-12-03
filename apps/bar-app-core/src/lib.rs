@@ -1,9 +1,11 @@
 pub mod alert_state;
+pub mod autostart;
 pub mod backoff;
 pub mod client;
 pub mod config;
 pub mod events;
 pub mod feedback;
+pub mod logging;
 pub mod runner;
 pub mod sse;
 pub mod time_fmt;

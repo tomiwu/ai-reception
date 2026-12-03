@@ -6,6 +6,8 @@ use crate::feedback::FeedbackAction;
 pub const HIDE_AFTER_MS: u64 = 10_000;
 /// Esc mute duration in the alert window (no button label).
 pub const BEEP_MUTE_MS: u64 = 60_000;
+/// Tray menu “Mute for 15 min”.
+pub const TRAY_MUTE_MS: u64 = 15 * 60 * 1000;
 /// The app sends a failed feedback POST again this number of times. Then the window shows an error.
 pub const FEEDBACK_RETRIES: u8 = 3;
 
@@ -56,6 +58,8 @@ pub enum AppInput {
     ButtonPress(FeedbackAction),
     /// Staff pressed Esc: stop the beep and mute further beeps for `BEEP_MUTE_MS`.
     MuteBeep,
+    /// Tray menu: mute beeps for `TRAY_MUTE_MS`.
+    TrayMuteBeep,
     ConnectionLost,
     ConnectionBack,
     Tick,
@@ -180,15 +184,21 @@ pub fn step(state: &AppState, input: &AppInput, cfg: StepConfig) -> (AppState, V
                         AppEffect::SetAlwaysOnTop(false),
                     ],
                 ),
-                AppInput::MuteBeep => (
-                    AppState::Alerting {
-                        alert: alert.clone(),
-                        since_ms: *since_ms,
-                        muted_until_ms: Some(now.saturating_add(BEEP_MUTE_MS)),
-                        last_beep_ms: *last_beep_ms,
-                        last_snapshot_ms: *last_snapshot_ms,
-                    },
-                    vec![AppEffect::StopBeep],
+                AppInput::MuteBeep => mute_beep(
+                    alert,
+                    *since_ms,
+                    *last_beep_ms,
+                    *last_snapshot_ms,
+                    now,
+                    BEEP_MUTE_MS,
+                ),
+                AppInput::TrayMuteBeep => mute_beep(
+                    alert,
+                    *since_ms,
+                    *last_beep_ms,
+                    *last_snapshot_ms,
+                    now,
+                    TRAY_MUTE_MS,
                 ),
                 AppInput::ConnectionLost => (
                     AppState::Disconnected {
@@ -323,6 +333,26 @@ fn post_feedback(alert: &Alert, action: FeedbackAction, at_ms: u64) -> AppEffect
         action,
         at_ms,
     }
+}
+
+fn mute_beep(
+    alert: &Alert,
+    since_ms: u64,
+    last_beep_ms: u64,
+    last_snapshot_ms: u64,
+    now: u64,
+    mute_ms: u64,
+) -> (AppState, Vec<AppEffect>) {
+    (
+        AppState::Alerting {
+            alert: alert.clone(),
+            since_ms,
+            muted_until_ms: Some(now.saturating_add(mute_ms)),
+            last_beep_ms,
+            last_snapshot_ms,
+        },
+        vec![AppEffect::StopBeep],
+    )
 }
 
 fn tray(status: TrayStatus) -> AppEffect {
@@ -593,6 +623,21 @@ mod tests {
                         alert: alert("visit-1"),
                         since_ms: 0,
                         muted_until_ms: Some(NOW + BEEP_MUTE_MS),
+                        last_beep_ms: 0,
+                        last_snapshot_ms: 0,
+                    },
+                    vec![StopBeep],
+                ),
+            ),
+            (
+                "alerting + tray mute 15 min",
+                alerting("visit-1"),
+                AppInput::TrayMuteBeep,
+                (
+                    AppState::Alerting {
+                        alert: alert("visit-1"),
+                        since_ms: 0,
+                        muted_until_ms: Some(NOW + TRAY_MUTE_MS),
                         last_beep_ms: 0,
                         last_snapshot_ms: 0,
                     },

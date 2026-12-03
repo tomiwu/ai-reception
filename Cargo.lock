@@ -153,6 +153,8 @@ dependencies = [
  "rodio",
  "single-instance",
  "tray-icon",
+ "widestring",
+ "winapi",
 ]
 
 [[package]]

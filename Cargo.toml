@@ -10,6 +10,5 @@ license = "MIT"
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
 
-# bar-app lists crates for later issues. This scaffold does not use them yet.
 [workspace.lints.cargo]
 unused_dependencies = "allow"

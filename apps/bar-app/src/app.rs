@@ -35,7 +35,7 @@ pub struct BarAlertApp {
     state: AppState,
     config: BarAppConfig,
     client: ServiceClient,
-    demo: bool,
+    demo_events: bool,
     beeper: Beeper,
     runner: Option<Runner>,
     feedback_tx: Sender<AppInput>,
@@ -48,31 +48,22 @@ pub struct BarAlertApp {
     last_tick: Instant,
     viewport: VecDeque<ViewportCommand>,
     hide_after: Option<Instant>,
-}
-
-/// `demo`: show a test alert with no service, no snapshot fetch and no feedback post.
-pub fn run(cfg: BarAppConfig, demo: bool) -> eframe::Result<()> {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([cfg.window_width as f32, cfg.window_height as f32])
-            .with_visible(demo),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "ai-reception bar app",
-        options,
-        Box::new(move |cc| Ok(Box::new(BarAlertApp::new(cc, cfg, demo)))),
-    )
+    tray_status_tx: Sender<TrayStatus>,
 }
 
 impl BarAlertApp {
-    fn new(cc: &eframe::CreationContext<'_>, config: BarAppConfig, demo: bool) -> Self {
+    pub(crate) fn new(
+        ctx: &egui::Context,
+        config: BarAppConfig,
+        connect_service: bool,
+        tray_status_tx: Sender<TrayStatus>,
+    ) -> Self {
         let client = ServiceClient::new(
             config.service_url.clone(),
             config.token().to_string(),
             config.client_name.clone(),
         );
-        let runner = (!demo).then(|| {
+        let runner = connect_service.then(|| {
             let (rx, join, stop) = spawn_connection_runner(client.clone(), jitter_ms);
             Runner { rx, stop, join }
         });
@@ -82,7 +73,7 @@ impl BarAlertApp {
             state: AppState::default(),
             config,
             client,
-            demo,
+            demo_events: !connect_service,
             beeper: Beeper::open(),
             runner,
             feedback_tx,
@@ -95,8 +86,9 @@ impl BarAlertApp {
             last_tick: Instant::now(),
             viewport: VecDeque::new(),
             hide_after: None,
+            tray_status_tx,
         };
-        if demo {
+        if !connect_service {
             app.dispatch_input(AppInput::SseAlert(Alert {
                 alert_id: "demo-alert".to_string(),
                 started_at: unix_ms_to_iso(now_unix_ms().saturating_sub(42_000)),
@@ -104,12 +96,30 @@ impl BarAlertApp {
                 reminders: 0,
                 acknowledged_by: None,
             }));
-            app.show_snapshot(&cc.egui_ctx, &demo_jpeg_bytes(), "demo".to_string());
+            app.show_snapshot(ctx, &demo_jpeg_bytes(), "demo".to_string());
         }
         app
     }
 
-    fn dispatch_input(&mut self, input: AppInput) {
+    pub(crate) fn open_from_tray(&mut self) {
+        self.hide_after = None;
+        self.viewport.push_back(ViewportCommand::Visible(true));
+        self.viewport.push_back(ViewportCommand::Focus);
+    }
+
+    pub(crate) fn trigger_demo_alert(&mut self, ctx: &egui::Context) {
+        self.demo_events = true;
+        self.dispatch_input(AppInput::SseAlert(Alert {
+            alert_id: "demo-alert".to_string(),
+            started_at: unix_ms_to_iso(now_unix_ms().saturating_sub(42_000)),
+            wait_seconds: 42,
+            reminders: 0,
+            acknowledged_by: None,
+        }));
+        self.show_snapshot(ctx, &demo_jpeg_bytes(), "demo".to_string());
+    }
+
+    pub(crate) fn dispatch_input(&mut self, input: AppInput) {
         let cfg = StepConfig {
             now_ms: now_unix_ms(),
             beep_interval_ms: (self.config.beep_seconds * 1000.0) as u64,
@@ -223,13 +233,13 @@ impl BarAlertApp {
     }
 }
 
-impl eframe::App for BarAlertApp {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut Frame) {
+impl BarAlertApp {
+    pub(crate) fn logic(&mut self, ctx: &egui::Context, _frame: &mut Frame) {
         self.poll_io(ctx);
         ctx.request_repaint_after(TICK_EVERY);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut Frame) {
+    pub(crate) fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut Frame) {
         let Some(alert) = self.alert().cloned() else {
             egui::CentralPanel::default().show(ui, |ui| ui.label("Waiting for an alert…"));
             return;
@@ -238,7 +248,7 @@ impl eframe::App for BarAlertApp {
         egui::CentralPanel::default().show(ui, |ui| self.draw_alert(ui, &alert));
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    pub(crate) fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         if let Some(runner) = self.runner.take() {
             let _ = runner.stop.send(RunnerControl::Stop);
             let _ = runner.join.join();
@@ -283,7 +293,7 @@ impl AlertUi for BarAlertApp {
     }
 
     fn fetch_snapshot(&mut self) {
-        if self.demo || self.snapshot_in_flight {
+        if self.demo_events || self.snapshot_in_flight {
             return;
         }
         self.snapshot_in_flight = true;
@@ -295,7 +305,7 @@ impl AlertUi for BarAlertApp {
     }
 
     fn post_feedback(&mut self, alert_id: &str, action: FeedbackAction, at_ms: u64) {
-        if self.demo {
+        if self.demo_events {
             return;
         }
         let client = self.client.clone();
@@ -311,7 +321,9 @@ impl AlertUi for BarAlertApp {
         });
     }
 
-    fn set_tray_status(&mut self, _status: TrayStatus) {}
+    fn set_tray_status(&mut self, status: TrayStatus) {
+        let _ = self.tray_status_tx.send(status);
+    }
 
     fn show_feedback_error(&mut self) {
         self.feedback_error = true;

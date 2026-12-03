@@ -1,24 +1,56 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod autostart_win;
 mod beep;
 mod demo_image;
+mod desk;
+mod file_log;
+mod instance;
+mod paths;
+mod tray;
 
 use std::fmt;
 use std::fs;
-use std::path::PathBuf;
 
 use bar_app_core::BarAppConfig;
 use bar_app_core::config::ConfigError;
 
+use crate::desk::{Startup, run as run_desk};
+use crate::file_log::{init as init_log, install_panic_hook, log_line};
+use crate::instance::PrimaryInstance;
+use crate::paths::config_path;
+
 fn main() -> eframe::Result<()> {
-    let demo = std::env::args().any(|arg| arg == "--demo-alert");
-    let cfg = if demo {
-        demo_config()
-    } else {
-        load_config().map_err(|err| eframe::Error::AppCreation(Box::new(err)))?
+    install_panic_hook();
+    init_log(paths::log_path(), vec![]).map_err(map_io_err)?;
+
+    let primary = match PrimaryInstance::acquire() {
+        Ok(p) => p,
+        Err(err) if err == "second instance" => return Ok(()),
+        Err(err) => return Err(eframe::Error::AppCreation(Box::new(StdIo(err)))),
     };
-    app::run(cfg, demo)
+
+    let demo = std::env::args().any(|arg| arg == "--demo-alert");
+    let startup = if demo {
+        Startup::Demo(demo_config())
+    } else {
+        match load_config() {
+            Ok(cfg) => {
+                let secrets = vec![cfg.token().to_string()];
+                if let Err(err) = init_log(paths::log_path(), secrets) {
+                    log_line(&format!("log reinit failed: {err}"));
+                }
+                Startup::Ready(cfg)
+            }
+            Err(ConfigLoadError::Read { .. }) => Startup::Setup { parse_error: None },
+            Err(ConfigLoadError::Parse(e)) => Startup::Setup {
+                parse_error: Some(e.to_string()),
+            },
+        }
+    };
+
+    run_desk(startup, primary)
 }
 
 fn demo_config() -> BarAppConfig {
@@ -41,15 +73,6 @@ fn load_config() -> Result<BarAppConfig, ConfigLoadError> {
     BarAppConfig::parse(&text).map_err(ConfigLoadError::Parse)
 }
 
-fn config_path() -> PathBuf {
-    match std::env::var("APPDATA") {
-        Ok(appdata) => PathBuf::from(appdata)
-            .join("ai-reception")
-            .join("bar-app.toml"),
-        Err(_) => PathBuf::from("bar-app.toml"),
-    }
-}
-
 #[derive(Debug)]
 enum ConfigLoadError {
     Read {
@@ -57,15 +80,6 @@ enum ConfigLoadError {
         source: std::io::Error,
     },
     Parse(ConfigError),
-}
-
-impl std::error::Error for ConfigLoadError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            ConfigLoadError::Read { source, .. } => Some(source),
-            ConfigLoadError::Parse(_) => None,
-        }
-    }
 }
 
 impl fmt::Display for ConfigLoadError {
@@ -77,4 +91,19 @@ impl fmt::Display for ConfigLoadError {
             ConfigLoadError::Parse(e) => write!(f, "{e}"),
         }
     }
+}
+
+#[derive(Debug)]
+struct StdIo(String);
+
+impl fmt::Display for StdIo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StdIo {}
+
+fn map_io_err(err: std::io::Error) -> eframe::Error {
+    eframe::Error::AppCreation(Box::new(err))
 }

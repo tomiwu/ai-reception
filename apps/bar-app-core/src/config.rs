@@ -33,6 +33,29 @@ impl BarAppConfig {
         &self.token
     }
 
+    /// TOML written to `%APPDATA%\\ai-reception\\bar-app.toml` (includes the token once).
+    pub fn to_toml_string(&self) -> String {
+        format!(
+            r#"service_url = "{}"
+token = "{}"
+client_name = "{}"
+snapshot_seconds = {}
+beep_seconds = {}
+volume = {}
+window_width = {}
+window_height = {}
+"#,
+            escape_toml_string(&self.service_url),
+            escape_toml_string(self.token()),
+            escape_toml_string(&self.client_name),
+            self.snapshot_seconds,
+            self.beep_seconds,
+            self.volume,
+            self.window_width,
+            self.window_height,
+        )
+    }
+
     pub fn parse(text: &str) -> Result<Self, ConfigError> {
         let table: toml::Table = toml::from_str(text).map_err(|source| ConfigError::Parse {
             message: source.message().to_string(),
@@ -137,6 +160,10 @@ fn optional_u32(table: &toml::Table, key: &str) -> Result<Option<u32>, ConfigErr
         .transpose()
 }
 
+fn escape_toml_string(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('\"', "\\\"")
+}
+
 fn positive_seconds(value: f64, field: &str) -> Result<f64, ConfigError> {
     if value.is_finite() && value > 0.0 {
         Ok(value)
@@ -216,6 +243,27 @@ client_name = "bar-pc-1"
                 "{extra}"
             );
         }
+    }
+
+    #[test]
+    fn to_toml_round_trips_through_parse() {
+        let cfg = BarAppConfig::parse(
+            r#"
+service_url = "http://192.0.2.10:8080"
+token = "round-trip-token"
+client_name = "bar-setup-pc"
+snapshot_seconds = 2
+beep_seconds = 3
+volume = 0.5
+window_width = 800
+window_height = 600
+"#,
+        )
+        .expect("parse");
+        let text = cfg.to_toml_string();
+        let again = BarAppConfig::parse(&text).expect("parse again");
+        assert_eq!(cfg, again);
+        assert!(text.contains("round-trip-token"));
     }
 
     #[test]
