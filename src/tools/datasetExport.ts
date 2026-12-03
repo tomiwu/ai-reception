@@ -63,9 +63,7 @@ const readCrops = (dataDir: string) =>
       const alerts = alertFeedbackByFrame(feedback);
       const falseAlarms = falseAlarmFrameIds(feedback);
       for (const frame of day.frames) {
-        crops.push(
-          ...exportCropsForFrame(frame, day.human, alerts.get(frame.frameId), falseAlarms),
-        );
+        crops.push(...exportCropsForFrame(frame, alerts.get(frame.frameId), falseAlarms));
       }
     }
     return crops;

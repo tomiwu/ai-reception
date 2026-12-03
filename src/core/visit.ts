@@ -301,11 +301,13 @@ const onDismiss = (
   if (next === undefined) {
     return stay(state);
   }
-  const commands =
-    input.reason === "false_alarm"
-      ? [{ _tag: "EditMessage" as const, visitId: input.visitId, kind: "false_alarm" as const }]
-      : [];
-  return { state: next, commands };
+  return {
+    state: next,
+    commands:
+      input.reason === "false_alarm"
+        ? [{ _tag: "EditMessage", visitId: input.visitId, kind: "false_alarm" }]
+        : [],
+  };
 };
 
 export const step = (settings: VisitSettings, state: VisitState, input: VisitInput): StepResult => {

@@ -5,7 +5,6 @@ import { exportCropsForFrame, type FrameExportRecord } from "../../../src/core/d
 import { shouldExportCrop } from "../../../src/core/dataset/select.ts";
 import { splitForAt } from "../../../src/core/dataset/split.ts";
 import type { ExportCropInput, ExportSelection } from "../../../src/core/dataset/types.ts";
-import type { HumanStoredLabel } from "../../../src/core/labelMerge.ts";
 
 const baseSelection = (): ExportSelection => ({
   zones: new Set(["guest", "staff"]),
@@ -32,21 +31,6 @@ const crop = (
   ...overrides,
 });
 
-const human = (
-  source: HumanStoredLabel["source"],
-  persons: number,
-  at: number,
-): HumanStoredLabel => ({
-  frameId: "5000",
-  zone: "guest",
-  verdict: "wrong",
-  persons,
-  by: "owner",
-  source,
-  channel: source === "human_explicit" ? "telegram" : "service",
-  at,
-});
-
 const frame: FrameExportRecord = {
   frameId: "5000",
   at: 5_000,
@@ -61,12 +45,7 @@ const alert = { outcome: "useful", staffArrivalSeconds: 30, outcomeWeight: 1 } a
 
 describe("export crops of a frame", () => {
   it("uses llm labels and a false-alarm override for guest 0", () => {
-    const llmOnly = exportCropsForFrame(
-      frame,
-      [human("human_explicit", 0, 6_000)],
-      alert,
-      new Set(),
-    );
+    const llmOnly = exportCropsForFrame(frame, alert, new Set());
     expect(llmOnly).toEqual([
       {
         frameId: "5000",
@@ -83,12 +62,7 @@ describe("export crops of a frame", () => {
         sampleWeight: 1,
       },
     ]);
-    const override = exportCropsForFrame(
-      frame,
-      [human("human_explicit", 0, 6_000)],
-      alert,
-      new Set(["5000"]),
-    );
+    const override = exportCropsForFrame(frame, alert, new Set(["5000"]));
     expect(override[0]).toMatchObject({
       mergedPersons: 0,
       labelSource: "human_explicit",
@@ -98,8 +72,16 @@ describe("export crops of a frame", () => {
   });
 
   it("skips a zone without a stored crop", () => {
-    expect(exportCropsForFrame(frame, [], undefined, new Set()).map((row) => row.zone)).toEqual([
+    expect(exportCropsForFrame(frame, undefined, new Set()).map((row) => row.zone)).toEqual([
       "guest",
+    ]);
+  });
+
+  it("keeps a false-alarm frame without an llm label and skips other frames without one", () => {
+    const noLabel = { ...frame, labels: [] };
+    expect(exportCropsForFrame(noLabel, undefined, new Set())).toEqual([]);
+    expect(exportCropsForFrame(noLabel, undefined, new Set(["5000"]))).toEqual([
+      expect.objectContaining({ mergedPersons: 0, llmPersons: undefined, falseAlarm: true }),
     ]);
   });
 });

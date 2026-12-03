@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 import onnx
+import torch
 from PIL import Image
 
 from to_yolo import export_yolo
@@ -20,6 +21,7 @@ from train import (
     is_teacher_row,
     load_manifest,
     main as train_main,
+    weighted_loss,
 )
 
 MANIFEST_HEADER = [
@@ -48,16 +50,13 @@ def write_jpeg(path: Path, color: tuple[int, int, int]) -> None:
 
 
 def write_export(root: Path, rows: list[tuple], date_from: int, date_to: int) -> None:
-    for rel, *_rest in rows:
-        persons = _rest[3]
-        write_jpeg(root / rel, (persons * 40 % 255, 80, 120))
     with (root / "manifest.csv").open("w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(MANIFEST_HEADER)
         for row in rows:
             rel, zone, split, class_name, persons, at, source, *extra = row
-            false_alarm = extra[0] if extra else ""
-            sample_weight = extra[1] if len(extra) > 1 else ""
+            false_alarm, sample_weight = (*extra, "", "")[:2]
+            write_jpeg(root / rel, (persons * 40 % 255, 80, 120))
             writer.writerow(
                 [
                     rel,
@@ -126,20 +125,40 @@ def assert_contract(meta: dict, date_from: int, date_to: int) -> None:
         raise AssertionError("metadata export range mismatch")
 
 
+def sample(label_source: str, false_alarm: bool) -> Sample:
+    return Sample(
+        path=Path("a.jpg"),
+        zone="guest",
+        split="train",
+        class_name="0",
+        label_source=label_source,
+        at=1,
+        false_alarm=false_alarm,
+        sample_weight=3.0 if false_alarm else 1.0,
+    )
+
+
 def test_teacher_rows_are_llm_and_false_alarm_overrides_only() -> None:
-    rows = [
-        Sample(Path("a.jpg"), "guest", "train", "1", 1, "llm", 1, False, 1.0),
-        Sample(Path("b.jpg"), "guest", "train", "0", 0, "human_explicit", 2, True, 3.0),
-        Sample(Path("c.jpg"), "guest", "train", "1", 1, "human_explicit", 3, False, 1.0),
-        Sample(Path("d.jpg"), "guest", "train", "1", 1, "human_implicit", 4, False, 1.0),
+    cases = [
+        (sample("llm", False), True),
+        (sample("human_explicit", True), True),
+        (sample("human_explicit", False), False),
+        (sample("human_implicit", False), False),
+        (sample("human_implicit", True), False),
     ]
-    for row in rows:
-        if row.label_source == "llm":
-            assert is_teacher_row(row)
-        elif row.false_alarm:
-            assert is_teacher_row(row)
-        else:
-            assert not is_teacher_row(row)
+    for row, expected in cases:
+        if is_teacher_row(row) != expected:
+            raise AssertionError(f"teacher filter mismatch for {row}")
+
+
+def test_sample_weight_scales_the_loss_of_each_row() -> None:
+    logits = torch.tensor([[2.0, 0.0, 0.0], [0.0, 2.0, 0.0]])
+    targets = torch.tensor([0, 0])
+    per_row = torch.nn.functional.cross_entropy(logits, targets, reduction="none")
+    loss = weighted_loss(logits, targets, torch.tensor([1.0, 3.0], dtype=torch.float64))
+    expected = (per_row[0] + 3 * per_row[1]) / 2
+    if not torch.isclose(loss, expected):
+        raise AssertionError(f"weighted loss {loss} is not {expected}")
 
 
 def test_dry_run_writes_onnx_and_metadata() -> None:
@@ -268,6 +287,7 @@ def test_yolo_rejects_a_path_outside_the_export() -> None:
 
 if __name__ == "__main__":
     test_teacher_rows_are_llm_and_false_alarm_overrides_only()
+    test_sample_weight_scales_the_loss_of_each_row()
     test_manifest_path_stays_in_the_export_folder()
     test_yolo_writes_a_weak_box_for_a_person_crop()
     test_yolo_rejects_a_path_outside_the_export()

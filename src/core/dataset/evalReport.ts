@@ -12,6 +12,7 @@ import type { DatasetSplit, ManifestRow, PredictionRow, TruthMode } from "./type
 
 export type FalseAlarmEval = {
   readonly zone: Zone;
+  readonly split: DatasetSplit;
   readonly count: number;
   readonly modelAccuracy: number;
 };
@@ -29,29 +30,31 @@ export type GroupedEval = {
 const ZONES: ReadonlyArray<Zone> = ["guest", "staff"];
 const SPLITS: ReadonlyArray<DatasetSplit> = ["train", "val", "test"];
 
-// The model score on rows that Tomasz marked as a false alarm (guest should be empty).
+const isFalseAlarm = (row: ManifestRow): boolean => row.falseAlarm === "yes";
+
+// The model score on false-alarm frames for each zone and split. The true class is empty.
+// A frame without a prediction counts as wrong.
 export const buildFalseAlarmEval = (
   manifest: ReadonlyArray<ManifestRow>,
   predictions: ReadonlyArray<PredictionRow>,
 ): ReadonlyArray<FalseAlarmEval> => {
-  const byPath = new Map(predictions.map((row) => [row.path, row]));
-  return ZONES.flatMap((zone) => {
-    const rows = manifest.filter((row) => row.zone === zone && row.falseAlarm === "yes");
-    if (rows.length === 0) {
-      return [];
-    }
-    let correct = 0;
-    for (const row of rows) {
-      const pred = byPath.get(row.path);
-      if (pred?.class === "empty") {
-        correct += 1;
+  const classByPath = new Map(predictions.map((row) => [row.path, row.class]));
+  return ZONES.flatMap((zone) =>
+    SPLITS.flatMap((split) => {
+      const rows = manifest.filter(
+        (row) => row.zone === zone && row.split === split && isFalseAlarm(row),
+      );
+      if (rows.length === 0) {
+        return [];
       }
-    }
-    return [{ zone, count: rows.length, modelAccuracy: correct / rows.length }];
-  });
+      const correct = rows.filter((row) => classByPath.get(row.path) === "empty").length;
+      return [{ zone, split, count: rows.length, modelAccuracy: correct / rows.length }];
+    }),
+  );
 };
 
 // One group for each zone and split that has manifest rows.
+// The LLM label of a false-alarm frame is wrong, so model_vs_llm skips these frames.
 export const buildGroupedEval = (
   manifest: ReadonlyArray<ManifestRow>,
   predictions: ReadonlyArray<PredictionRow>,
@@ -64,7 +67,10 @@ export const buildGroupedEval = (
         return [];
       }
       const modelHuman = compareModelToTruth(rows, predictions, truth);
-      const modelLlm = compareModelToLlm(rows, predictions);
+      const modelLlm = compareModelToLlm(
+        rows.filter((row) => !isFalseAlarm(row)),
+        predictions,
+      );
       return [
         {
           zone,
@@ -95,17 +101,8 @@ const table = (rows: ReadonlyArray<ReadonlyArray<string>>): string => {
 
 const fixed = (value: number): string => value.toFixed(4);
 
-// Two text tables: the metrics of each comparison, then the agreement over the thresholds.
-export const formatFalseAlarmTable = (rows: ReadonlyArray<FalseAlarmEval>): string => {
-  if (rows.length === 0) {
-    return "false_alarm_frames: none";
-  }
-  return table([
-    ["zone", "count", "model_accuracy_empty"],
-    ...rows.map((row) => [row.zone, String(row.count), fixed(row.modelAccuracy)]),
-  ]);
-};
-
+// Text tables: the metrics of each comparison, the agreement over the thresholds,
+// and the model score on false-alarm frames when there are such frames.
 export const formatEvalTable = (
   groups: ReadonlyArray<GroupedEval>,
   falseAlarms: ReadonlyArray<FalseAlarmEval> = [],
@@ -148,13 +145,20 @@ export const formatEvalTable = (
       ]),
     ),
   );
-  const main = [
+  const falseAlarmRows = falseAlarms.map((row) => [
+    row.zone,
+    row.split,
+    String(row.count),
+    fixed(row.modelAccuracy),
+  ]);
+  return [
     table([
       ["zone", "split", "compare", "accuracy", "precision", "recall", "f1", "tp", "fp", "tn", "fn"],
       ...metricRows,
     ]),
     table([["zone", "split", "compare", "threshold", "count", "accuracy"], ...thresholdRows]),
+    ...(falseAlarmRows.length === 0
+      ? []
+      : [table([["zone", "split", "false_alarms", "model_accuracy_empty"], ...falseAlarmRows])]),
   ].join("\n\n");
-  const extra = formatFalseAlarmTable(falseAlarms);
-  return falseAlarms.length === 0 ? main : `${main}\n\n${extra}`;
 };

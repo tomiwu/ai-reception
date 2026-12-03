@@ -1,4 +1,4 @@
-import type { HumanStoredLabel, LlmStoredLabel } from "../labelMerge.ts";
+import type { LlmStoredLabel } from "../labelMerge.ts";
 import type { Zone } from "../zones.ts";
 import type { AlertFeedback, ExportCropInput } from "./types.ts";
 
@@ -9,71 +9,49 @@ export type FrameExportRecord = {
   readonly labels: ReadonlyArray<LlmStoredLabel>;
 };
 
+const ZONES: ReadonlyArray<Zone> = ["guest", "staff"];
+
+const FALSE_ALARM_WEIGHT = 3;
+
+// Person filter and local model labels are not teacher labels.
 const llmLabelOf = (
   labels: ReadonlyArray<LlmStoredLabel>,
   zone: Zone,
 ): LlmStoredLabel | undefined => {
   const stored = labels.find((label) => label.zone === zone);
-  if (stored === undefined) {
-    return undefined;
-  }
-  if (stored.source === "person_filter" || stored.source === "local") {
-    return undefined;
-  }
-  return stored;
+  return stored?.source === "person_filter" || stored?.source === "local" ? undefined : stored;
 };
 
 // One export crop per zone with a stored crop.
 // The teacher label is the LLM label. A false-alarm report gives guest 0 with weight 3.
 export const exportCropsForFrame = (
   frame: FrameExportRecord,
-  _human: ReadonlyArray<HumanStoredLabel>,
   alert: AlertFeedback | undefined,
   falseAlarms: ReadonlySet<string>,
-): ReadonlyArray<ExportCropInput> => {
-  const zones: Array<Zone> = ["guest", "staff"];
-  const crops: Array<ExportCropInput> = [];
-  for (const zone of zones) {
+): ReadonlyArray<ExportCropInput> =>
+  ZONES.flatMap((zone): ReadonlyArray<ExportCropInput> => {
     if (frame.crops[zone] === undefined) {
-      continue;
+      return [];
     }
+    const llm = llmLabelOf(frame.labels, zone);
     const falseAlarm = zone === "guest" && falseAlarms.has(frame.frameId);
-    if (falseAlarm) {
-      const llm = llmLabelOf(frame.labels, zone);
-      crops.push({
+    if (llm === undefined && !falseAlarm) {
+      return [];
+    }
+    return [
+      {
         frameId: frame.frameId,
         at: frame.at,
         zone,
-        mergedPersons: 0,
-        labelSource: "human_explicit",
+        mergedPersons: falseAlarm ? 0 : (llm?.persons ?? 0),
+        labelSource: falseAlarm ? "human_explicit" : "llm",
         llmPersons: llm?.persons,
         llmConfidence: llm?.confidence,
         llmReused: llm?.reused,
         model: llm?.model,
         alert,
-        falseAlarm: true,
-        sampleWeight: 3,
-      });
-      continue;
-    }
-    const llm = llmLabelOf(frame.labels, zone);
-    if (llm === undefined) {
-      continue;
-    }
-    crops.push({
-      frameId: frame.frameId,
-      at: frame.at,
-      zone,
-      mergedPersons: llm.persons,
-      labelSource: "llm",
-      llmPersons: llm.persons,
-      llmConfidence: llm.confidence,
-      llmReused: llm.reused,
-      model: llm.model,
-      alert,
-      falseAlarm: false,
-      sampleWeight: 1,
-    });
-  }
-  return crops;
-};
+        falseAlarm,
+        sampleWeight: falseAlarm ? FALSE_ALARM_WEIGHT : 1,
+      },
+    ];
+  });

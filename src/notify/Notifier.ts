@@ -67,15 +67,6 @@ export const NotifierLive: Layer.Layer<
         yield* client.editMessageText({ messageId: stored.messageId, text });
       });
 
-    const clearMarkup = (visitId: string): Effect.Effect<void, TelegramError> =>
-      Effect.gen(function* () {
-        const stored = (yield* Ref.get(messageIds)).get(visitId);
-        if (stored === undefined) {
-          return;
-        }
-        yield* client.editMessageReplyMarkup({ messageId: stored.messageId });
-      });
-
     const storeMessage = (visitId: string, messageId: number, hasPhoto: boolean) =>
       Ref.update(messageIds, (map) => {
         const next = new Map(map);
@@ -132,13 +123,7 @@ export const NotifierLive: Layer.Layer<
           })
           .pipe(Effect.asVoid),
 
-      edit: (visit, kind) =>
-        Effect.gen(function* () {
-          yield* editStored(visit.visitId, editMessageText(kind, timeZone));
-          if (kind._tag === "FalseAlarm") {
-            yield* clearMarkup(visit.visitId);
-          }
-        }),
+      edit: (visit, kind) => editStored(visit.visitId, editMessageText(kind, timeZone)),
     };
   }),
 );

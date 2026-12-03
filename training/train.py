@@ -119,12 +119,19 @@ def make_model(num_classes: int, dry_run: bool) -> nn.Module:
     return model
 
 
+def weighted_loss(
+    logits: torch.Tensor, targets: torch.Tensor, weights: torch.Tensor
+) -> torch.Tensor:
+    """Cross entropy of each row times its sample weight, then the batch mean."""
+    per_row = nn.functional.cross_entropy(logits, targets, reduction="none")
+    return (per_row * weights.to(per_row.dtype)).mean()
+
+
 def train_one_epoch(
     model: nn.Module,
     loader: DataLoader,
     device: torch.device,
     optimizer: torch.optim.Optimizer,
-    loss_fn: nn.Module,
 ) -> float:
     model.train()
     total_loss = 0.0
@@ -134,8 +141,7 @@ def train_one_epoch(
         batch_y = batch_y.to(device)
         batch_w = batch_w.to(device)
         optimizer.zero_grad()
-        logits = model(batch_x)
-        loss = (loss_fn(logits, batch_y) * batch_w).mean()
+        loss = weighted_loss(model(batch_x), batch_y, batch_w)
         loss.backward()
         optimizer.step()
         total_loss += float(loss.item()) * batch_x.size(0)
@@ -224,9 +230,8 @@ def train_zone(
 
     model = make_model(len(COUNT_CLASSES), dry_run).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=1e-3 if not dry_run else 1e-2)
-    loss_fn = nn.CrossEntropyLoss()
     for _ in range(epochs):
-        train_one_epoch(model, train_loader, device, optimizer, loss_fn)
+        train_one_epoch(model, train_loader, device, optimizer)
 
     train_acc = accuracy_on_loader(model, train_loader, device)
     val_acc = accuracy_on_loader(model, val_loader, device) if val_loader is not None else None

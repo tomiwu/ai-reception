@@ -59,21 +59,30 @@ describe("eval report", () => {
     expect(test?.modelVsLlm.confusion).toEqual({ tp: 0, fp: 0, tn: 0, fn: 1 });
   });
 
-  it("reports model accuracy on false-alarm frames", () => {
+  it("reports model accuracy on false-alarm frames for each split", () => {
+    const falseAlarm = { falseAlarm: "yes", class: "empty", persons: 0, llmPersons: 1 } as const;
     const manifest = [
-      row({ path: "fa1", falseAlarm: "yes", class: "empty", persons: 0, split: "test" }),
-      row({ path: "fa2", falseAlarm: "yes", class: "empty", persons: 0, split: "train" }),
+      row({ ...falseAlarm, path: "fa1", split: "test" }),
+      row({ ...falseAlarm, path: "fa2", split: "test" }),
+      row({ ...falseAlarm, path: "fa3", split: "train" }),
     ];
     const predictions = [
       { path: "fa1", class: "empty" as const, confidence: 0.9 },
       { path: "fa2", class: "person" as const, confidence: 0.8 },
+      { path: "fa3", class: "empty" as const, confidence: 0.8 },
     ];
-    expect(buildFalseAlarmEval(manifest, predictions)).toEqual([
-      { zone: "guest", count: 2, modelAccuracy: 0.5 },
+    const falseAlarms = buildFalseAlarmEval(manifest, predictions);
+    expect(falseAlarms).toEqual([
+      { zone: "guest", split: "train", count: 1, modelAccuracy: 1 },
+      { zone: "guest", split: "test", count: 2, modelAccuracy: 0.5 },
     ]);
-    expect(formatEvalTable([], buildFalseAlarmEval(manifest, predictions))).toContain(
-      "model_accuracy_empty",
-    );
+    const groups = buildGroupedEval(manifest, predictions, "explicit");
+    expect(groups.map((group) => group.modelVsLlm.confusion)).toEqual([
+      { tp: 0, fp: 0, tn: 0, fn: 0 },
+      { tp: 0, fp: 0, tn: 0, fn: 0 },
+    ]);
+    expect(formatEvalTable(groups, falseAlarms)).toContain("guest  test   2             0.5000");
+    expect(formatEvalTable(groups)).not.toContain("model_accuracy_empty");
   });
 
   it("formats a metrics table and a threshold table", () => {

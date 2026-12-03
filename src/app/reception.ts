@@ -145,7 +145,7 @@ export const runReception = (
         : Effect.flatMap(Clock.currentTimeMillis, (at) =>
             feedbackSink.record({
               alertId: tap.visitId,
-              action: tap.action === "false_alert" ? "false_alert" : "coming",
+              action: tap.action,
               channel: "telegram",
               by: tap.from,
               at,

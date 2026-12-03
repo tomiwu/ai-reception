@@ -29,7 +29,8 @@ alert frames, keeps them in train and test (not val), and uses sample weight `3`
 `train.py` trains on `llm` rows and `human_explicit` rows with `falseAlarm=yes` only.
 
 Evaluation (`npm run dataset:eval`) compares the local model with held-out **LLM** labels on the
-test split and prints a separate score on false-alarm frames.
+test split and prints a separate score on false-alarm frames for each split. Only the test
+split score is held out.
 
 ## Install (Python 3.12+)
 
