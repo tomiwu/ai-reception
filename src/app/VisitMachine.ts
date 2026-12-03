@@ -13,6 +13,7 @@ import { VisitNotifyGate } from "./VisitNotifyGate.ts";
 export type AcknowledgeEvent = {
   readonly visitId: string;
   readonly by: string;
+  readonly reason?: Extract<VisitInput, { readonly _tag: "Dismiss" }>["reason"];
 };
 
 export type CameraSignal = { readonly _tag: "CameraStale" | "CameraOk"; readonly at: number };
@@ -42,6 +43,7 @@ const dismissInput = (event: AcknowledgeEvent): VisitInput => ({
   _tag: "Dismiss",
   visitId: event.visitId,
   by: event.by,
+  ...(event.reason === undefined ? {} : { reason: event.reason }),
 });
 
 export const runVisitMachine = (

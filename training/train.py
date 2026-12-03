@@ -22,7 +22,8 @@ from torchvision import transforms
 from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
 
 COUNT_CLASSES = ("0", "1", "2+")
-TEACHER_SOURCES = frozenset({"human_explicit", "llm"})
+TEACHER_LLM = "llm"
+FALSE_ALARM_FLAG = "yes"
 ZONES = ("guest", "staff")
 INPUT_SIZE = 224
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
@@ -37,6 +38,8 @@ class Sample:
     class_name: str
     label_source: str
     at: int
+    false_alarm: bool
+    sample_weight: float
 
 
 def image_path(export_dir: Path, rel: str) -> Path:
@@ -67,6 +70,7 @@ def load_manifest(export_dir: Path) -> list[Sample]:
                     f"manifest class {class_name!r} is not a count bucket; "
                     "re-export with: npm run dataset:export -- --out <dir> --classes 0,1,2+"
                 )
+            weight_text = row.get("sampleWeight", "1") or "1"
             rows.append(
                 Sample(
                     path=image_path(export_dir, row["path"]),
@@ -75,6 +79,8 @@ def load_manifest(export_dir: Path) -> list[Sample]:
                     class_name=class_name,
                     label_source=row["labelSource"],
                     at=int(row["at"]),
+                    false_alarm=row.get("falseAlarm", "") == FALSE_ALARM_FLAG,
+                    sample_weight=float(weight_text),
                 )
             )
     return rows
@@ -88,11 +94,11 @@ class CropDataset(Dataset):
     def __len__(self) -> int:
         return len(self.samples)
 
-    def __getitem__(self, index: int) -> tuple[torch.Tensor, int]:
+    def __getitem__(self, index: int) -> tuple[torch.Tensor, int, float]:
         sample = self.samples[index]
         with Image.open(sample.path) as image:
             tensor = self.transform(image.convert("RGB"))
-        return tensor, COUNT_CLASSES.index(sample.class_name)
+        return tensor, COUNT_CLASSES.index(sample.class_name), sample.sample_weight
 
 
 def build_transform() -> transforms.Compose:
@@ -123,11 +129,13 @@ def train_one_epoch(
     model.train()
     total_loss = 0.0
     count = 0
-    for batch_x, batch_y in loader:
+    for batch_x, batch_y, batch_w in loader:
         batch_x = batch_x.to(device)
         batch_y = batch_y.to(device)
+        batch_w = batch_w.to(device)
         optimizer.zero_grad()
-        loss = loss_fn(model(batch_x), batch_y)
+        logits = model(batch_x)
+        loss = (loss_fn(logits, batch_y) * batch_w).mean()
         loss.backward()
         optimizer.step()
         total_loss += float(loss.item()) * batch_x.size(0)
@@ -140,7 +148,7 @@ def accuracy_on_loader(model: nn.Module, loader: DataLoader, device: torch.devic
     correct = 0
     count = 0
     with torch.no_grad():
-        for batch_x, batch_y in loader:
+        for batch_x, batch_y, _batch_w in loader:
             batch_x = batch_x.to(device)
             batch_y = batch_y.to(device)
             preds = model(batch_x).argmax(dim=1)
@@ -166,8 +174,14 @@ def export_onnx(model: nn.Module, onnx_path: Path) -> None:
     )
 
 
+def is_teacher_row(row: Sample) -> bool:
+    if row.label_source == TEACHER_LLM:
+        return True
+    return row.false_alarm and row.label_source == "human_explicit"
+
+
 def zone_rows(manifest: list[Sample], zone: str) -> tuple[list[Sample], list[Sample]]:
-    rows = [row for row in manifest if row.zone == zone and row.label_source in TEACHER_SOURCES]
+    rows = [row for row in manifest if row.zone == zone and is_teacher_row(row)]
     train_rows = [row for row in rows if row.split == "train"]
     val_rows = [row for row in rows if row.split == "val"]
     return train_rows, val_rows
@@ -314,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
     manifest = load_manifest(export_dir)
     zone_results: list[dict] = []
     for zone in ZONES:
-        if not any(row.zone == zone and row.label_source in TEACHER_SOURCES for row in manifest):
+        if not any(row.zone == zone and is_teacher_row(row) for row in manifest):
             continue
         zone_results.append(
             train_zone(

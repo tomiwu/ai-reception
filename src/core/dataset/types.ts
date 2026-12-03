@@ -35,6 +35,8 @@ export type ManifestRow = {
   readonly alertOutcome: AlertOutcome | "";
   readonly staffArrivalSeconds: number | "";
   readonly outcomeWeight: number | "";
+  readonly falseAlarm: "yes" | "";
+  readonly sampleWeight: number | "";
 };
 
 export type ExportRatios = {
@@ -65,6 +67,8 @@ export type ExportCropInput = {
   readonly llmReused: boolean | undefined;
   readonly model: string | undefined;
   readonly alert: AlertFeedback | undefined;
+  readonly falseAlarm?: boolean;
+  readonly sampleWeight?: number;
 };
 
 export type SummaryCounts = {

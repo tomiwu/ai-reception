@@ -28,6 +28,7 @@ const endReasons = {
   coming: "acknowledged",
   serving: "served",
   left: "left",
+  false_alarm: "dismissed",
   camera_unavailable: undefined,
 } as const;
 

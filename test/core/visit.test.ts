@@ -245,6 +245,28 @@ describe("visit step", () => {
     expect(afterAck.commands).toEqual([]);
   });
 
+  it("stops reminders on false_alarm dismiss and edits the alert", () => {
+    const waiting: VisitState = {
+      _tag: "Waiting",
+      visitId: "visit-10000",
+      startedAt: 10_000,
+      remindersSent: 1,
+      acknowledged: false,
+      served: false,
+      ...waitingDefaults,
+    };
+    const { state, commands } = applyInput(waiting, {
+      _tag: "Dismiss",
+      visitId: "visit-10000",
+      by: "owner",
+      reason: "false_alarm",
+    });
+    expect(commands).toEqual([
+      { _tag: "EditMessage", visitId: "visit-10000", kind: "false_alarm" },
+    ]);
+    expect(state).toMatchObject({ acknowledged: true });
+  });
+
   it("stops reminders on dismiss without a coming edit", () => {
     const waiting: VisitState = {
       _tag: "Waiting",

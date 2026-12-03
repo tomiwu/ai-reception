@@ -41,6 +41,8 @@ export const editMessageText = (kind: NotifierEditKind, timeZone: string): strin
       return `Serving (waited ${formatWaitedDuration(kind.waitedSeconds)}).`;
     case "CameraUnavailable":
       return "Camera not available.";
+    case "FalseAlarm":
+      return "Marked as false alarm.";
   }
 };
 

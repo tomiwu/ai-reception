@@ -8,7 +8,7 @@ import {
   reminderMessageText,
   waitMessageText,
 } from "./messages.ts";
-import { alertCorrectData, alertFalseData } from "./reviewCallbackData.ts";
+import { alertFalseData } from "./reviewCallbackData.ts";
 import { TelegramClient, type TelegramError } from "./TelegramClient.ts";
 import type { NotifierEditKind, Visit } from "./Visit.ts";
 
@@ -31,10 +31,9 @@ export class Notifier extends Context.Service<Notifier, NotifierService>()("Noti
 
 const waitMarkup = (visitId: string) => ({
   inline_keyboard: [
-    [{ text: "I am coming", callback_data: ackCallbackData(visitId) }],
     [
-      { text: "Correct alert", callback_data: alertCorrectData(visitId) },
-      { text: "False alert", callback_data: alertFalseData(visitId) },
+      { text: "I am coming", callback_data: ackCallbackData(visitId) },
+      { text: "False alarm", callback_data: alertFalseData(visitId) },
     ],
   ],
 });
@@ -66,6 +65,15 @@ export const NotifierLive: Layer.Layer<
           return;
         }
         yield* client.editMessageText({ messageId: stored.messageId, text });
+      });
+
+    const clearMarkup = (visitId: string): Effect.Effect<void, TelegramError> =>
+      Effect.gen(function* () {
+        const stored = (yield* Ref.get(messageIds)).get(visitId);
+        if (stored === undefined) {
+          return;
+        }
+        yield* client.editMessageReplyMarkup({ messageId: stored.messageId });
       });
 
     const storeMessage = (visitId: string, messageId: number, hasPhoto: boolean) =>
@@ -124,7 +132,13 @@ export const NotifierLive: Layer.Layer<
           })
           .pipe(Effect.asVoid),
 
-      edit: (visit, kind) => editStored(visit.visitId, editMessageText(kind, timeZone)),
+      edit: (visit, kind) =>
+        Effect.gen(function* () {
+          yield* editStored(visit.visitId, editMessageText(kind, timeZone));
+          if (kind._tag === "FalseAlarm") {
+            yield* clearMarkup(visit.visitId);
+          }
+        }),
     };
   }),
 );

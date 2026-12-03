@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildManifestRows } from "../../../src/core/dataset/build.ts";
-import { alertFeedbackByFrame } from "../../../src/core/dataset/feedback.ts";
+import { alertFeedbackByFrame, falseAlarmFrameIds } from "../../../src/core/dataset/feedback.ts";
 import { exportCropsForFrame, type FrameExportRecord } from "../../../src/core/dataset/frame.ts";
 import { shouldExportCrop } from "../../../src/core/dataset/select.ts";
 import { splitForAt } from "../../../src/core/dataset/split.ts";
@@ -60,36 +60,47 @@ const frame: FrameExportRecord = {
 const alert = { outcome: "useful", staffArrivalSeconds: 30, outcomeWeight: 1 } as const;
 
 describe("export crops of a frame", () => {
-  it("takes human_explicit over human_implicit over llm and keeps the llm columns", () => {
-    const both = exportCropsForFrame(
+  it("uses llm labels and a false-alarm override for guest 0", () => {
+    const llmOnly = exportCropsForFrame(
       frame,
-      [human("human_explicit", 0, 6_000), human("human_implicit", 1, 7_000)],
+      [human("human_explicit", 0, 6_000)],
       alert,
+      new Set(),
     );
-    expect(both).toEqual([
+    expect(llmOnly).toEqual([
       {
         frameId: "5000",
         at: 5_000,
         zone: "guest",
-        mergedPersons: 0,
-        labelSource: "human_explicit",
+        mergedPersons: 2,
+        labelSource: "llm",
         llmPersons: 2,
         llmConfidence: 0.8,
         llmReused: false,
         model: "m1",
         alert,
+        falseAlarm: false,
+        sampleWeight: 1,
       },
     ]);
-    const implicit = exportCropsForFrame(frame, [human("human_implicit", 1, 7_000)], undefined);
-    expect(implicit[0]?.labelSource).toBe("human_implicit");
-    expect(implicit[0]?.mergedPersons).toBe(1);
-    const llm = exportCropsForFrame(frame, [], undefined);
-    expect(llm[0]?.labelSource).toBe("llm");
-    expect(llm[0]?.mergedPersons).toBe(2);
+    const override = exportCropsForFrame(
+      frame,
+      [human("human_explicit", 0, 6_000)],
+      alert,
+      new Set(["5000"]),
+    );
+    expect(override[0]).toMatchObject({
+      mergedPersons: 0,
+      labelSource: "human_explicit",
+      falseAlarm: true,
+      sampleWeight: 3,
+    });
   });
 
   it("skips a zone without a stored crop", () => {
-    expect(exportCropsForFrame(frame, [], undefined).map((row) => row.zone)).toEqual(["guest"]);
+    expect(exportCropsForFrame(frame, [], undefined, new Set()).map((row) => row.zone)).toEqual([
+      "guest",
+    ]);
   });
 });
 
@@ -128,7 +139,12 @@ describe("dataset export rows", () => {
   it("maps persons to count classes when the scheme is count", () => {
     const rows = buildManifestRows(
       [
-        crop({ at: 600_000, labelSource: "human_explicit", mergedPersons: 0 }),
+        crop({
+          at: 600_000,
+          labelSource: "human_explicit",
+          mergedPersons: 0,
+          falseAlarm: true,
+        }),
         crop({ at: 660_000, labelSource: "llm", mergedPersons: 1, llmConfidence: 0.9 }),
         crop({ at: 720_000, labelSource: "llm", mergedPersons: 3, llmConfidence: 0.95 }),
       ],
@@ -141,22 +157,19 @@ describe("dataset export rows", () => {
     expect(rows[2]?.path).toMatch(/\/2\+\//);
   });
 
-  it("uses human_explicit over llm persons in the manifest", () => {
-    const rows = buildManifestRows(
-      [crop({ at: 600_000, labelSource: "human_explicit", mergedPersons: 0, llmPersons: 2 })],
-      baseSelection(),
-      1,
-      60_000,
-    );
-    expect(rows).toEqual([
-      expect.objectContaining({
-        persons: 0,
-        class: "empty",
-        labelSource: "human_explicit",
-        llmPersons: 2,
-        path: expect.stringMatching(/^guest\/(train|val|test)\/empty\/600000-guest\.jpg$/),
-      }),
-    ]);
+  it("keeps false-alarm rows in train and test but not in val", () => {
+    const input = crop({
+      at: 600_000,
+      labelSource: "human_explicit",
+      mergedPersons: 0,
+      llmPersons: 1,
+      falseAlarm: true,
+      sampleWeight: 3,
+    });
+    const selection = baseSelection();
+    expect(shouldExportCrop(input, selection, "train")).toBe(true);
+    expect(shouldExportCrop(input, selection, "test")).toBe(true);
+    expect(shouldExportCrop(input, selection, "val")).toBe(false);
   });
 
   it("drops low confidence and reused llm rows", () => {
@@ -199,10 +212,10 @@ describe("dataset export rows", () => {
     expect(shouldExportCrop(input, none, "train")).toBe(false);
   });
 
-  it("keeps all human_explicit crops in test blocks and puts no block in two splits", () => {
+  it("keeps all llm crops in test blocks and puts no block in two splits", () => {
     const blockMs = 60_000;
     const crops = Array.from({ length: 200 }, (_, index) =>
-      crop({ at: index * 20_000, labelSource: index % 2 === 0 ? "human_explicit" : "llm" }),
+      crop({ at: index * 20_000, labelSource: "llm" }),
     );
     const rows = buildManifestRows(crops, baseSelection(), 3, blockMs);
     expect(rows).toHaveLength(200);
@@ -214,9 +227,20 @@ describe("dataset export rows", () => {
       expect(row.split).toBe(splitForAt(row.at, 3, blockMs));
     }
     expect(new Set(splitOfBlock.values())).toEqual(new Set(["train", "val", "test"]));
-    const testHuman = rows.filter(
-      (row) => row.split === "test" && row.labelSource === "human_explicit",
-    );
-    expect(testHuman.length).toBeGreaterThan(0);
+    const testLlm = rows.filter((row) => row.split === "test" && row.labelSource === "llm");
+    expect(testLlm.length).toBeGreaterThan(0);
+  });
+
+  it("maps false-alarm rows in feedback.jsonl to frame ids", () => {
+    const line = JSON.stringify({
+      alertId: "visit-1000",
+      frameIds: ["9", "10"],
+      action: "false_alert",
+      source: "human_explicit",
+      channel: "telegram",
+      by: "owner",
+      at: 1000,
+    });
+    expect([...falseAlarmFrameIds(line)]).toEqual(["9", "10"]);
   });
 });

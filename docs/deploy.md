@@ -15,6 +15,8 @@ The service runs in a Docker container on the hotel Proxmox host (small Debian L
 2. On the LXC, create `.env` from `config.example.env`. Set the Dahua camera URL (example `http://192.0.2.10`), Telegram token, Gemini API key, and zones. Do not commit `.env`.
 
    For Telegram, set `AI_RECEPTION_TELEGRAM_CHAT_ID` at minimum. To send guest alerts to more chats than label reviews, set `AI_RECEPTION_TELEGRAM_ALERT_CHAT_IDS` and `AI_RECEPTION_TELEGRAM_REVIEW_CHAT_IDS`. When either new key is unset, it uses `AI_RECEPTION_TELEGRAM_CHAT_ID`. A chat may appear in both lists.
+
+   Guest wait alerts have **I am coming** and **False alarm** buttons. A false-alarm tap records feedback, stops reminders, and edits the message. Per-frame **Correct / Wrong** review is off by default (`AI_RECEPTION_TELEGRAM_REVIEW=off`). Set it to `on` only when you want LLM label review messages.
 3. Create a data directory on the host and set `AI_RECEPTION_DATA_DIR` in `.env` to its path (for example `./data`). Compose bind-mounts it to `/data` in the container. The container runs as user `node` (UID 1000). Give this user write access to the directory:
 
    ```bash
