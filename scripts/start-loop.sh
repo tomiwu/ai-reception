@@ -20,7 +20,22 @@ cd "$DIR"
 # shellcheck disable=SC1091
 source scripts/podman-env.sh
 command -v podman >/dev/null || { echo "podman is missing. See the project-blueprint skill" >&2; exit 1; }
-podman image exists localhost/sandcastle:ai-reception || { echo "image is missing. Run scripts/build-image.sh" >&2; exit 1; }
+LOOP_IMAGE=localhost/sandcastle:ai-reception
+BASE_IMAGE=docker.io/library/node:24.22.3-bookworm-slim
+rebuild_loop_image() {
+  podman rmi -f "$LOOP_IMAGE" 2>/dev/null || true
+  podman rmi -f "$BASE_IMAGE" 2>/dev/null || true
+  bash "$DIR/scripts/build-image.sh"
+}
+if podman image exists "$LOOP_IMAGE"; then
+  if ! podman run --rm --userns=keep-id --entrypoint sh "$LOOP_IMAGE" -c 'touch /tmp'; then
+    echo "smoke test failed: rebuilding loop image" >&2
+    rebuild_loop_image
+  fi
+else
+  echo "loop image is missing: building" >&2
+  rebuild_loop_image
+fi
 # The box GH_TOKEN is invalid. Drop it, then load the project file (PAT, Claude token, webhook).
 unset GH_TOKEN
 [ -f .sandcastle/.env ] || { echo ".sandcastle/.env is missing" >&2; exit 1; }
