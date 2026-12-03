@@ -1,8 +1,12 @@
 import { Context, Duration, Effect, Layer, Option, Queue, Ref, Stream } from "effect";
-import { SettingsConfig } from "../config/Config.ts";
+import { SettingsConfig, telegramAlertChats, telegramReviewChats } from "../config/Config.ts";
 import { parseAckVisitId } from "./callbackData.ts";
-import { isReviewCallback } from "./reviewCallbackData.ts";
 import { Review, type ReviewService } from "./Review.ts";
+import {
+  isAlertFeedbackCallback,
+  isFrameReviewCallback,
+  isReviewCallback,
+} from "./reviewCallbackData.ts";
 import {
   TelegramClient,
   type TelegramClientService,
@@ -33,27 +37,25 @@ export class Updates extends Context.Service<Updates, UpdatesService>()("Updates
 const logTelegramFailure = (error: TelegramError) =>
   Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`);
 
-type ParsedTap = {
-  readonly callbackQueryId: string;
-  readonly visitId: string;
-  readonly from: string;
+// The chat ids that may send each kind of tap. A chat can be in both lists.
+type Chats = {
+  readonly alert: ReadonlySet<number>;
+  readonly review: ReadonlySet<number>;
+  readonly any: ReadonlySet<number>;
 };
 
-const parsedTap = (update: TelegramUpdate, chatIds: ReadonlySet<number>): ParsedTap | undefined => {
-  const query = update.callbackQuery;
-  if (query?.chatId === undefined || !chatIds.has(query.chatId)) {
-    return undefined;
+const logUnknownChat = (chatId: number, firstName: string | undefined) =>
+  Effect.logInfo({ event: "telegram_unknown_chat", chatId, firstName });
+
+// Review taps come from review chats. Alert feedback and ack taps come from alert chats.
+const allowedChats = (data: string | undefined, chats: Chats): ReadonlySet<number> => {
+  if (isFrameReviewCallback(data)) {
+    return chats.review;
   }
-  const visitId = parseAckVisitId(query.data);
-  const from = query.fromName;
-  if (visitId === undefined || from === undefined) {
-    return undefined;
+  if (isAlertFeedbackCallback(data) || parseAckVisitId(data) !== undefined) {
+    return chats.alert;
   }
-  return {
-    callbackQueryId: query.id,
-    visitId,
-    from,
-  };
+  return chats.any;
 };
 
 const answerTap = (client: TelegramClientService, callbackQueryId: string, text?: string) =>
@@ -64,10 +66,9 @@ const answerTap = (client: TelegramClientService, callbackQueryId: string, text?
     })
     .pipe(Effect.catchTag("TelegramError", logTelegramFailure));
 
-// Taps from other chats are ignored (R9).
 const handleUpdate = (
   update: TelegramUpdate,
-  chatIds: ReadonlySet<number>,
+  chats: Chats,
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
   review: ReviewService,
@@ -75,17 +76,17 @@ const handleUpdate = (
   Effect.gen(function* () {
     const message = update.message;
     if (message !== undefined) {
-      if (!chatIds.has(message.chatId)) {
-        yield* Effect.logInfo({
-          event: "telegram_unknown_chat",
-          chatId: message.chatId,
-          firstName: message.firstName,
-        });
+      if (!chats.any.has(message.chatId)) {
+        yield* logUnknownChat(message.chatId, message.firstName);
       }
       return undefined;
     }
     const query = update.callbackQuery;
-    if (query === undefined || query.chatId === undefined || !chatIds.has(query.chatId)) {
+    if (query?.chatId === undefined) {
+      return undefined;
+    }
+    if (!allowedChats(query.data, chats).has(query.chatId)) {
+      yield* logUnknownChat(query.chatId, query.fromName);
       return undefined;
     }
     if (isReviewCallback(query.data)) {
@@ -93,23 +94,24 @@ const handleUpdate = (
       yield* review.handleCallback(query);
       return undefined;
     }
-    const tap = parsedTap(update, chatIds);
-    if (tap === undefined) {
+    const visitId = parseAckVisitId(query.data);
+    const from = query.fromName;
+    if (visitId === undefined || from === undefined) {
       return undefined;
     }
     const active = yield* Ref.get(activeVisit);
-    if (Option.isNone(active) || active.value !== tap.visitId) {
-      yield* answerTap(client, tap.callbackQueryId, endedVisitText);
+    if (Option.isNone(active) || active.value !== visitId) {
+      yield* answerTap(client, query.id, endedVisitText);
       return undefined;
     }
-    yield* answerTap(client, tap.callbackQueryId);
-    return { visitId: tap.visitId, from: tap.from };
+    yield* answerTap(client, query.id);
+    return { visitId, from };
   });
 
 const pollLoop = (
   offsetRef: Ref.Ref<number | undefined>,
   out: Queue.Enqueue<ButtonTap>,
-  chatIds: ReadonlySet<number>,
+  chats: Chats,
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
   review: ReviewService,
@@ -129,7 +131,7 @@ const pollLoop = (
         );
       for (const update of updates) {
         yield* Ref.set(offsetRef, update.updateId + 1);
-        const tap = yield* handleUpdate(update, chatIds, activeVisit, client, review);
+        const tap = yield* handleUpdate(update, chats, activeVisit, client, review);
         if (tap !== undefined) {
           yield* Queue.offer(out, tap);
         }
@@ -147,11 +149,17 @@ export const UpdatesLive: Layer.Layer<
     const client = yield* TelegramClient;
     const settings = yield* SettingsConfig;
     const activeVisit = yield* ActiveVisit;
-    const review = yield* Review;
+    const reviewService = yield* Review;
     const offsetRef = yield* Ref.make<number | undefined>(undefined);
     const out = yield* Queue.unbounded<ButtonTap>();
-    const chatIds = new Set(settings.telegramChatIds);
-    const run = pollLoop(offsetRef, out, chatIds, activeVisit, client, review);
+    const alert = telegramAlertChats(settings);
+    const review = telegramReviewChats(settings);
+    const chats: Chats = {
+      alert: new Set(alert),
+      review: new Set(review),
+      any: new Set([...alert, ...review]),
+    };
+    const run = pollLoop(offsetRef, out, chats, activeVisit, client, reviewService);
 
     return {
       taps: Stream.fromQueue(out),

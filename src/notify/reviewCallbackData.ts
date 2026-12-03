@@ -29,9 +29,17 @@ export type ReviewCallback =
 
 export type AlertCallback = { readonly _tag: "Correct" | "False"; readonly visitId: string };
 
+// A Correct / Wrong / pick tap on a frame review photo.
+export const isFrameReviewCallback = (data: string | undefined): boolean =>
+  data?.startsWith(REVIEW_PREFIX) === true;
+
+// A Correct / False alarm tap on a guest alert message.
+export const isAlertFeedbackCallback = (data: string | undefined): boolean =>
+  data?.startsWith(ALERT_PREFIX) === true;
+
 // True for the review and alert feedback buttons. The Review service handles these.
 export const isReviewCallback = (data: string | undefined): boolean =>
-  data !== undefined && (data.startsWith(REVIEW_PREFIX) || data.startsWith(ALERT_PREFIX));
+  isFrameReviewCallback(data) || isAlertFeedbackCallback(data);
 
 const splitData = (
   data: string | undefined,

@@ -141,6 +141,42 @@ describe("Notifier", () => {
     }),
   );
 
+  it.effect("sendWait uses alert chat ids when alert and review lists differ", () =>
+    Effect.gen(function* () {
+      const fake = yield* Effect.promise(() => startFakeTelegramServer());
+      const split: Settings = {
+        ...testSettings,
+        telegramChatIds: [111111111],
+        telegramAlertChatIds: [111111111, 222222222],
+        telegramReviewChatIds: [111111111],
+      };
+      fake.setScripts([
+        { kind: "json", status: 200, body: { ok: true, result: { message_id: 10 } } },
+        { kind: "json", status: 200, body: { ok: true, result: { message_id: 20 } } },
+      ]);
+      const settingsLayer = Layer.succeed(SettingsConfig, split);
+      const layers = NotifierLive.pipe(
+        Layer.provide(
+          makeTelegramClientLayer(fake.baseUrl).pipe(
+            Layer.provide(settingsLayer),
+            Layer.provide(FetchHttpClient.layer),
+          ),
+        ),
+        Layer.provide(settingsLayer),
+        Layer.provide(notifierSupportLayers),
+      );
+      yield* Effect.gen(function* () {
+        const notifier = yield* Notifier;
+        yield* notifier.sendWait(visit);
+      }).pipe(Effect.provide(layers));
+      const sends = fake.requests
+        .filter((request) => request.method === "sendMessage")
+        .map((request) => JSON.parse(request.body ?? "{}") as Record<string, unknown>);
+      expect(sends.map((body) => body.chat_id).sort()).toEqual([111111111, 222222222]);
+      yield* Effect.promise(() => fake.close());
+    }),
+  );
+
   it.effect("NotifierTestLive records calls", () =>
     Effect.gen(function* () {
       const notifier = yield* Notifier;

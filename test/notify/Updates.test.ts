@@ -385,7 +385,7 @@ describe("Updates", () => {
   );
 
   it.effect(
-    "ignores a callback tap from a chat that is not configured",
+    "logs telegram_unknown_chat for an ack tap from a chat outside the alert list",
     () =>
       Effect.gen(function* () {
         const scripts = yield* Ref.make<ReadonlyArray<ReadonlyArray<TelegramUpdate>>>([
@@ -394,6 +394,7 @@ describe("Updates", () => {
         const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
         const idleOffset = yield* Deferred.make<number | undefined>();
         const seen = yield* Ref.make(0);
+        const logs: Array<unknown> = [];
         const activeVisit = yield* Ref.make(Option.some("visit-1"));
         const client = scriptedClient(
           scripts,
@@ -409,10 +410,100 @@ describe("Updates", () => {
           );
           yield* updates.run.pipe(Effect.forkChild);
           yield* Deferred.await(idleOffset);
-        }).pipe(Effect.provide(updatesLayer(client, activeVisit)));
+        }).pipe(
+          Effect.provide(updatesLayer(client, activeVisit)),
+          Effect.provide(
+            Logger.layer([
+              Logger.make<unknown, void>((options) => {
+                logs.push(options.message);
+              }),
+            ]),
+          ),
+        );
 
         assert.strictEqual(yield* Ref.get(seen), 0);
         assert.strictEqual((yield* Ref.get(answers)).length, 0);
+        assert.deepStrictEqual(logs, [
+          [{ event: "telegram_unknown_chat", chatId: 333333333, firstName: "Other" }],
+        ]);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "accepts ack and alert feedback taps only in alert chats, review taps only in review chats",
+    () =>
+      Effect.gen(function* () {
+        const reviewChatId = 111111111;
+        const alertOnlyChatId = 222222222;
+        const scripts = yield* Ref.make<ReadonlyArray<ReadonlyArray<TelegramUpdate>>>([
+          [
+            callbackUpdate(1, reviewChatId, reviewOkData("1000")),
+            callbackUpdate(2, alertOnlyChatId, reviewOkData("1001")),
+            callbackUpdate(3, reviewChatId, "ack:visit-1"),
+            callbackUpdate(4, reviewChatId, alertFalseData("visit-1")),
+            callbackUpdate(5, alertOnlyChatId, alertFalseData("visit-1")),
+            callbackUpdate(6, alertOnlyChatId, "ack:visit-1"),
+          ],
+        ]);
+        const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
+        const routed = yield* Ref.make<ReadonlyArray<string | undefined>>([]);
+        const logs: Array<unknown> = [];
+        const idleOffset = yield* Deferred.make<number | undefined>();
+        const activeVisit = yield* Ref.make(Option.some("visit-1"));
+        const splitSettings = {
+          telegramChatIds: [reviewChatId, alertOnlyChatId],
+          telegramAlertChatIds: [alertOnlyChatId],
+          telegramReviewChatIds: [reviewChatId],
+        } as unknown as Settings;
+        const client = scriptedClient(
+          scripts,
+          (offset) => Deferred.succeed(idleOffset, offset).pipe(Effect.asVoid),
+          recordAnswer(answers),
+        );
+        const review = Layer.succeed(Review, {
+          consider: () => Effect.void,
+          registerAlertFrame: () => Effect.void,
+          handleCallback: (query) => Ref.update(routed, (items) => [...items, query.data]),
+        });
+
+        const taps = yield* Effect.gen(function* () {
+          const updates = yield* Updates;
+          yield* updates.run.pipe(Effect.forkChild);
+          const collected = yield* updates.taps.pipe(
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkChild,
+          );
+          yield* Deferred.await(idleOffset);
+          return yield* Fiber.join(collected);
+        }).pipe(
+          Effect.provide(
+            UpdatesLive.pipe(
+              Layer.provide(Layer.succeed(TelegramClient, client)),
+              Layer.provide(Layer.succeed(SettingsConfig, splitSettings)),
+              Layer.provide(Layer.succeed(ActiveVisit, activeVisit)),
+              Layer.provide(review),
+            ),
+          ),
+          Effect.provide(
+            Logger.layer([
+              Logger.make<unknown, void>((options) => {
+                logs.push(options.message);
+              }),
+            ]),
+          ),
+        );
+
+        assert.deepStrictEqual(yield* Ref.get(routed), [
+          reviewOkData("1000"),
+          alertFalseData("visit-1"),
+        ]);
+        assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "owner" }]);
+        assert.deepStrictEqual(logs, [
+          [{ event: "telegram_unknown_chat", chatId: alertOnlyChatId, firstName: "owner" }],
+          [{ event: "telegram_unknown_chat", chatId: reviewChatId, firstName: "owner" }],
+          [{ event: "telegram_unknown_chat", chatId: reviewChatId, firstName: "owner" }],
+        ]);
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
 
