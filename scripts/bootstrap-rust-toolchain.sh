@@ -43,3 +43,22 @@ while IFS= read -r target; do
   rustup target add "${target}" >/dev/null
 done < <(sed -n 's/^targets = \[\(.*\)\]$/\1/p' rust-toolchain.toml \
   | tr -d '"' | tr ',' '\n' | sed 's/^ *//;s/ *$//')
+
+# Sandcastle PATH has ~/.local/bin but not ~/.cargo/bin (Containerfile lags the image).
+link_cargo_tools_to_local_bin() {
+  local cargo_bin="${CARGO_HOME}/bin"
+  if [ ! -x "${cargo_bin}/cargo" ]; then
+    return 0
+  fi
+  if [ -x "${HOME}/.local/bin/cargo" ]; then
+    return 0
+  fi
+  mkdir -p "${HOME}/.local/bin"
+  local tool
+  for tool in "${cargo_bin}"/*; do
+    [ -e "${tool}" ] || continue
+    ln -sf "${tool}" "${HOME}/.local/bin/$(basename "${tool}")"
+  done
+}
+
+link_cargo_tools_to_local_bin
