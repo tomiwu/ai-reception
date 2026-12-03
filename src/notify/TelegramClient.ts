@@ -14,7 +14,7 @@ import {
 } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import { SettingsConfig } from "../config/Config.ts";
+import { SettingsConfig, telegramAlertChats, telegramReviewChats } from "../config/Config.ts";
 
 const TELEGRAM_API_BASE = "https://api.telegram.org";
 const maxAttempts = 5;
@@ -150,15 +150,19 @@ const toPublicError = (error: CallError): TelegramError =>
         description: error.description,
       });
 
+export type TelegramAudience = "alert" | "review";
+
 export type SendMessageInput = {
   readonly text: string;
   readonly replyMarkup?: Schema.Schema.Type<typeof InlineKeyboardMarkupSchema>;
+  readonly audience?: TelegramAudience;
 };
 
 export type SendPhotoInput = {
   readonly caption: string;
   readonly jpeg: Uint8Array;
   readonly replyMarkup?: Schema.Schema.Type<typeof InlineKeyboardMarkupSchema>;
+  readonly audience?: TelegramAudience;
 };
 
 export type EditMessageTextInput = {
@@ -282,7 +286,14 @@ const makeTelegramClient = (
     const settings = yield* SettingsConfig;
     const http = yield* HttpClient.HttpClient;
     const token = Redacted.value(settings.telegramBotToken);
-    const chatIds = settings.telegramChatIds;
+    const alertChatIds = telegramAlertChats(settings);
+    const reviewChatIds = telegramReviewChats(settings);
+    const chatIdsFor = (
+      audience: TelegramAudience | undefined,
+    ): readonly [number, ...Array<number>] => {
+      const list = audience === "review" ? reviewChatIds : alertChatIds;
+      return list as readonly [number, ...Array<number>];
+    };
     // Main chat message id -> the same message in each chat, main chat first. Only recent messages.
     const copiesByMainId = yield* Ref.make(
       new Map<number, readonly [ChatMessage, ...Array<ChatMessage>]>(),
@@ -429,10 +440,12 @@ const makeTelegramClient = (
       });
 
     const sendToAllChats = (
+      audience: TelegramAudience | undefined,
       send: (chatId: number) => Effect.Effect<{ readonly message_id: number }, TelegramError>,
     ): Effect.Effect<{ readonly messageId: number }, TelegramError> =>
       Effect.gen(function* () {
-        const { main, others } = yield* inEveryChat(chatIds, (chatId) =>
+        const targets = chatIdsFor(audience);
+        const { main, others } = yield* inEveryChat(targets, (chatId) =>
           send(chatId).pipe(
             Effect.map((message): ChatMessage => ({ chatId, messageId: message.message_id })),
           ),
@@ -456,7 +469,7 @@ const makeTelegramClient = (
     ): Effect.Effect<void, TelegramError> =>
       Effect.gen(function* () {
         const copies = (yield* Ref.get(copiesByMainId)).get(mainMessageId) ?? [
-          { chatId: chatIds[0], messageId: mainMessageId },
+          { chatId: chatIdsFor("alert")[0], messageId: mainMessageId },
         ];
         const { main } = yield* inEveryChat(copies, edit);
         yield* main;
@@ -464,7 +477,7 @@ const makeTelegramClient = (
 
     return {
       sendMessage: (input) =>
-        sendToAllChats((chatId) =>
+        sendToAllChats(input.audience, (chatId) =>
           callMethod(
             "sendMessage",
             {
@@ -477,7 +490,7 @@ const makeTelegramClient = (
         ),
 
       sendPhoto: (input) =>
-        sendToAllChats((chatId) =>
+        sendToAllChats(input.audience, (chatId) =>
           callRequest(
             "sendPhoto",
             Effect.sync(() =>

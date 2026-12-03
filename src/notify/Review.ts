@@ -228,6 +228,7 @@ export const makeReviewLayer = (
               caption: reviewCaption(input.labels),
               jpeg: jpeg.value,
               replyMarkup: initialMarkup(frameId),
+              audience: "review",
             })
             .pipe(Effect.tapError(logTelegramFailure), Effect.option);
           if (Option.isSome(sent)) {

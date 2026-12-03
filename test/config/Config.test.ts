@@ -181,6 +181,32 @@ describe("loadSettings", () => {
     ),
   );
 
+  it.effect("falls back alert and review lists to TELEGRAM_CHAT_ID", () =>
+    loadSettings({ ...validEnv }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.telegramAlertChatIds).toEqual([111111111]);
+          expect(settings.telegramReviewChatIds).toEqual([111111111]);
+        }),
+      ),
+    ),
+  );
+
+  it.effect("reads separate alert and review chat lists", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_TELEGRAM_ALERT_CHAT_IDS`]: "111111111,222222222",
+      [`${PREFIX}_TELEGRAM_REVIEW_CHAT_IDS`]: "333333333",
+    }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.telegramAlertChatIds).toEqual([111111111, 222222222]);
+          expect(settings.telegramReviewChatIds).toEqual([333333333]);
+        }),
+      ),
+    ),
+  );
+
   it.effect("trims spaces and skips empty parts in the Telegram chat id list", () =>
     loadSettings({
       ...validEnv,

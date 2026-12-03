@@ -94,6 +94,7 @@ type Harness = {
 const withReview = <A, E>(
   review: "on" | "off",
   use: (harness: Harness) => Effect.Effect<A, E, Review | LabelStore>,
+  settingsExtra?: Partial<Settings>,
 ) =>
   Effect.acquireUseRelease(
     Effect.promise(async () => ({
@@ -102,7 +103,8 @@ const withReview = <A, E>(
     })),
     ({ dir, fake }) => {
       const saved: Array<LabelStoreHumanInput> = [];
-      const settingsLayer = Layer.succeed(SettingsConfig, settingsFor(dir, review));
+      const settings = { ...settingsFor(dir, review), ...settingsExtra };
+      const settingsLayer = Layer.succeed(SettingsConfig, settings);
       const recordingStore = Layer.effect(
         LabelStore,
         Effect.map(LabelStore, (store) => ({
@@ -157,6 +159,26 @@ const mergedLabel = (frameId: string, zone: "guest" | "staff") =>
   });
 
 describe("Review", () => {
+  it.effect("sends review photos only to review chat ids", () =>
+    withReview(
+      "on",
+      ({ fake }) =>
+        Effect.gen(function* () {
+          yield* storeFrame;
+          yield* considerLowConfidence();
+          const photos = requestsOf(fake, "sendPhoto");
+          expect(photos).toHaveLength(1);
+          expect(photos[0]?.body).toContain(String(CHAT_ID));
+          expect(photos[0]?.body).not.toContain("222222222");
+        }),
+      {
+        telegramChatIds: [CHAT_ID],
+        telegramAlertChatIds: [CHAT_ID, 222222222],
+        telegramReviewChatIds: [CHAT_ID],
+      },
+    ),
+  );
+
   it.effect("sends a high-confidence frame when the local label disagrees", () =>
     withReview("on", ({ fake }) =>
       Effect.gen(function* () {

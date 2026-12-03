@@ -104,6 +104,21 @@ const zoneShapeFromText = Schema.NonEmptyString.pipe(
   ),
 );
 
+const telegramChatIdList = Schema.String.pipe(
+  Schema.decodeTo(Schema.NonEmptyArray(anyInt), {
+    decode: SchemaGetter.transformEffect((text: string) => {
+      const [first, ...rest] = text
+        .split(",")
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0);
+      return first === undefined
+        ? Effect.fail(new SchemaIssue.InvalidValue({ message: "Expected a Telegram chat id" }))
+        : Effect.succeed<readonly [string, ...Array<string>]>([first, ...rest]);
+    }),
+    encode: SchemaGetter.transform((parts: ReadonlyArray<string>) => parts.join(",")),
+  }),
+);
+
 const settingsShape = {
   dahuaUrl: httpUrl,
   dahuaUser: Schema.NonEmptyString,
@@ -141,21 +156,11 @@ const settingsShape = {
     Schema.withDecodingDefaultType(Effect.succeed(30)),
   ),
   telegramBotToken: secret("telegramBotToken"),
-  // A comma list of chat ids. The first id is the main chat.
-  telegramChatIds: Schema.String.pipe(
-    Schema.decodeTo(Schema.NonEmptyArray(anyInt), {
-      decode: SchemaGetter.transformEffect((text: string) => {
-        const [first, ...rest] = text
-          .split(",")
-          .map((part) => part.trim())
-          .filter((part) => part.length > 0);
-        return first === undefined
-          ? Effect.fail(new SchemaIssue.InvalidValue({ message: "Expected a Telegram chat id" }))
-          : Effect.succeed<readonly [string, ...Array<string>]>([first, ...rest]);
-      }),
-      encode: SchemaGetter.transform((parts: ReadonlyArray<string>) => parts.join(",")),
-    }),
-  ),
+  // A comma list of chat ids. The first id is the main chat. Legacy fallback for alert and review lists.
+  telegramChatIds: telegramChatIdList,
+  // Optional split lists. When unset, loadSettings copies telegramChatIds into each list.
+  telegramAlertChatIds: telegramChatIdList.pipe(Schema.optional),
+  telegramReviewChatIds: telegramChatIdList.pipe(Schema.optional),
   tz: timeZoneName.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed("Europe/Warsaw")),
@@ -288,6 +293,12 @@ export const SettingsSchema = Schema.Struct(settingsShape);
 
 export type Settings = Schema.Schema.Type<typeof SettingsSchema>;
 
+export const telegramAlertChats = (settings: Settings): ReadonlyArray<number> =>
+  settings.telegramAlertChatIds ?? settings.telegramChatIds;
+
+export const telegramReviewChats = (settings: Settings): ReadonlyArray<number> =>
+  settings.telegramReviewChatIds ?? settings.telegramChatIds;
+
 export const usesLocalShadow = (mode: Settings["localMode"]): boolean =>
   mode === "shadow" || mode === "on";
 
@@ -307,6 +318,8 @@ const fieldSuffix = {
   cameraStaleSeconds: "CAMERA_STALE_SECONDS",
   telegramBotToken: "TELEGRAM_BOT_TOKEN",
   telegramChatIds: "TELEGRAM_CHAT_ID",
+  telegramAlertChatIds: "TELEGRAM_ALERT_CHAT_IDS",
+  telegramReviewChatIds: "TELEGRAM_REVIEW_CHAT_IDS",
   tz: "TZ",
   httpPort: "HTTP_PORT",
   logLevel: "LOG_LEVEL",
@@ -397,7 +410,14 @@ const decodeSettings = Schema.decodeUnknownEffect(SettingsSchema, { errors: "all
 export const loadSettings = (env: {
   readonly [key: string]: string | undefined;
 }): Effect.Effect<Settings, ConfigError> =>
-  decodeSettings(readEnvRecord(env)).pipe(Effect.mapError(toConfigError));
+  decodeSettings(readEnvRecord(env)).pipe(
+    Effect.mapError(toConfigError),
+    Effect.map((settings) => ({
+      ...settings,
+      telegramAlertChatIds: settings.telegramAlertChatIds ?? settings.telegramChatIds,
+      telegramReviewChatIds: settings.telegramReviewChatIds ?? settings.telegramChatIds,
+    })),
+  );
 
 export class SettingsConfig extends Context.Service<SettingsConfig, Settings>()("SettingsConfig") {}
 
