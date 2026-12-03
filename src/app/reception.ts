@@ -15,7 +15,12 @@ import { ClientApiEvents } from "../web/api/ClientApiEvents.ts";
 import { ClientFeedback } from "../web/api/ClientFeedback.ts";
 import { FeedbackSink } from "../web/api/FeedbackSink.ts";
 import { AlertOutcomeService } from "./AlertOutcomeService.ts";
-import { type CameraSignal, commandStream, runVisitMachine } from "./VisitMachine.ts";
+import {
+  type AcknowledgeEvent,
+  type CameraSignal,
+  commandStream,
+  runVisitMachine,
+} from "./VisitMachine.ts";
 import { VisitNotifyGate } from "./VisitNotifyGate.ts";
 
 export type ReceptionOptions = {
@@ -101,11 +106,13 @@ const handleCommand = (
     const editKind: NotifierEditKind =
       command.kind === "coming"
         ? { _tag: "Coming", name: command.by ?? "Staff", atMillis: now }
-        : command.kind === "serving"
-          ? { _tag: "Serving", waitedSeconds }
-          : command.kind === "camera_unavailable"
-            ? { _tag: "CameraUnavailable" }
-            : { _tag: "GuestLeft", waitedSeconds };
+        : command.kind === "false_alarm"
+          ? { _tag: "FalseAlarm" }
+          : command.kind === "serving"
+            ? { _tag: "Serving", waitedSeconds }
+            : command.kind === "camera_unavailable"
+              ? { _tag: "CameraUnavailable" }
+              : { _tag: "GuestLeft", waitedSeconds };
     yield* runNotify(notifier.edit(visit, editKind));
     if (command.kind === "left") {
       yield* Ref.set(activeVisit, Option.none());
@@ -138,14 +145,29 @@ export const runReception = (
         : Effect.flatMap(Clock.currentTimeMillis, (at) =>
             feedbackSink.record({
               alertId: tap.visitId,
-              action: "coming",
+              action: tap.action,
               channel: "telegram",
               by: tap.from,
               at,
             }),
           );
 
+    const telegramAcks = yield* Queue.unbounded<AcknowledgeEvent>();
+    const telegramDismisses = yield* Queue.unbounded<AcknowledgeEvent>();
     yield* updates.run.pipe(Effect.forkChild);
+    yield* updates.taps.pipe(
+      Stream.tap(recordTap),
+      Stream.runForEach((tap) =>
+        tap.action === "coming"
+          ? Queue.offer(telegramAcks, { visitId: tap.visitId, by: tap.from })
+          : Queue.offer(telegramDismisses, {
+              visitId: tap.visitId,
+              by: tap.from,
+              reason: "false_alarm",
+            }),
+      ),
+      Effect.forkChild,
+    );
     yield* commandStream(commandQueue).pipe(
       Stream.runForEach((command) =>
         handleCommand(
@@ -166,16 +188,13 @@ export const runReception = (
         settings: options.settings,
         occupancy: options.occupancy,
         acknowledges: Stream.merge(
-          updates.taps.pipe(
-            Stream.tap(recordTap),
-            Stream.map((tap) => ({
-              visitId: tap.visitId,
-              by: tap.from,
-            })),
-          ),
+          Stream.fromQueue(telegramAcks),
           barFeedback?.acknowledges ?? Stream.never,
         ),
-        dismisses: barFeedback?.dismisses ?? Stream.never,
+        dismisses: Stream.merge(
+          Stream.fromQueue(telegramDismisses),
+          barFeedback?.dismisses ?? Stream.never,
+        ),
         camera: options.camera,
       },
       commandQueue,

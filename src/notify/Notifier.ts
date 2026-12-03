@@ -8,7 +8,7 @@ import {
   reminderMessageText,
   waitMessageText,
 } from "./messages.ts";
-import { alertCorrectData, alertFalseData } from "./reviewCallbackData.ts";
+import { alertFalseData } from "./reviewCallbackData.ts";
 import { TelegramClient, type TelegramError } from "./TelegramClient.ts";
 import type { NotifierEditKind, Visit } from "./Visit.ts";
 
@@ -31,10 +31,9 @@ export class Notifier extends Context.Service<Notifier, NotifierService>()("Noti
 
 const waitMarkup = (visitId: string) => ({
   inline_keyboard: [
-    [{ text: "I am coming", callback_data: ackCallbackData(visitId) }],
     [
-      { text: "Correct alert", callback_data: alertCorrectData(visitId) },
-      { text: "False alert", callback_data: alertFalseData(visitId) },
+      { text: "I am coming", callback_data: ackCallbackData(visitId) },
+      { text: "False alarm", callback_data: alertFalseData(visitId) },
     ],
   ],
 });

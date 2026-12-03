@@ -21,6 +21,8 @@ const ManifestRowSchema = Schema.Struct({
   alertOutcome: Schema.Literals(["useful", "missed", ""] as const),
   staffArrivalSeconds: CsvOptionalNumber,
   outcomeWeight: CsvOptionalNumber,
+  falseAlarm: Schema.Literals(["yes", ""] as const),
+  sampleWeight: CsvOptionalNumber,
 });
 
 const PredictionRowSchema = Schema.Struct({
@@ -44,6 +46,8 @@ const MANIFEST_COLUMNS = [
   "alertOutcome",
   "staffArrivalSeconds",
   "outcomeWeight",
+  "falseAlarm",
+  "sampleWeight",
 ] as const;
 
 const PREDICTION_COLUMNS = ["path", "class", "confidence"] as const;

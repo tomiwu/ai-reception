@@ -137,18 +137,29 @@ describe("dataset export tool", () => {
         yield* Effect.promise(() =>
           writeFile(
             join(feedbackDir, "feedback.jsonl"),
-            `${JSON.stringify({
-              alertId: "visit-1800000",
-              frameIds: ["1800000"],
-              action: "outcome",
-              source: "human_implicit",
-              channel: "service",
-              by: "service",
-              at: 1_800_001,
-              outcome: "useful",
-              staffArrivalSeconds: 180,
-              outcomeWeight: 0.6,
-            })}\n`,
+            [
+              JSON.stringify({
+                alertId: "visit-1800000",
+                frameIds: ["1800000"],
+                action: "outcome",
+                source: "human_implicit",
+                channel: "service",
+                by: "service",
+                at: 1_800_001,
+                outcome: "useful",
+                staffArrivalSeconds: 180,
+                outcomeWeight: 0.6,
+              }),
+              JSON.stringify({
+                alertId: "visit-1800000",
+                frameIds: ["1800000"],
+                action: "false_alert",
+                source: "human_explicit",
+                channel: "telegram",
+                by: "owner",
+                at: 1_800_050,
+              }),
+            ].join("\n") + "\n",
           ),
         );
 
@@ -163,6 +174,8 @@ describe("dataset export tool", () => {
         const humanRow = manifest.find((row) => row.frameId === "1800000");
         expect(humanRow?.persons).toBe(0);
         expect(humanRow?.labelSource).toBe("human_explicit");
+        expect(humanRow?.falseAlarm).toBe("yes");
+        expect(humanRow?.sampleWeight).toBe(3);
         expect(humanRow?.alertOutcome).toBe("useful");
         expect(humanRow?.staffArrivalSeconds).toBe(180);
         expect(humanRow?.outcomeWeight).toBe(0.6);
@@ -207,6 +220,23 @@ describe("dataset export tool", () => {
             at: 2_400_100,
           });
         }).pipe(Effect.provide(storeLayer));
+
+        const feedbackDir = join(dataDir, "1970-01-01");
+        yield* Effect.promise(() => mkdir(feedbackDir, { recursive: true }));
+        yield* Effect.promise(() =>
+          writeFile(
+            join(feedbackDir, "feedback.jsonl"),
+            `${JSON.stringify({
+              alertId: "visit-2400000",
+              frameIds: ["2400000"],
+              action: "false_alert",
+              source: "human_explicit",
+              channel: "telegram",
+              by: "owner",
+              at: 2_400_100,
+            })}\n`,
+          ),
+        );
 
         yield* runDatasetExport({ ...exportOptions(outDir), classScheme: "count" }).pipe(
           Effect.provide(Layer.succeed(SettingsConfig, baseSettings(dataDir))),

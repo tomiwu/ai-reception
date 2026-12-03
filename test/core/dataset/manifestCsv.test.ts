@@ -22,6 +22,8 @@ const row: ManifestRow = {
   alertOutcome: "useful",
   staffArrivalSeconds: 42.5,
   outcomeWeight: 0.94,
+  falseAlarm: "",
+  sampleWeight: "",
 };
 
 describe("manifest csv", () => {
@@ -39,6 +41,8 @@ describe("manifest csv", () => {
       alertOutcome: "",
       staffArrivalSeconds: "",
       outcomeWeight: "",
+      falseAlarm: "",
+      sampleWeight: "",
     };
     expect(parseManifestCsv(formatManifestCsv([noLlm]))).toEqual([noLlm]);
   });

@@ -25,6 +25,7 @@ export type VisitInput =
       readonly _tag: "Dismiss";
       readonly visitId: string;
       readonly by: string;
+      readonly reason?: "false_alarm";
     }
   | { readonly _tag: "CameraStale"; readonly at: number }
   | { readonly _tag: "CameraOk"; readonly at: number };
@@ -70,7 +71,7 @@ export type Command =
   | {
       readonly _tag: "EditMessage";
       readonly visitId: string;
-      readonly kind: "coming" | "left" | "serving" | "camera_unavailable";
+      readonly kind: "coming" | "left" | "serving" | "camera_unavailable" | "false_alarm";
       readonly by?: string;
       readonly waitedSeconds?: number;
     };
@@ -292,12 +293,21 @@ const onAcknowledge = (state: VisitState, visitId: string, by: string): StepResu
   };
 };
 
-const onDismiss = (state: VisitState, visitId: string): StepResult => {
-  const next = stopReminders(state, visitId);
+const onDismiss = (
+  state: VisitState,
+  input: Extract<VisitInput, { readonly _tag: "Dismiss" }>,
+): StepResult => {
+  const next = stopReminders(state, input.visitId);
   if (next === undefined) {
     return stay(state);
   }
-  return { state: next, commands: [] };
+  return {
+    state: next,
+    commands:
+      input.reason === "false_alarm"
+        ? [{ _tag: "EditMessage", visitId: input.visitId, kind: "false_alarm" }]
+        : [],
+  };
 };
 
 export const step = (settings: VisitSettings, state: VisitState, input: VisitInput): StepResult => {
@@ -311,7 +321,7 @@ export const step = (settings: VisitSettings, state: VisitState, input: VisitInp
     case "Acknowledge":
       return onAcknowledge(state, input.visitId, input.by);
     case "Dismiss":
-      return onDismiss(state, input.visitId);
+      return onDismiss(state, input);
     case "CameraStale":
       return onCameraStale(state);
     case "CameraOk":

@@ -35,6 +35,7 @@ import {
   TelegramError,
   type TelegramUpdate,
 } from "../../src/notify/TelegramClient.ts";
+import { alertFalseData } from "../../src/notify/reviewCallbackData.ts";
 import { ActiveVisit, UpdatesLive } from "../../src/notify/Updates.ts";
 import { type FeedbackPress, FeedbackSink } from "../../src/web/api/FeedbackSink.ts";
 
@@ -222,6 +223,62 @@ describe("reception", () => {
             at: 10_000,
           },
         ]);
+        yield* Fiber.interrupt(fiber);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
+  it.effect(
+    "records false_alarm feedback, stops reminders, and edits the alert",
+    () =>
+      Effect.gen(function* () {
+        const activeVisit = yield* Ref.make(Option.none<string>());
+        const batches = yield* Queue.unbounded<ReadonlyArray<TelegramUpdate>>();
+        const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
+        const presses = yield* Ref.make<ReadonlyArray<FeedbackPress>>([]);
+        const feedbackLayer = Layer.succeed(FeedbackSink, {
+          record: (press) => Ref.update(presses, (items) => [...items, press]),
+        });
+        const fiber = yield* Effect.gen(function* () {
+          const recorder = yield* NotifierTestRecorder;
+          const fiber = yield* runReception({
+            settings,
+            occupancy: guestAt(200_000),
+            camera: noCamera,
+          }).pipe(Effect.forkDetach);
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(10_000);
+          yield* Queue.offer(batches, [
+            callbackUpdate(1, mainChatId, alertFalseData("visit-10000")),
+          ]);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* TestClock.adjust(1_000);
+          yield* TestClock.adjust(120_000);
+          const calls = yield* recorder.calls;
+          assert.deepStrictEqual(yield* Ref.get(presses), [
+            {
+              alertId: "visit-10000",
+              action: "false_alert",
+              channel: "telegram",
+              by: "Owner",
+              at: 10_000,
+            },
+          ]);
+          assert.deepStrictEqual(calls.filter((call) => call._tag === "sendReminder").length, 0);
+          const edit = calls.find((call) => call._tag === "edit");
+          assert.strictEqual(edit?._tag, "edit");
+          if (edit?._tag === "edit") {
+            assert.strictEqual(edit.kind._tag, "FalseAlarm");
+          }
+          return fiber;
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              receptionLayer(activeVisit, queuedClient(batches, answers)),
+              feedbackLayer,
+            ),
+          ),
+        );
         yield* Fiber.interrupt(fiber);
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );

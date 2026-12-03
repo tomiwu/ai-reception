@@ -6,6 +6,7 @@ import {
   isAlertFeedbackCallback,
   isFrameReviewCallback,
   isReviewCallback,
+  parseAlertCallback,
 } from "./reviewCallbackData.ts";
 import {
   TelegramClient,
@@ -21,6 +22,7 @@ const noUpdates: ReadonlyArray<TelegramUpdate> = [];
 export type ButtonTap = {
   readonly visitId: string;
   readonly from: string;
+  readonly action: "coming" | "false_alert";
 };
 
 export class ActiveVisit extends Context.Service<ActiveVisit, Ref.Ref<Option.Option<string>>>()(
@@ -89,6 +91,20 @@ const handleUpdate = (
       yield* logUnknownChat(query.chatId, query.fromName);
       return undefined;
     }
+    const alertFeedback = parseAlertCallback(query.data);
+    if (alertFeedback?._tag === "False") {
+      const from = query.fromName;
+      if (from === undefined) {
+        return undefined;
+      }
+      const active = yield* Ref.get(activeVisit);
+      if (Option.isNone(active) || active.value !== alertFeedback.visitId) {
+        yield* answerTap(client, query.id, endedVisitText);
+        return undefined;
+      }
+      yield* answerTap(client, query.id);
+      return { visitId: alertFeedback.visitId, from, action: "false_alert" };
+    }
     if (isReviewCallback(query.data)) {
       yield* answerTap(client, query.id);
       yield* review.handleCallback(query);
@@ -105,7 +121,7 @@ const handleUpdate = (
       return undefined;
     }
     yield* answerTap(client, query.id);
-    return { visitId, from };
+    return { visitId, from, action: "coming" };
   });
 
 const pollLoop = (

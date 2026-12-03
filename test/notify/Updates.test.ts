@@ -131,10 +131,7 @@ describe("Updates", () => {
           Effect.provide(updatesLayer(client, yield* Ref.make(Option.none<string>()), review)),
         );
 
-        assert.deepStrictEqual(yield* Ref.get(routed), [
-          reviewOkData("1000"),
-          alertFalseData("visit-1"),
-        ]);
+        assert.deepStrictEqual(yield* Ref.get(routed), [reviewOkData("1000")]);
         assert.deepStrictEqual(
           (yield* Ref.get(answers)).map((answer) => answer.callback_query_id),
           ["cq-3", "cq-4"],
@@ -176,7 +173,7 @@ describe("Updates", () => {
           return yield* Fiber.join(collected);
         }).pipe(Effect.provide(updatesLayer(client, activeVisit)));
 
-        assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "owner" }]);
+        assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "owner", action: "coming" }]);
         const answered = yield* Ref.get(answers);
         assert.strictEqual(answered.length, 1);
         assert.strictEqual(answered[0]?.callback_query_id, "cq-4");
@@ -266,7 +263,7 @@ describe("Updates", () => {
           ),
         );
 
-        assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "owner" }]);
+        assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "owner", action: "coming" }]);
         assert.strictEqual(
           logs.some(
             (line) => line.includes("answerCallbackQuery") && line.includes("Temporary error"),
@@ -331,7 +328,7 @@ describe("Updates", () => {
           ),
         );
 
-        assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "owner" }]);
+        assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "owner", action: "coming" }]);
         assert.strictEqual(
           logs.some((line) => line.includes("getUpdates") && line.includes("Down")),
           true,
@@ -380,7 +377,7 @@ describe("Updates", () => {
           ),
         );
 
-        assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "Hotel" }]);
+        assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "Hotel", action: "coming" }]);
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
 
@@ -494,11 +491,10 @@ describe("Updates", () => {
           ),
         );
 
-        assert.deepStrictEqual(yield* Ref.get(routed), [
-          reviewOkData("1000"),
-          alertFalseData("visit-1"),
+        assert.deepStrictEqual(yield* Ref.get(routed), [reviewOkData("1000")]);
+        assert.deepStrictEqual(taps, [
+          { visitId: "visit-1", from: "owner", action: "false_alert" },
         ]);
-        assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "owner" }]);
         assert.deepStrictEqual(logs, [
           [{ event: "telegram_unknown_chat", chatId: alertOnlyChatId, firstName: "owner" }],
           [{ event: "telegram_unknown_chat", chatId: reviewChatId, firstName: "owner" }],

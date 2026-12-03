@@ -17,6 +17,8 @@ const row = (overrides: Partial<ManifestRow>): ManifestRow => ({
   alertOutcome: "",
   staffArrivalSeconds: "",
   outcomeWeight: "",
+  falseAlarm: "",
+  sampleWeight: "",
   ...overrides,
 });
 
