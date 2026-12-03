@@ -156,9 +156,9 @@ const settingsShape = {
     Schema.withDecodingDefaultType(Effect.succeed(30)),
   ),
   telegramBotToken: secret("telegramBotToken"),
-  // A comma list of chat ids. The first id is the main chat. Legacy fallback for alert and review lists.
+  // A comma list of chat ids. The first id is the main chat.
   telegramChatIds: telegramChatIdList,
-  // Optional split lists. When unset, loadSettings copies telegramChatIds into each list.
+  // An unset list uses telegramChatIds. Read the lists with telegramAlertChats and telegramReviewChats.
   telegramAlertChatIds: telegramChatIdList.pipe(Schema.optional),
   telegramReviewChatIds: telegramChatIdList.pipe(Schema.optional),
   tz: timeZoneName.pipe(
@@ -293,10 +293,10 @@ export const SettingsSchema = Schema.Struct(settingsShape);
 
 export type Settings = Schema.Schema.Type<typeof SettingsSchema>;
 
-export const telegramAlertChats = (settings: Settings): ReadonlyArray<number> =>
+export const telegramAlertChats = (settings: Settings): Settings["telegramChatIds"] =>
   settings.telegramAlertChatIds ?? settings.telegramChatIds;
 
-export const telegramReviewChats = (settings: Settings): ReadonlyArray<number> =>
+export const telegramReviewChats = (settings: Settings): Settings["telegramChatIds"] =>
   settings.telegramReviewChatIds ?? settings.telegramChatIds;
 
 export const usesLocalShadow = (mode: Settings["localMode"]): boolean =>
@@ -410,14 +410,7 @@ const decodeSettings = Schema.decodeUnknownEffect(SettingsSchema, { errors: "all
 export const loadSettings = (env: {
   readonly [key: string]: string | undefined;
 }): Effect.Effect<Settings, ConfigError> =>
-  decodeSettings(readEnvRecord(env)).pipe(
-    Effect.mapError(toConfigError),
-    Effect.map((settings) => ({
-      ...settings,
-      telegramAlertChatIds: settings.telegramAlertChatIds ?? settings.telegramChatIds,
-      telegramReviewChatIds: settings.telegramReviewChatIds ?? settings.telegramChatIds,
-    })),
-  );
+  decodeSettings(readEnvRecord(env)).pipe(Effect.mapError(toConfigError));
 
 export class SettingsConfig extends Context.Service<SettingsConfig, Settings>()("SettingsConfig") {}
 

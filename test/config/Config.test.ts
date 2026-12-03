@@ -6,6 +6,8 @@ import {
   loadSettings,
   PREFIX,
   SettingsConfig,
+  telegramAlertChats,
+  telegramReviewChats,
 } from "../../src/config/Config.ts";
 
 const validEnv = {
@@ -185,8 +187,8 @@ describe("loadSettings", () => {
     loadSettings({ ...validEnv }).pipe(
       Effect.tap((settings) =>
         Effect.sync(() => {
-          expect(settings.telegramAlertChatIds).toEqual([111111111]);
-          expect(settings.telegramReviewChatIds).toEqual([111111111]);
+          expect(telegramAlertChats(settings)).toEqual([111111111]);
+          expect(telegramReviewChats(settings)).toEqual([111111111]);
         }),
       ),
     ),
@@ -200,8 +202,8 @@ describe("loadSettings", () => {
     }).pipe(
       Effect.tap((settings) =>
         Effect.sync(() => {
-          expect(settings.telegramAlertChatIds).toEqual([111111111, 222222222]);
-          expect(settings.telegramReviewChatIds).toEqual([333333333]);
+          expect(telegramAlertChats(settings)).toEqual([111111111, 222222222]);
+          expect(telegramReviewChats(settings)).toEqual([333333333]);
         }),
       ),
     ),

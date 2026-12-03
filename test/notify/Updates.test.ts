@@ -430,7 +430,7 @@ describe("Updates", () => {
   );
 
   it.effect(
-    "accepts acks only in alert chats and review taps only in review chats",
+    "accepts ack and alert feedback taps only in alert chats, review taps only in review chats",
     () =>
       Effect.gen(function* () {
         const reviewChatId = 111111111;
@@ -439,7 +439,10 @@ describe("Updates", () => {
           [
             callbackUpdate(1, reviewChatId, reviewOkData("1000")),
             callbackUpdate(2, alertOnlyChatId, reviewOkData("1001")),
-            callbackUpdate(3, alertOnlyChatId, "ack:visit-1"),
+            callbackUpdate(3, reviewChatId, "ack:visit-1"),
+            callbackUpdate(4, reviewChatId, alertFalseData("visit-1")),
+            callbackUpdate(5, alertOnlyChatId, alertFalseData("visit-1")),
+            callbackUpdate(6, alertOnlyChatId, "ack:visit-1"),
           ],
         ]);
         const answers = yield* Ref.make<ReadonlyArray<Record<string, unknown>>>([]);
@@ -491,10 +494,15 @@ describe("Updates", () => {
           ),
         );
 
-        assert.deepStrictEqual(yield* Ref.get(routed), [reviewOkData("1000")]);
+        assert.deepStrictEqual(yield* Ref.get(routed), [
+          reviewOkData("1000"),
+          alertFalseData("visit-1"),
+        ]);
         assert.deepStrictEqual(taps, [{ visitId: "visit-1", from: "owner" }]);
         assert.deepStrictEqual(logs, [
           [{ event: "telegram_unknown_chat", chatId: alertOnlyChatId, firstName: "owner" }],
+          [{ event: "telegram_unknown_chat", chatId: reviewChatId, firstName: "owner" }],
+          [{ event: "telegram_unknown_chat", chatId: reviewChatId, firstName: "owner" }],
         ]);
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );

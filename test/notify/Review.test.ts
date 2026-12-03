@@ -159,7 +159,7 @@ const mergedLabel = (frameId: string, zone: "guest" | "staff") =>
   });
 
 describe("Review", () => {
-  it.effect("sends review photos only to review chat ids", () =>
+  it.effect("sends and edits review photos only in the review chats", () =>
     withReview(
       "on",
       ({ fake }) =>
@@ -170,10 +170,20 @@ describe("Review", () => {
           expect(photos).toHaveLength(1);
           expect(photos[0]?.body).toContain(String(CHAT_ID));
           expect(photos[0]?.body).not.toContain("222222222");
+          const review = yield* Review;
+          yield* review.handleCallback(tap(reviewOkData("1000")));
+          const edits = [
+            ...requestsOf(fake, "editMessageCaption"),
+            ...requestsOf(fake, "editMessageReplyMarkup"),
+          ];
+          expect(edits).toHaveLength(2);
+          for (const edit of edits) {
+            expect(edit.body).toContain(`"chat_id":${CHAT_ID}`);
+          }
         }),
       {
-        telegramChatIds: [CHAT_ID],
-        telegramAlertChatIds: [CHAT_ID, 222222222],
+        telegramChatIds: [222222222],
+        telegramAlertChatIds: [222222222],
         telegramReviewChatIds: [CHAT_ID],
       },
     ),

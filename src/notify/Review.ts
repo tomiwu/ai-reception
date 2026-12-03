@@ -11,6 +11,7 @@ import type { Frame } from "../frames/FrameSource.ts";
 import { ImageOps } from "../frames/ImageOps.ts";
 import type { GatedZoneLabel } from "../label/GatedLabeler.ts";
 import { LabelStore } from "../label/LabelStore.ts";
+import { FeedbackSink } from "../web/api/FeedbackSink.ts";
 import {
   type AlertCallback,
   parseAlertCallback,
@@ -23,7 +24,6 @@ import {
 } from "./reviewCallbackData.ts";
 import { countText, reviewCaption, reviewedCaption, zoneTitle } from "./reviewCaption.ts";
 import { type CallbackQuery, TelegramClient, type TelegramError } from "./TelegramClient.ts";
-import { FeedbackSink } from "../web/api/FeedbackSink.ts";
 
 type PendingReview = {
   readonly messageId: number;
@@ -131,11 +131,12 @@ export const makeReviewLayer = (
           yield* ignoreTelegramError(
             client.editMessageCaption({
               messageId: pending.messageId,
+              audience: "review",
               caption: reviewedCaption(finalLabels),
             }),
           );
           yield* ignoreTelegramError(
-            client.editMessageReplyMarkup({ messageId: pending.messageId }),
+            client.editMessageReplyMarkup({ messageId: pending.messageId, audience: "review" }),
           );
           yield* Ref.update(pendingRef, (items) => {
             const next = new Map(items);
@@ -162,6 +163,7 @@ export const makeReviewLayer = (
               yield* ignoreTelegramError(
                 client.editMessageReplyMarkup({
                   messageId: pending.messageId,
+                  audience: "review",
                   replyMarkup: pickerMarkup(
                     frameId,
                     pending.labels.map((label) => label.zone),

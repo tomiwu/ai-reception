@@ -152,33 +152,34 @@ const toPublicError = (error: CallError): TelegramError =>
 
 export type TelegramAudience = "alert" | "review";
 
+// The chats of a message. When unset, the alert chats.
+type AudienceField = { readonly audience?: TelegramAudience };
+
 export type SendMessageInput = {
   readonly text: string;
   readonly replyMarkup?: Schema.Schema.Type<typeof InlineKeyboardMarkupSchema>;
-  readonly audience?: TelegramAudience;
-};
+} & AudienceField;
 
 export type SendPhotoInput = {
   readonly caption: string;
   readonly jpeg: Uint8Array;
   readonly replyMarkup?: Schema.Schema.Type<typeof InlineKeyboardMarkupSchema>;
-  readonly audience?: TelegramAudience;
-};
+} & AudienceField;
 
 export type EditMessageTextInput = {
   readonly messageId: number;
   readonly text: string;
-};
+} & AudienceField;
 
 export type EditMessageCaptionInput = {
   readonly messageId: number;
   readonly caption: string;
-};
+} & AudienceField;
 
 export type EditMessageReplyMarkupInput = {
   readonly messageId: number;
   readonly replyMarkup?: Schema.Schema.Type<typeof InlineKeyboardMarkupSchema>;
-};
+} & AudienceField;
 
 export type AnswerCallbackQueryInput = {
   readonly callbackQueryId: string;
@@ -276,6 +277,9 @@ const methodUrl = (apiBase: string, token: string, method: string): string =>
 
 type ChatMessage = { readonly chatId: number; readonly messageId: number };
 
+// Message ids are unique only in one chat. The alert and review main chats can differ.
+const copiesKey = (message: ChatMessage): string => `${message.chatId}:${message.messageId}`;
+
 const logChatFailure = (error: TelegramError) =>
   Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`);
 
@@ -286,17 +290,11 @@ const makeTelegramClient = (
     const settings = yield* SettingsConfig;
     const http = yield* HttpClient.HttpClient;
     const token = Redacted.value(settings.telegramBotToken);
-    const alertChatIds = telegramAlertChats(settings);
-    const reviewChatIds = telegramReviewChats(settings);
-    const chatIdsFor = (
-      audience: TelegramAudience | undefined,
-    ): readonly [number, ...Array<number>] => {
-      const list = audience === "review" ? reviewChatIds : alertChatIds;
-      return list as readonly [number, ...Array<number>];
-    };
-    // Main chat message id -> the same message in each chat, main chat first. Only recent messages.
+    const chatIdsFor = ({ audience }: AudienceField) =>
+      audience === "review" ? telegramReviewChats(settings) : telegramAlertChats(settings);
+    // Main chat message key -> the same message in each chat, main chat first. Only recent messages.
     const copiesByMainId = yield* Ref.make(
-      new Map<number, readonly [ChatMessage, ...Array<ChatMessage>]>(),
+      new Map<string, readonly [ChatMessage, ...Array<ChatMessage>]>(),
     );
 
     const failureOf = (
@@ -440,12 +438,11 @@ const makeTelegramClient = (
       });
 
     const sendToAllChats = (
-      audience: TelegramAudience | undefined,
+      input: AudienceField,
       send: (chatId: number) => Effect.Effect<{ readonly message_id: number }, TelegramError>,
     ): Effect.Effect<{ readonly messageId: number }, TelegramError> =>
       Effect.gen(function* () {
-        const targets = chatIdsFor(audience);
-        const { main, others } = yield* inEveryChat(targets, (chatId) =>
+        const { main, others } = yield* inEveryChat(chatIdsFor(input), (chatId) =>
           send(chatId).pipe(
             Effect.map((message): ChatMessage => ({ chatId, messageId: message.message_id })),
           ),
@@ -453,9 +450,9 @@ const makeTelegramClient = (
         const sent = yield* main;
         if (others.length > 0) {
           yield* Ref.update(copiesByMainId, (map) => {
-            const next = new Map(map).set(sent.messageId, [sent, ...others]);
-            for (const oldId of [...next.keys()].slice(0, -maxTrackedMessages)) {
-              next.delete(oldId);
+            const next = new Map(map).set(copiesKey(sent), [sent, ...others]);
+            for (const oldKey of [...next.keys()].slice(0, -maxTrackedMessages)) {
+              next.delete(oldKey);
             }
             return next;
           });
@@ -464,12 +461,13 @@ const makeTelegramClient = (
       });
 
     const editInAllChats = (
-      mainMessageId: number,
+      input: AudienceField & { readonly messageId: number },
       edit: (target: ChatMessage) => Effect.Effect<unknown, TelegramError>,
     ): Effect.Effect<void, TelegramError> =>
       Effect.gen(function* () {
-        const copies = (yield* Ref.get(copiesByMainId)).get(mainMessageId) ?? [
-          { chatId: chatIdsFor("alert")[0], messageId: mainMessageId },
+        const mainMessage = { chatId: chatIdsFor(input)[0], messageId: input.messageId };
+        const copies = (yield* Ref.get(copiesByMainId)).get(copiesKey(mainMessage)) ?? [
+          mainMessage,
         ];
         const { main } = yield* inEveryChat(copies, edit);
         yield* main;
@@ -477,7 +475,7 @@ const makeTelegramClient = (
 
     return {
       sendMessage: (input) =>
-        sendToAllChats(input.audience, (chatId) =>
+        sendToAllChats(input, (chatId) =>
           callMethod(
             "sendMessage",
             {
@@ -490,7 +488,7 @@ const makeTelegramClient = (
         ),
 
       sendPhoto: (input) =>
-        sendToAllChats(input.audience, (chatId) =>
+        sendToAllChats(input, (chatId) =>
           callRequest(
             "sendPhoto",
             Effect.sync(() =>
@@ -511,7 +509,7 @@ const makeTelegramClient = (
         ),
 
       editMessageText: (input) =>
-        editInAllChats(input.messageId, (target) =>
+        editInAllChats(input, (target) =>
           callMethod(
             "editMessageText",
             { chat_id: target.chatId, message_id: target.messageId, text: input.text },
@@ -520,7 +518,7 @@ const makeTelegramClient = (
         ),
 
       editMessageCaption: (input) =>
-        editInAllChats(input.messageId, (target) =>
+        editInAllChats(input, (target) =>
           callMethod(
             "editMessageCaption",
             { chat_id: target.chatId, message_id: target.messageId, caption: input.caption },
@@ -529,7 +527,7 @@ const makeTelegramClient = (
         ),
 
       editMessageReplyMarkup: (input) =>
-        editInAllChats(input.messageId, (target) =>
+        editInAllChats(input, (target) =>
           callMethod(
             "editMessageReplyMarkup",
             {
