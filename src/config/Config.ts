@@ -252,6 +252,15 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(0.5)),
   ),
+  faceBlur: onOff.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("on" as const)),
+  ),
+  faceModelPath: Schema.NonEmptyString.pipe(Schema.optional),
+  faceMinConfidence: confidence.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(0.6)),
+  ),
   llmSampleSeconds: positiveInt.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(900)),
@@ -336,6 +345,9 @@ const fieldSuffix = {
   personFilter: "PERSON_FILTER",
   personModelPath: "PERSON_MODEL_PATH",
   personMinConfidence: "PERSON_MIN_CONFIDENCE",
+  faceBlur: "FACE_BLUR",
+  faceModelPath: "FACE_MODEL_PATH",
+  faceMinConfidence: "FACE_MIN_CONFIDENCE",
   llmSampleSeconds: "LLM_SAMPLE_SECONDS",
   llmMaxCallsPerDay: "LLM_MAX_CALLS_PER_DAY",
   localMode: "LOCAL_MODE",

@@ -18,7 +18,14 @@ import {
 import { emptyRateLimitState, type RateLimitState, tryTake } from "../core/rateLimit.ts";
 import { configuredZones } from "../core/zones.ts";
 import type { ZoneCrop } from "../frames/ImageOps.ts";
-import { Labeler, type LabelerError, LabelerRateLimited, type ZoneLabel } from "./Labeler.ts";
+import { FaceBlur } from "./FaceBlur.ts";
+import {
+  Labeler,
+  LabelerBadResponse,
+  type LabelerError,
+  LabelerRateLimited,
+  type ZoneLabel,
+} from "./Labeler.ts";
 import { LocalClassifier } from "./LocalClassifier.ts";
 import { PersonDetector } from "./PersonDetector.ts";
 
@@ -87,6 +94,7 @@ export const makeGatedLabeler = () =>
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
       const inner = yield* Labeler;
+      const faceBlur = yield* FaceBlur;
       const detector = yield* PersonDetector;
       const localClassifier = yield* LocalClassifier;
       const stateRef = yield* Ref.make<GatedState>({
@@ -301,7 +309,34 @@ export const makeGatedLabeler = () =>
               rateLimit: take.state,
               llmCallTimes: [...llmCallTimes, now],
             }));
-            return yield* inner.label(crops).pipe(
+            const blurStep = yield* faceBlur
+              .llmCrops({
+                frameJpeg: input.frameJpeg,
+                crops,
+                personBoxes: filtered?.boxes,
+              })
+              .pipe(
+                Effect.match({
+                  onFailure: (error) => ({ kind: "fail" as const, error }),
+                  onSuccess: (llmCrops) => ({ kind: "ok" as const, llmCrops }),
+                }),
+              );
+            if (blurStep.kind === "fail") {
+              const error = blurStep.error;
+              yield* Effect.logWarning({
+                event: "face_blur_failed",
+                reason: error.reason,
+              });
+              if (fresh === undefined) {
+                yield* setLabelerStatus("failing");
+              }
+              return yield* reuseOrFail(
+                fresh,
+                new LabelerBadResponse({ reason: "face_blur_failed" }),
+                gate,
+              );
+            }
+            return yield* inner.label(blurStep.llmCrops).pipe(
               Effect.map((labels) =>
                 labels.map((item) => ({ ...item, reused: false, source: "llm" as const })),
               ),

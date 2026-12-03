@@ -68,6 +68,7 @@ describe("service e2e", () => {
           AI_RECEPTION_OCCUPIED_FRAMES: "1",
           AI_RECEPTION_EMPTY_FRAMES: "1",
           AI_RECEPTION_LABEL_STORE: "off",
+          AI_RECEPTION_FACE_BLUR: "off",
         });
         // Short times in seconds keep the test fast with real time.
         const settings = {

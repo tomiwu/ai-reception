@@ -11,6 +11,8 @@ import type { Labeler } from "../label/Labeler.ts";
 import { LabelStoreLive } from "../label/LabelStore.ts";
 import { type LlmUsage, LlmUsageLive } from "../label/LlmUsage.ts";
 import { LocalClassifierNoop, makeLocalClassifier } from "../label/LocalClassifier.ts";
+import { makeFaceBlur } from "../label/FaceBlur.ts";
+import { makeOnnxYuNetFaceDetector } from "../label/OnnxYuNetFaceDetector.ts";
 import { makeOnnxPersonDetector } from "../label/OnnxPersonDetector.ts";
 import { ShadowStoreLive } from "../label/ShadowStore.ts";
 import { NotifierLive } from "../notify/Notifier.ts";
@@ -72,9 +74,16 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
       usesLocalShadow(settings.localMode) ? makeLocalClassifier() : LocalClassifierNoop,
     ),
   );
+  const faceBlurStack = makeFaceBlur().pipe(
+    Layer.provide(Layer.mergeAll(ImageOpsLive, makeOnnxYuNetFaceDetector())),
+  );
   const gatedLabelerLayer = GatedLabelerLive.pipe(
     Layer.provide(
-      Layer.mergeAll(options.labelerLayer ?? GeminiLabelerLive, makeOnnxPersonDetector()),
+      Layer.mergeAll(
+        options.labelerLayer ?? GeminiLabelerLive,
+        makeOnnxPersonDetector(),
+        faceBlurStack,
+      ),
     ),
     Layer.provideMerge(localClassifierLayer),
   );
