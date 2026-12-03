@@ -11,7 +11,9 @@ pub mod sse;
 pub mod time_fmt;
 pub mod ui_dispatch;
 
-pub use alert_state::{AppEffect, AppInput, AppState, StepConfig, TrayStatus, step as alert_step};
+pub use alert_state::{
+    AppEffect, AppInput, AppState, StepConfig, TrayMute, TrayStatus, step as alert_step,
+};
 pub use backoff::BackoffState;
 pub use client::{ClientError, EventData, ServiceClient, Snapshot, StreamEvent};
 pub use config::BarAppConfig;

@@ -134,16 +134,12 @@ jobs:
         run: |
           $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages |
             Where-Object { $_.name -eq 'bar-app' } | Select-Object -ExpandProperty version
-          makensis "/DAPP_VERSION=$version" bar-app.nsi
-      - name: Upload bar app artifacts
-        shell: pwsh
-        run: |
-          $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages |
-            Where-Object { $_.name -eq 'bar-app' } | Select-Object -ExpandProperty version
           echo "BAR_APP_VERSION=$version" >> $env:GITHUB_ENV
+          makensis "/DAPP_VERSION=$version" bar-app.nsi
       - uses: actions/upload-artifact@v4
         with:
           name: bar-app-windows
+          if-no-files-found: error
           path: |
             apps/bar-app/installer/bar-app-setup-${{ env.BAR_APP_VERSION }}.exe
             target/release/bar-app.exe

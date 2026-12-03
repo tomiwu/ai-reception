@@ -6,7 +6,7 @@ use crate::feedback::FeedbackAction;
 pub const HIDE_AFTER_MS: u64 = 10_000;
 /// Esc mute duration in the alert window (no button label).
 pub const BEEP_MUTE_MS: u64 = 60_000;
-/// Tray menu “Mute for 15 min”.
+/// Tray menu "Mute for 15 min".
 pub const TRAY_MUTE_MS: u64 = 15 * 60 * 1000;
 /// The app sends a failed feedback POST again this number of times. Then the window shows an error.
 pub const FEEDBACK_RETRIES: u8 = 3;
@@ -16,6 +16,22 @@ pub enum TrayStatus {
     Connected,
     Disconnected,
     Alert,
+}
+
+/// The tray mute. It applies to the current alert and to each alert that starts before it ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TrayMute {
+    until_ms: Option<u64>,
+}
+
+impl TrayMute {
+    pub fn start(&mut self, now_ms: u64) {
+        self.until_ms = Some(now_ms.saturating_add(TRAY_MUTE_MS));
+    }
+
+    pub fn is_muted(&self, now_ms: u64) -> bool {
+        self.until_ms.is_some_and(|until| now_ms < until)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,8 +74,6 @@ pub enum AppInput {
     ButtonPress(FeedbackAction),
     /// Staff pressed Esc: stop the beep and mute further beeps for `BEEP_MUTE_MS`.
     MuteBeep,
-    /// Tray menu: mute beeps for `TRAY_MUTE_MS`.
-    TrayMuteBeep,
     ConnectionLost,
     ConnectionBack,
     Tick,
@@ -184,21 +198,15 @@ pub fn step(state: &AppState, input: &AppInput, cfg: StepConfig) -> (AppState, V
                         AppEffect::SetAlwaysOnTop(false),
                     ],
                 ),
-                AppInput::MuteBeep => mute_beep(
-                    alert,
-                    *since_ms,
-                    *last_beep_ms,
-                    *last_snapshot_ms,
-                    now,
-                    BEEP_MUTE_MS,
-                ),
-                AppInput::TrayMuteBeep => mute_beep(
-                    alert,
-                    *since_ms,
-                    *last_beep_ms,
-                    *last_snapshot_ms,
-                    now,
-                    TRAY_MUTE_MS,
+                AppInput::MuteBeep => (
+                    AppState::Alerting {
+                        alert: alert.clone(),
+                        since_ms: *since_ms,
+                        muted_until_ms: Some(now.saturating_add(BEEP_MUTE_MS)),
+                        last_beep_ms: *last_beep_ms,
+                        last_snapshot_ms: *last_snapshot_ms,
+                    },
+                    vec![AppEffect::StopBeep],
                 ),
                 AppInput::ConnectionLost => (
                     AppState::Disconnected {
@@ -333,26 +341,6 @@ fn post_feedback(alert: &Alert, action: FeedbackAction, at_ms: u64) -> AppEffect
         action,
         at_ms,
     }
-}
-
-fn mute_beep(
-    alert: &Alert,
-    since_ms: u64,
-    last_beep_ms: u64,
-    last_snapshot_ms: u64,
-    now: u64,
-    mute_ms: u64,
-) -> (AppState, Vec<AppEffect>) {
-    (
-        AppState::Alerting {
-            alert: alert.clone(),
-            since_ms,
-            muted_until_ms: Some(now.saturating_add(mute_ms)),
-            last_beep_ms,
-            last_snapshot_ms,
-        },
-        vec![AppEffect::StopBeep],
-    )
 }
 
 fn tray(status: TrayStatus) -> AppEffect {
@@ -493,6 +481,18 @@ mod tests {
     }
 
     #[test]
+    fn tray_mute_holds_for_15_minutes_and_a_new_start_extends_it() {
+        let mut mute = TrayMute::default();
+        assert!(!mute.is_muted(NOW));
+        mute.start(NOW);
+        assert!(mute.is_muted(NOW));
+        assert!(mute.is_muted(NOW + TRAY_MUTE_MS - 1));
+        assert!(!mute.is_muted(NOW + TRAY_MUTE_MS));
+        mute.start(NOW + TRAY_MUTE_MS);
+        assert!(mute.is_muted(NOW + TRAY_MUTE_MS + 1));
+    }
+
+    #[test]
     fn table_of_each_state_and_input() {
         let same = |state: AppState| (state, vec![]);
         let cases = [
@@ -623,21 +623,6 @@ mod tests {
                         alert: alert("visit-1"),
                         since_ms: 0,
                         muted_until_ms: Some(NOW + BEEP_MUTE_MS),
-                        last_beep_ms: 0,
-                        last_snapshot_ms: 0,
-                    },
-                    vec![StopBeep],
-                ),
-            ),
-            (
-                "alerting + tray mute 15 min",
-                alerting("visit-1"),
-                AppInput::TrayMuteBeep,
-                (
-                    AppState::Alerting {
-                        alert: alert("visit-1"),
-                        since_ms: 0,
-                        muted_until_ms: Some(NOW + TRAY_MUTE_MS),
                         last_beep_ms: 0,
                         last_snapshot_ms: 0,
                     },

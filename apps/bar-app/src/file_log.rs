@@ -1,19 +1,38 @@
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+//! The one log file of the app: `%LOCALAPPDATA%\ai-reception\bar-app.log`.
+//! The log is best effort: a log error does not stop the app.
+
 use std::sync::Mutex;
 
-use bar_app_core::logging::{LOG_KEEP_FILES, LOG_MAX_BYTES, redact_secrets};
+use bar_app_core::logging::{LOG_MAX_BYTES, RotatingLog};
 
-static LOG: Mutex<Option<FileLogger>> = Mutex::new(None);
+use crate::app::now_unix_ms;
+use crate::paths;
 
-pub fn init(path: PathBuf, secrets: Vec<String>) -> std::io::Result<()> {
-    crate::paths::ensure_parent(&path)?;
-    let logger = FileLogger::open(path, secrets)?;
-    if let Ok(mut slot) = LOG.lock() {
-        *slot = Some(logger);
+static LOG: Mutex<Option<RotatingLog>> = Mutex::new(None);
+
+pub fn init() {
+    if let (Ok(log), Ok(mut slot)) = (
+        RotatingLog::open(paths::log_path(), LOG_MAX_BYTES),
+        LOG.lock(),
+    ) {
+        *slot = Some(log);
     }
-    Ok(())
+}
+
+pub fn add_secret(secret: &str) {
+    if let Ok(mut slot) = LOG.lock()
+        && let Some(log) = slot.as_mut()
+    {
+        log.add_secret(secret);
+    }
+}
+
+pub fn log_line(message: &str) {
+    if let Ok(slot) = LOG.lock()
+        && let Some(log) = slot.as_ref()
+    {
+        let _ = log.append(now_unix_ms(), message);
+    }
 }
 
 pub fn install_panic_hook() {
@@ -22,74 +41,4 @@ pub fn install_panic_hook() {
         log_line(&format!("panic: {info}"));
         default(info);
     }));
-}
-
-pub fn log_line(message: &str) {
-    let Some(text) = LOG
-        .lock()
-        .ok()
-        .and_then(|guard| guard.as_ref().map(|l| l.format_line(message)))
-    else {
-        return;
-    };
-    if let Ok(mut guard) = LOG.lock()
-        && let Some(logger) = guard.as_mut()
-    {
-        let _ = logger.append(&text);
-    }
-}
-
-struct FileLogger {
-    path: PathBuf,
-    secrets: Vec<String>,
-}
-
-impl FileLogger {
-    fn open(path: PathBuf, secrets: Vec<String>) -> std::io::Result<Self> {
-        Ok(Self { path, secrets })
-    }
-
-    fn format_line(&self, message: &str) -> String {
-        let secret_refs: Vec<&str> = self.secrets.iter().map(String::as_str).collect();
-        redact_secrets(message.to_string(), &secret_refs)
-    }
-
-    fn append(&mut self, line: &str) -> std::io::Result<()> {
-        self.rotate_if_needed()?;
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)?;
-        writeln!(file, "{line}")?;
-        Ok(())
-    }
-
-    fn rotate_if_needed(&self) -> std::io::Result<()> {
-        let Ok(meta) = fs::metadata(&self.path) else {
-            return Ok(());
-        };
-        if meta.len() < LOG_MAX_BYTES {
-            return Ok(());
-        }
-        for index in (1..LOG_KEEP_FILES).rev() {
-            let from = numbered_path(&self.path, index);
-            let to = numbered_path(&self.path, index + 1);
-            if from.exists() {
-                let _ = fs::remove_file(&to);
-                fs::rename(&from, &to)?;
-            }
-        }
-        let first = numbered_path(&self.path, 1);
-        let _ = fs::remove_file(&first);
-        fs::rename(&self.path, &first)?;
-        Ok(())
-    }
-}
-
-fn numbered_path(base: &Path, index: usize) -> PathBuf {
-    let file_name = base
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("bar-app.log");
-    base.with_file_name(format!("{file_name}.{index}"))
 }

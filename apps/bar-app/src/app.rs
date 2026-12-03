@@ -6,10 +6,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bar_app_core::events::Alert;
 use bar_app_core::{
     AlertUi, AppInput, AppState, BarAppConfig, FeedbackAction, RunnerControl, ServiceClient,
-    Snapshot, StepConfig, TrayStatus, alert_step, apply_effects, spawn_connection_runner,
+    Snapshot, StepConfig, TrayMute, TrayStatus, alert_step, apply_effects, spawn_connection_runner,
     unix_ms_to_iso, wait_duration_label,
 };
-use eframe::Frame;
 use eframe::egui::{self, Key, ViewportCommand};
 
 use crate::beep::Beeper;
@@ -35,8 +34,8 @@ pub struct BarAlertApp {
     state: AppState,
     config: BarAppConfig,
     client: ServiceClient,
-    demo_events: bool,
     beeper: Beeper,
+    tray_mute: TrayMute,
     runner: Option<Runner>,
     feedback_tx: Sender<AppInput>,
     feedback_rx: Receiver<AppInput>,
@@ -52,6 +51,7 @@ pub struct BarAlertApp {
 }
 
 impl BarAlertApp {
+    /// `connect_service` false: no service, only the test alert (`--demo-alert`).
     pub(crate) fn new(
         ctx: &egui::Context,
         config: BarAppConfig,
@@ -73,8 +73,8 @@ impl BarAlertApp {
             state: AppState::default(),
             config,
             client,
-            demo_events: !connect_service,
             beeper: Beeper::open(),
+            tray_mute: TrayMute::default(),
             runner,
             feedback_tx,
             feedback_rx,
@@ -89,37 +89,33 @@ impl BarAlertApp {
             tray_status_tx,
         };
         if !connect_service {
-            app.dispatch_input(AppInput::SseAlert(Alert {
-                alert_id: "demo-alert".to_string(),
-                started_at: unix_ms_to_iso(now_unix_ms().saturating_sub(42_000)),
-                wait_seconds: 42,
-                reminders: 0,
-                acknowledged_by: None,
-            }));
-            app.show_snapshot(ctx, &demo_jpeg_bytes(), "demo".to_string());
+            app.show_test_alert(ctx);
         }
         app
     }
 
-    pub(crate) fn open_from_tray(&mut self) {
+    /// The staff opened the window. It must not hide again by the timer of the last alert.
+    pub(crate) fn cancel_hide(&mut self) {
         self.hide_after = None;
-        self.viewport.push_back(ViewportCommand::Visible(true));
-        self.viewport.push_back(ViewportCommand::Focus);
     }
 
-    pub(crate) fn trigger_demo_alert(&mut self, ctx: &egui::Context) {
-        self.demo_events = true;
-        self.dispatch_input(AppInput::SseAlert(Alert {
-            alert_id: "demo-alert".to_string(),
-            started_at: unix_ms_to_iso(now_unix_ms().saturating_sub(42_000)),
-            wait_seconds: 42,
-            reminders: 0,
-            acknowledged_by: None,
-        }));
+    /// The test alert gets no snapshot from the service and sends no feedback.
+    pub(crate) fn show_test_alert(&mut self, ctx: &egui::Context) {
+        self.dispatch_input(AppInput::SseAlert(Alert::demo(now_unix_ms())));
         self.show_snapshot(ctx, &demo_jpeg_bytes(), "demo".to_string());
     }
 
-    pub(crate) fn dispatch_input(&mut self, input: AppInput) {
+    /// Stops the beep now. No beep for `TRAY_MUTE_MS`, also for a new alert.
+    pub(crate) fn mute_from_tray(&mut self) {
+        self.tray_mute.start(now_unix_ms());
+        self.beeper.stop();
+    }
+
+    fn test_alert_shown(&self) -> bool {
+        self.alert().is_some_and(Alert::is_demo)
+    }
+
+    fn dispatch_input(&mut self, input: AppInput) {
         let cfg = StepConfig {
             now_ms: now_unix_ms(),
             beep_interval_ms: (self.config.beep_seconds * 1000.0) as u64,
@@ -231,15 +227,13 @@ impl BarAlertApp {
             ui.add(egui::Image::from_texture(tex).shrink_to_fit());
         }
     }
-}
 
-impl BarAlertApp {
-    pub(crate) fn logic(&mut self, ctx: &egui::Context, _frame: &mut Frame) {
+    pub(crate) fn logic(&mut self, ctx: &egui::Context) {
         self.poll_io(ctx);
         ctx.request_repaint_after(TICK_EVERY);
     }
 
-    pub(crate) fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut Frame) {
+    pub(crate) fn ui(&mut self, ui: &mut egui::Ui) {
         let Some(alert) = self.alert().cloned() else {
             egui::CentralPanel::default().show(ui, |ui| ui.label("Waiting for an alert…"));
             return;
@@ -248,7 +242,7 @@ impl BarAlertApp {
         egui::CentralPanel::default().show(ui, |ui| self.draw_alert(ui, &alert));
     }
 
-    pub(crate) fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    pub(crate) fn on_exit(&mut self) {
         if let Some(runner) = self.runner.take() {
             let _ = runner.stop.send(RunnerControl::Stop);
             let _ = runner.join.join();
@@ -276,7 +270,9 @@ impl AlertUi for BarAlertApp {
     }
 
     fn start_beep(&mut self) {
-        self.beeper.play(self.config.volume as f32);
+        if !self.tray_mute.is_muted(now_unix_ms()) {
+            self.beeper.play(self.config.volume as f32);
+        }
     }
 
     fn stop_beep(&mut self) {
@@ -293,7 +289,7 @@ impl AlertUi for BarAlertApp {
     }
 
     fn fetch_snapshot(&mut self) {
-        if self.demo_events || self.snapshot_in_flight {
+        if self.snapshot_in_flight || self.test_alert_shown() {
             return;
         }
         self.snapshot_in_flight = true;
@@ -305,7 +301,7 @@ impl AlertUi for BarAlertApp {
     }
 
     fn post_feedback(&mut self, alert_id: &str, action: FeedbackAction, at_ms: u64) {
-        if self.demo_events {
+        if self.test_alert_shown() {
             return;
         }
         let client = self.client.clone();
@@ -334,7 +330,7 @@ impl AlertUi for BarAlertApp {
     }
 }
 
-fn now_unix_ms() -> u64 {
+pub(crate) fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
