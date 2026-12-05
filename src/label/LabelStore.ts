@@ -431,6 +431,7 @@ export const makeLabelStore = (fs: LabelStoreFs = labelStoreFs) =>
               reused: label.reused,
               at: label.at,
               ...(label.source === undefined ? {} : { source: label.source }),
+              ...(label.promptVersion === undefined ? {} : { promptVersion: label.promptVersion }),
             })),
             gate: input.gate,
             zones: zonesOf(input.zones),

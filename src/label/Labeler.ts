@@ -7,6 +7,7 @@ export const ZoneLabelSchema = Schema.Struct({
   confidence: Schema.Finite.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 1 }))),
   model: Schema.String,
   at: Schema.Number,
+  promptVersion: Schema.String.pipe(Schema.optional),
 });
 
 export type ZoneLabel = Schema.Schema.Type<typeof ZoneLabelSchema>;

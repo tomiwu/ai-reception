@@ -105,7 +105,8 @@ describe("loadSettings", () => {
           });
           expect(settings.staffZone).toBeUndefined();
           expect(settings.cropMaxSide).toBe(512);
-          expect(settings.geminiModel).toBe("gemini-flash-lite-latest");
+          expect(settings.geminiModel).toBe("gemini-3.5-flash-lite");
+          expect(settings.geminiThinkingLevel).toBe("MINIMAL");
           expect(settings.geminiBaseUrl?.href).toBe("https://generativelanguage.googleapis.com/");
           expect(settings.llmTimeoutSeconds).toBe(15);
           expect(settings.motionThreshold).toBe(6);
@@ -478,6 +479,36 @@ describe("loadSettings", () => {
           expect(err.keys).toEqual([`${PREFIX}_GEMINI_BASE_URL`, `${PREFIX}_LLM_TIMEOUT_SECONDS`]);
           expectNoSecret(err.message);
           expectNoSecret(JSON.stringify(err));
+        }),
+      ),
+    ),
+  );
+
+  it.effect("reads a pinned Gemini model and a thinking level", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_GEMINI_MODEL`]: "gemini-example-model",
+      [`${PREFIX}_GEMINI_THINKING_LEVEL`]: "LOW",
+    }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.geminiModel).toBe("gemini-example-model");
+          expect(settings.geminiThinkingLevel).toBe("LOW");
+        }),
+      ),
+    ),
+  );
+
+  it.effect("rejects an unknown Gemini thinking level", () =>
+    loadSettings({ ...validEnv, [`${PREFIX}_GEMINI_THINKING_LEVEL`]: "minimal" }).pipe(
+      Effect.flip,
+      Effect.tap((err) =>
+        Effect.sync(() => {
+          expect(ConfigError.is(err)).toBe(true);
+          if (!ConfigError.is(err)) {
+            return;
+          }
+          expect(err.keys).toEqual([`${PREFIX}_GEMINI_THINKING_LEVEL`]);
         }),
       ),
     ),

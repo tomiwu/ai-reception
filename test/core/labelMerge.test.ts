@@ -4,6 +4,7 @@ import {
   type HumanStoredLabel,
   HumanStoredLabelSchema,
   type LlmStoredLabel,
+  LlmStoredLabelSchema,
   mergeZoneLabels,
 } from "../../src/core/labelMerge.ts";
 
@@ -102,6 +103,19 @@ describe("mergeZoneLabels", () => {
       [],
     );
     expect(merged[0]?.labelSource).toBe("person_filter");
+  });
+
+  it("loads llm labels without a prompt version id", () => {
+    const old = Schema.decodeUnknownSync(LlmStoredLabelSchema)({
+      zone: "guest",
+      persons: 1,
+      confidence: 0.8,
+      model: "gemini-3.5-flash-lite",
+      reused: false,
+      at: 1_000,
+    });
+    const merged = mergeZoneLabels([old], []);
+    expect(merged[0]?.persons).toBe(1);
   });
 
   it("treats old human labels without source as human_explicit", () => {
