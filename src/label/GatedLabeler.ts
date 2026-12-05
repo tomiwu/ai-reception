@@ -111,6 +111,7 @@ export const makeGatedLabeler = () =>
       });
       // One call at a time, so the gate and the rate limit see each call.
       const lock = yield* Semaphore.make(1);
+      const motionGateEnabled = settings.motionGate === "on";
       const gateSettings = {
         motionThreshold: settings.motionThreshold ?? 6,
         maxLabelAgeSeconds: settings.maxLabelAgeSeconds ?? 60,
@@ -122,7 +123,7 @@ export const makeGatedLabeler = () =>
       const sampleIntervalMs = (settings.llmSampleSeconds ?? 900) * 1_000;
       const maxCallsPerDay = settings.llmMaxCallsPerDay ?? 500;
       const minConfidence = settings.personMinConfidence ?? 0.5;
-      const staffMinConfidence = settings.staffMinConfidence ?? 0.3;
+      const staffMinConfidence = settings.staffMinConfidence ?? 0.2;
       const staffZone = zones.find(({ zone }) => zone === "staff");
       const localOn = usesLocalForState(settings.localMode);
       const localMinConfidence = settings.localMinConfidence ?? 0.8;
@@ -163,6 +164,7 @@ export const makeGatedLabeler = () =>
                 boxes,
                 result: decidePersonFilter({
                   motionReason,
+                  motionGateEnabled,
                   boxes,
                   zones,
                   minConfidence,
@@ -229,7 +231,9 @@ export const makeGatedLabeler = () =>
                 ? state.last.labels
                 : undefined;
 
-            const motion = decide(state.gate, crops, now, gateSettings);
+            const motion = motionGateEnabled
+              ? decide(state.gate, crops, now, gateSettings)
+              : ({ call: true, reason: "changed" } as const);
             const gate = { reason: motion.reason };
             const llmCallTimes = trimLlmCallTimes(state.llmCallTimes, now);
             // The detector runs on each frame, also on a still scene.
@@ -346,11 +350,19 @@ export const makeGatedLabeler = () =>
               );
             }
 
+            const nextCallTimes = [...llmCallTimes, now];
+            const geminiCalls24h = trimLlmCallTimes(nextCallTimes, now).length;
+            yield* Effect.logInfo({
+              event: "gemini_frame_label",
+              geminiCalls24h,
+              periodicSample: filter?.periodicSample ?? false,
+              alertCandidate: filter?.decision === "call_llm" && filter.periodicSample !== true,
+            });
             // A failed call also uses the daily budget. Thus keep the time before the call.
             yield* Ref.update(stateRef, (current) => ({
               ...current,
               rateLimit: take.state,
-              llmCallTimes: [...llmCallTimes, now],
+              llmCallTimes: nextCallTimes,
             }));
             return yield* inner.label(llmCrops.value).pipe(
               Effect.map((labels) =>

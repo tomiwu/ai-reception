@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { decodeYolox, YOLOX_INPUT_SIZE, yoloxInput } from "../../src/core/yolox.ts";
+import { decodeYolox, yoloxInput } from "../../src/core/yolox.ts";
+
+const INPUT_416 = 416;
 
 const ROW = 85;
 // 52 * 52 + 26 * 26 + 13 * 13 grid cells for a 416 input.
@@ -42,7 +44,12 @@ const cell = (overrides: Partial<Cell> = {}): Cell => ({
 
 describe("decodeYolox", () => {
   // An 832 x 416 frame is scaled by 0.5 into the 416 input, with grey below it.
-  const options = { imageWidth: 832, imageHeight: 416, minConfidence: 0.5 };
+  const options = {
+    imageWidth: 832,
+    imageHeight: 416,
+    minConfidence: 0.5,
+    inputSize: INPUT_416,
+  };
 
   it("gives a person box in normalised frame coordinates", () => {
     const boxes = decodeYolox(output([cell()]), options);
@@ -79,10 +86,10 @@ describe("decodeYolox", () => {
 
 describe("yoloxInput", () => {
   it("gives BGR planes with values 0-255", () => {
-    const plane = YOLOX_INPUT_SIZE * YOLOX_INPUT_SIZE;
+    const plane = INPUT_416 * INPUT_416;
     const rgb = new Uint8Array(plane * 3);
     rgb.set([10, 20, 30], 0);
-    const tensor = yoloxInput(rgb);
+    const tensor = yoloxInput(rgb, INPUT_416);
     expect(tensor).toHaveLength(3 * plane);
     expect([tensor[0], tensor[plane], tensor[2 * plane]]).toEqual([30, 20, 10]);
   });

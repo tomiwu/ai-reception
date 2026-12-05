@@ -197,6 +197,22 @@ const boxFromEdges = (
   return { left: x.start, top: y.start, width: x.size, height: y.size };
 };
 
+export const expandPixelBox = (
+  box: PixelBox,
+  marginX: number,
+  marginY: number,
+  imageWidth: number,
+  imageHeight: number,
+): PixelBox =>
+  boxFromEdges(
+    box.left - marginX,
+    box.top - marginY,
+    box.left + box.width + marginX,
+    box.top + box.height + marginY,
+    imageWidth,
+    imageHeight,
+  );
+
 export const boundingBox = (
   shape: ZoneShape,
   imageWidth: number,

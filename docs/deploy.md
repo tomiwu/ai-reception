@@ -70,11 +70,13 @@ The data folder contains images of persons. Do not copy it into the git repo. Do
 
 At `AI_RECEPTION_FRAME_SECONDS=2` and `AI_RECEPTION_LABEL_STORE=all`, one day keeps about 43,200 full frames. Disk use is roughly `(frame JPEG size) × 43,200` per day, plus one crop per zone per frame. Measure the real frame size on the deploy host with `npm run probe`.
 
-## Person filter (optional)
+## Person filter (recommended)
 
-When `AI_RECEPTION_PERSON_FILTER=on`, place the ONNX file on the host (for example `/opt/models/yolox-nano.onnx`) and set `AI_RECEPTION_PERSON_MODEL_PATH`. See [models.md](models.md). Use a Debian slim base image so native bindings for `sharp` and `onnxruntime-node` work.
+When `AI_RECEPTION_PERSON_FILTER=on`, place the ONNX file on the host (for example `/opt/models/yolox-s.onnx`) and set `AI_RECEPTION_PERSON_MODEL_PATH`. See [models.md](models.md). Defaults: input size 640, guest threshold 0.5 (`AI_RECEPTION_PERSON_MIN_CONFIDENCE`), staff threshold 0.2 (`AI_RECEPTION_STAFF_MIN_CONFIDENCE`), ONNX threads 2 (`AI_RECEPTION_PERSON_ONNX_THREADS`). Use a Debian slim base image so native bindings for `sharp` and `onnxruntime-node` work.
 
-Staff presence uses sticky rules so a missed seated receptionist does not start a guest wait. The detector staff threshold is `AI_RECEPTION_STAFF_MIN_CONFIDENCE` (default 0.3). The staff zone uses overlap, not only the box centre. One staff box or one confident LLM (or local classifier) staff=1 label is a staff sighting. Only a fresh LLM or local staff=0 label clears staff. Person-filter misses do not clear staff.
+The detector runs on every frame. The motion gate is off by default (`AI_RECEPTION_MOTION_GATE=off`). Gemini labels alert candidates (guest in zone, no staff in zone) and the periodic training sample (`AI_RECEPTION_LLM_SAMPLE_SECONDS`, default 900). On alert candidates only, the service may run a second detector pass on the staff-zone crop. The service logs `person_detector_frame` with `inference_ms` and `gemini_frame_label` with `geminiCalls24h`.
+
+Staff presence stays sticky after a Gemini staff=1 label until Gemini sees staff=0. Without that anchor, staff clears after two consecutive detector frames with no staff box. The staff zone uses overlap, not only the box centre.
 
 Before each guest-wait Telegram alert, the service runs one extra Gemini call on the alert photo (face-blurred zone crops). The alert is sent only when that answer has a guest and no staff. Otherwise there is no alert. A staff=1 answer marks staff present. While the same visit still waits for staff, the service checks it again every `AI_RECEPTION_ALERT_GEMINI_RETRY_SECONDS` (default 120). When Gemini fails or the daily quota (`AI_RECEPTION_LLM_MAX_CALLS_PER_DAY`) for these calls is used, the service sends the alert as before and logs `alert_confirm_fallback`. Each call logs `alert_confirm` with `alertConfirmCalls24h`, the number of these calls in the last 24 hours.
 

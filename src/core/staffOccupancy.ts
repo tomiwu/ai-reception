@@ -18,17 +18,61 @@ export type StaffFrameObservation = {
   readonly staffBoxPresent: boolean;
 };
 
-// Staff presence is sticky. One staff box or one confident staff=1 label marks staff present.
-// Only a confident staff=0 label from the LLM or the local classifier clears it.
-// Person-filter misses and time alone never clear it.
-export const observeStaff = (
-  occupied: boolean,
-  { label, staffBoxPresent }: StaffFrameObservation,
+export type StaffTrack = {
+  readonly occupied: boolean;
+  readonly llmAnchored: boolean;
+  readonly detectorEmptyStreak: number;
+};
+
+export const emptyStaffTrack = (): StaffTrack => ({
+  occupied: false,
+  llmAnchored: false,
+  detectorEmptyStreak: 0,
+});
+
+const isTeacherLabel = (
+  label: StaffLabelObservation,
   settings: StaffOccupancySettings,
 ): boolean => {
-  const confident = label !== undefined && label.confidence >= settings.minConfidence;
-  if (confident && label.persons < 1 && label.source !== "person_filter") {
+  if (label.source === "person_filter") {
     return false;
   }
-  return occupied || staffBoxPresent || (confident && label.persons >= 1);
+  return label.confidence >= settings.minConfidence;
+};
+
+// Staff presence is sticky after a teacher staff=1 label until a teacher staff=0 label.
+// One staff box or one confident staff=1 label marks staff present.
+// Staff clears on two consecutive detector staff=0 frames when the teacher anchor is off.
+export const observeStaff = (
+  track: StaffTrack,
+  { label, staffBoxPresent }: StaffFrameObservation,
+  settings: StaffOccupancySettings,
+): StaffTrack => {
+  const confident = label !== undefined && label.confidence >= settings.minConfidence;
+  if (label !== undefined && isTeacherLabel(label, settings) && label.persons >= 1) {
+    return { occupied: true, llmAnchored: true, detectorEmptyStreak: 0 };
+  }
+  if (label !== undefined && isTeacherLabel(label, settings) && label.persons < 1) {
+    return { occupied: false, llmAnchored: false, detectorEmptyStreak: 0 };
+  }
+  if (staffBoxPresent || (confident && label !== undefined && label.persons >= 1)) {
+    return { ...track, occupied: true, detectorEmptyStreak: 0 };
+  }
+  if (track.llmAnchored) {
+    return { ...track, occupied: true, detectorEmptyStreak: 0 };
+  }
+  const detectorSaysEmpty =
+    !staffBoxPresent &&
+    label !== undefined &&
+    label.source === "person_filter" &&
+    label.persons < 1;
+  if (!detectorSaysEmpty) {
+    return track;
+  }
+  const detectorEmptyStreak = track.detectorEmptyStreak + 1;
+  return {
+    ...track,
+    detectorEmptyStreak,
+    occupied: detectorEmptyStreak >= 2 ? false : track.occupied,
+  };
 };

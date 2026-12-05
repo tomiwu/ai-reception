@@ -66,6 +66,7 @@ const baseSettings = (overrides: Partial<Settings> = {}): Settings => ({
   geminiModel: "gemini-flash-lite-latest",
   geminiBaseUrl: new URL("https://generativelanguage.googleapis.com/"),
   llmTimeoutSeconds: 15,
+  motionGate: "on",
   motionThreshold: 6,
   maxLabelAgeSeconds: 60,
   llmMaxCallsPerMinute: 12,
@@ -497,7 +498,7 @@ describe("GatedLabeler", () => {
       expect(yield* recorder.callCount).toBe(1);
     }).pipe(
       Effect.provide(
-        testLayer([guestLabels(0, 1)], baseSettings({ personFilter: "on" }), [
+        testLayer([guestLabels(0, 1)], baseSettings({ personFilter: "on", motionGate: "on" }), [
           [{ x: 0.35, y: 0.7, w: 0.1, h: 0.2, confidence: 0.9 }],
         ]),
       ),
@@ -518,7 +519,11 @@ describe("GatedLabeler", () => {
       // person_filter labels do not refresh motion-gate labeledAt, so the scene is too_old again.
       expect(still.gate.reason).toBe("too_old");
       expect(yield* recorder.callCount).toBe(1);
-    }).pipe(Effect.provide(testLayer([guestLabels(0)], baseSettings({ personFilter: "on" })))),
+    }).pipe(
+      Effect.provide(
+        testLayer([guestLabels(0)], baseSettings({ personFilter: "on", motionGate: "on" })),
+      ),
+    ),
   );
 
   it.effect("counts a failed LLM call to the daily cap", () =>

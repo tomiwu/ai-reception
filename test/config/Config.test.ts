@@ -350,7 +350,7 @@ describe("loadSettings", () => {
       });
       expect(settings.occupiedFrames).toBe(3);
       expect(settings.emptyFrames).toBe(4);
-      expect(settings.staffMinConfidence).toBe(0.3);
+      expect(settings.staffMinConfidence).toBe(0.2);
       expect(settings.minConfidence).toBe(0.7);
 
       const err = yield* Effect.flip(
