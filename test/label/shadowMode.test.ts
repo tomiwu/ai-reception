@@ -15,6 +15,7 @@ import { utcDayKey } from "../../src/core/utcDay.ts";
 import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
 import { LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
+import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { GatedLabelerLive } from "../../src/label/GatedLabeler.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
 import { LabelStoreLive } from "../../src/label/LabelStore.ts";
@@ -68,7 +69,14 @@ const pipelineLayers = (
     LatestFrameLive,
     localLayer,
     GatedLabelerLive.pipe(
-      Layer.provide(Layer.mergeAll(LabelerTest(labelScript), PersonDetectorTest([]), FaceBlurNoop)),
+      Layer.provide(
+        Layer.mergeAll(
+          LabelerTest(labelScript),
+          PersonDetectorTest([]),
+          FaceBlurNoop,
+          ShadowEvaluationNoop,
+        ),
+      ),
       Layer.provide(localLayer),
     ),
     ReceptionStateServiceLive({

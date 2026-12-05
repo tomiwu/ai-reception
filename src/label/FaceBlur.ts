@@ -13,10 +13,13 @@ export class FaceBlurError extends Data.TaggedError("FaceBlurError")<{
   readonly reason: string;
 }> {}
 
-export type LlmCropInput = {
+export type LlmFrameInput = {
   readonly frameJpeg: Uint8Array;
-  readonly crops: ReadonlyArray<ZoneCrop>;
   readonly personBoxes: ReadonlyArray<PersonBox> | undefined;
+};
+
+export type LlmCropInput = LlmFrameInput & {
+  readonly crops: ReadonlyArray<ZoneCrop>;
 };
 
 // Gives the zone crops for the LLM, cut from a copy of the frame with blurred faces.
@@ -27,7 +30,9 @@ export class FaceBlur extends Context.Service<
       input: LlmCropInput,
     ) => Effect.Effect<ReadonlyArray<ZoneCrop>, FaceBlurError>;
     // One full-frame JPEG with the same face blur as llmCrops.
-    readonly llmFrameJpeg: (input: LlmCropInput) => Effect.Effect<Uint8Array, FaceBlurError>;
+    readonly llmFrameJpeg: (
+      input: LlmFrameInput | LlmCropInput,
+    ) => Effect.Effect<Uint8Array, FaceBlurError>;
   }
 >()("FaceBlur") {}
 
@@ -79,7 +84,7 @@ export const makeFaceBlur = () =>
               .pipe(Effect.mapError(blurError));
       };
 
-      const blurredFrame = (input: LlmCropInput) =>
+      const blurFrameJpeg = (input: LlmFrameInput | LlmCropInput) =>
         Effect.gen(function* () {
           if (settings.faceBlur === "off") {
             return input.frameJpeg;
@@ -102,11 +107,11 @@ export const makeFaceBlur = () =>
       const llmCrops = (input: LlmCropInput) =>
         settings.faceBlur === "off"
           ? Effect.succeed(input.crops)
-          : Effect.flatMap(blurredFrame(input), (blurred) =>
+          : Effect.flatMap(blurFrameJpeg(input), (blurred) =>
               Effect.forEach(input.crops, (crop) => recrop(blurred, crop)),
             );
 
-      return { llmCrops, llmFrameJpeg: blurredFrame };
+      return { llmCrops, llmFrameJpeg: blurFrameJpeg };
     }),
   );
 

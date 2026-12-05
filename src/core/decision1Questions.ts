@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Schema } from "effect";
 
 export const Decision1ImageResolutionSchema = Schema.Literals([
@@ -75,6 +76,23 @@ export const DEFAULT_DECISION1_QUESTIONS: ReadonlyArray<DecisionQuestion> = [
     role: "info",
   },
 ];
+
+export const decision1QuestionListVersionId = (
+  questions: ReadonlyArray<DecisionQuestion>,
+): string =>
+  createHash("sha256")
+    .update(
+      questions
+        .filter((question) => question.enabled)
+        .map((question) => `${question.id}:${question.text}`)
+        .join("|"),
+    )
+    .digest("hex")
+    .slice(0, 12);
+
+export const enabledDecision1Questions = (
+  questions: ReadonlyArray<DecisionQuestion>,
+): ReadonlyArray<DecisionQuestion> => questions.filter((question) => question.enabled);
 
 // Body for POST /v1beta/decisions. Give only the enabled questions.
 export const buildDecision1Request = (input: {

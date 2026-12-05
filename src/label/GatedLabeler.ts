@@ -1,4 +1,4 @@
-import { Clock, Context, Effect, Layer, Option, Ref, Semaphore } from "effect";
+import { Clock, Context, Duration, Effect, Layer, Option, Ref, Semaphore } from "effect";
 import { SettingsConfig, usesLocalForState } from "../config/Config.ts";
 import { decideLocalSwitch } from "../core/localSwitch.ts";
 import {
@@ -29,6 +29,7 @@ import {
 } from "./Labeler.ts";
 import { LocalClassifier } from "./LocalClassifier.ts";
 import { PersonDetector } from "./PersonDetector.ts";
+import { ShadowEvaluation } from "./ShadowEvaluation.ts";
 
 export type GatedZoneLabel = ZoneLabel & {
   readonly reused: boolean;
@@ -96,6 +97,7 @@ export const makeGatedLabeler = () =>
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
       const inner = yield* Labeler;
+      const shadowEvaluation = yield* ShadowEvaluation;
       const faceBlur = yield* FaceBlur;
       const detector = yield* PersonDetector;
       const localClassifier = yield* LocalClassifier;
@@ -160,8 +162,10 @@ export const makeGatedLabeler = () =>
       ) =>
         filterOn
           ? detector.detect(frameJpeg).pipe(
-              Effect.map((boxes) => ({
+              Effect.timed,
+              Effect.map(([duration, boxes]) => ({
                 boxes,
+                detectMs: Duration.toMillis(duration),
                 result: decidePersonFilter({
                   motionReason,
                   motionGateEnabled,
@@ -364,7 +368,22 @@ export const makeGatedLabeler = () =>
               rateLimit: take.state,
               llmCallTimes: nextCallTimes,
             }));
-            return yield* inner.label(llmCrops.value).pipe(
+            const live = inner.label(llmCrops.value);
+            // Alert candidates and periodic samples also go to the shadow evaluation log.
+            const logged =
+              filtered !== undefined && filterCallsLlm
+                ? shadowEvaluation.withLog(
+                    {
+                      at: crops[0]?.at ?? now,
+                      frameJpeg: input.frameJpeg,
+                      boxes: filtered.boxes,
+                      detectMs: filtered.detectMs,
+                      periodicSample: filtered.result.periodicSample,
+                    },
+                    live,
+                  )
+                : live;
+            return yield* logged.pipe(
               Effect.map((labels) =>
                 labels.map((item) => ({ ...item, reused: false, source: "llm" as const })),
               ),

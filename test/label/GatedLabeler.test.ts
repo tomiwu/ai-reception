@@ -5,6 +5,7 @@ import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import { PERSON_FILTER_EMPTY_CONFIDENCE } from "../../src/core/staffOccupancy.ts";
 import type { ZoneCrop } from "../../src/frames/ImageOps.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
+import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
 import { Labeler, LabelerBadResponse, type ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
@@ -87,6 +88,7 @@ const testLayer = (
       PersonDetectorTest(detectorScript),
       LocalClassifierNoop,
       FaceBlurNoop,
+      ShadowEvaluationNoop,
     ),
   );
 
@@ -112,6 +114,7 @@ const localLayer = (
       PersonDetectorTest(detectorScript),
       LocalClassifierTest(script),
       FaceBlurNoop,
+      ShadowEvaluationNoop,
     ),
   );
 
@@ -342,6 +345,7 @@ describe("GatedLabeler", () => {
           PersonDetectorTest([]),
           LocalClassifierNoop,
           FaceBlurNoop,
+          ShadowEvaluationNoop,
         ),
       );
       const results = yield* Effect.gen(function* () {

@@ -10,6 +10,7 @@ import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import { LatestFrame, LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
+import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { GatedLabelerLive } from "../../src/label/GatedLabeler.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
 import { LabelerTimeout } from "../../src/label/Labeler.ts";
@@ -65,6 +66,7 @@ describe("runFramePipeline", () => {
               PersonDetectorTest([]),
               LocalClassifierNoop,
               FaceBlurNoop,
+              ShadowEvaluationNoop,
             ),
           ),
         ),

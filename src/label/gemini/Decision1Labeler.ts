@@ -7,19 +7,50 @@ import {
   Duration,
   Effect,
   Layer,
+  Option,
   Redacted,
   Ref,
   Schema,
 } from "effect";
-import { SettingsConfig } from "../../config/Config.ts";
+import { DEFAULT_DECISION1_MODEL, SettingsConfig } from "../../config/Config.ts";
 import { decision1CostUsd } from "../../core/decision1Cost.ts";
 import {
   buildDecision1Request,
   DEFAULT_DECISION1_QUESTIONS,
+  decision1QuestionListVersionId,
+  type DecisionQuestion,
 } from "../../core/decision1Questions.ts";
-import { trimLlmCallTimes } from "../../core/personFilter.ts";
+import {
+  DECISION1_INPUT_USD_PER_MILLION,
+  usdFromInputTokens,
+} from "../../core/evaluationRecord.ts";
+import { type PersonBox, trimLlmCallTimes } from "../../core/personFilter.ts";
 import { emptyRateLimitState, type RateLimitState, tryTake } from "../../core/rateLimit.ts";
 import { FaceBlur, type LlmCropInput } from "../FaceBlur.ts";
+
+export type Decision1EvalAnswer = {
+  readonly questionId: string;
+  readonly noul: number;
+  readonly confidence: number;
+};
+
+export type Decision1Success = {
+  readonly ok: true;
+  readonly modelId: string;
+  readonly questionListVersionId: string;
+  readonly answers: ReadonlyArray<Decision1EvalAnswer>;
+  readonly latencyMs: number;
+  readonly inputTokens: number;
+  readonly costUsdEstimate: number;
+};
+
+export type Decision1Failure = {
+  readonly ok: false;
+  readonly reason: string;
+  readonly latencyMs?: number;
+};
+
+export type Decision1Result = Decision1Success | Decision1Failure;
 
 export type Decision1Answer = {
   readonly id: string;
@@ -54,6 +85,13 @@ class Decision1CallError extends Data.TaggedError("Decision1CallError")<{
 
 const callError = (reason: string) => new Decision1CallError({ reason });
 
+const NoulAnswerSchema = Schema.Struct({
+  noul: Schema.Finite,
+  confidence: Schema.Finite,
+});
+
+const decodeNoulAnswer = Schema.decodeUnknownOption(NoulAnswerSchema);
+
 const decodeDecision1Response = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -61,7 +99,12 @@ const decodeDecision1Response = Schema.decodeUnknownEffect(
         Schema.String,
         Schema.Struct({ noul: Schema.Number, confidence: Schema.Number }),
       ),
-      usage: Schema.optional(Schema.Struct({ total_input_tokens: Schema.optional(Schema.Number) })),
+      usage: Schema.optional(
+        Schema.Struct({
+          total_input_tokens: Schema.optional(Schema.Number),
+          promptTokenCount: Schema.optional(Schema.Number),
+        }),
+      ),
     }),
   ),
 );
@@ -75,7 +118,7 @@ type FetchLike = (
     readonly signal?: AbortSignal;
   },
 ) => Promise<{
-  status: number;
+  readonly status: number;
   text(): Promise<string>;
 }>;
 
@@ -87,6 +130,18 @@ const decisionsUrl = (base: URL): URL => {
   return url;
 };
 
+export const buildDecision1RequestBody = (
+  model: string,
+  frameJpeg: Uint8Array,
+  questions: ReadonlyArray<DecisionQuestion>,
+): unknown =>
+  buildDecision1Request({
+    model,
+    imageBase64: Buffer.from(frameJpeg).toString("base64"),
+    questions,
+    resolution: "medium",
+  });
+
 const mapFetchError = (error: unknown): Decision1CallError =>
   callError(
     error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")
@@ -94,7 +149,6 @@ const mapFetchError = (error: unknown): Decision1CallError =>
       : "http_error",
   );
 
-// Logs the reason and gives a failed outcome. The caller never sees an error.
 const failed = (reason: string): Effect.Effect<Decision1LabelOutcome> =>
   Effect.logWarning({ event: "decision1_call_failed", reason }).pipe(
     Effect.as<Decision1LabelOutcome>({ ok: false, reason }),
@@ -103,11 +157,15 @@ const failed = (reason: string): Effect.Effect<Decision1LabelOutcome> =>
 const httpErrorReason = (status: number): string =>
   status === 429 ? "rate_limited_remote" : status === 400 ? "bad_request" : `http_${status}`;
 
-// Asks the yes/no questions about one face-blurred image.
-// Never fails: an error gives { ok: false, reason }, so the live path does not stop.
+const evalHttpReason = (status: number): string => `http_${status}`;
+
 export class Decision1Labeler extends Context.Service<
   Decision1Labeler,
   {
+    readonly evaluate: (
+      frameJpeg: Uint8Array,
+      personBoxes: ReadonlyArray<PersonBox> | undefined,
+    ) => Effect.Effect<Decision1Result>;
     readonly labelBlurredImage: (
       image: Decision1BlurredImage,
     ) => Effect.Effect<Decision1LabelOutcome>;
@@ -132,7 +190,7 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
       });
 
       const apiKey = Redacted.value(settings.geminiApiKey);
-      const model = settings.decision1Model ?? "gemini-decision-1";
+      const model = settings.decision1Model ?? DEFAULT_DECISION1_MODEL;
       const endpoint = decisionsUrl(
         settings.geminiBaseUrl ?? new URL("https://generativelanguage.googleapis.com"),
       );
@@ -140,11 +198,10 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
       const maxCallsPerMinute = settings.decision1MaxCallsPerMinute ?? 30;
       const maxCallsPerDay = settings.decision1MaxCallsPerDay ?? 10_000;
       const resolution = settings.decision1ImageResolution ?? "medium";
-      const enabled = (settings.decision1Questions ?? DEFAULT_DECISION1_QUESTIONS).filter(
-        (question) => question.enabled,
-      );
+      const allQuestions = settings.decision1Questions ?? DEFAULT_DECISION1_QUESTIONS;
+      const enabled = allQuestions.filter((question) => question.enabled);
+      const questionListVersionId = decision1QuestionListVersionId(allQuestions);
 
-      // Takes one call from the day cap and the minute cap. Gives a reason when no call is free.
       const takeCall = (budget: CallBudget, now: number): [string | undefined, CallBudget] => {
         const callTimes = trimLlmCallTimes(budget.callTimes, now);
         if (callTimes.length >= maxCallsPerDay) {
@@ -237,6 +294,83 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
           }),
         );
 
+      const callEvaluate = (
+        imageJpeg: Uint8Array,
+        startedAt: number,
+      ): Effect.Effect<Decision1Success, string> =>
+        Effect.gen(function* () {
+          if (enabled.length === 0) {
+            return yield* Effect.fail("no_enabled_questions");
+          }
+          const now = yield* Clock.currentTimeMillis;
+          const refused = yield* Ref.modify(budgetRef, (budget) => takeCall(budget, now));
+          if (refused !== undefined) {
+            return yield* Effect.fail(refused);
+          }
+
+          const body = buildDecision1Request({
+            model,
+            imageBase64: Buffer.from(imageJpeg).toString("base64"),
+            questions: enabled,
+            resolution,
+          });
+          const response = yield* post(JSON.stringify(body)).pipe(
+            Effect.mapError((error) =>
+              error instanceof Decision1CallError ? error.reason : "unexpected",
+            ),
+          );
+          if (response.status < 200 || response.status >= 300) {
+            return yield* Effect.fail(evalHttpReason(response.status));
+          }
+          const parsed = yield* decodeDecision1Response(response.bodyText).pipe(
+            Effect.mapError(() => "bad_response"),
+          );
+          const answers: Array<Decision1EvalAnswer> = [];
+          for (const question of enabled) {
+            const raw = parsed.answers[question.id];
+            const answer = decodeNoulAnswer(raw);
+            if (Option.isNone(answer)) {
+              return yield* Effect.fail("missing_answer");
+            }
+            answers.push({ questionId: question.id, ...answer.value });
+          }
+          const inputTokens =
+            parsed.usage?.total_input_tokens ?? parsed.usage?.promptTokenCount ?? 0;
+          return {
+            ok: true,
+            modelId: model,
+            questionListVersionId,
+            answers,
+            latencyMs: (yield* Clock.currentTimeMillis) - startedAt,
+            inputTokens,
+            costUsdEstimate: usdFromInputTokens(inputTokens, DECISION1_INPUT_USD_PER_MILLION),
+          } as const;
+        });
+
+      const evaluateFailure = (startedAt: number, reason: string) =>
+        Effect.gen(function* () {
+          yield* Effect.logWarning({ event: "decision1_eval_failed", reason });
+          const latencyMs = (yield* Clock.currentTimeMillis) - startedAt;
+          return { ok: false, reason, latencyMs } as const;
+        });
+
+      const evaluate = (
+        frameJpeg: Uint8Array,
+        personBoxes: ReadonlyArray<PersonBox> | undefined,
+      ): Effect.Effect<Decision1Result> =>
+        Effect.gen(function* () {
+          const startedAt = yield* Clock.currentTimeMillis;
+          return yield* faceBlur.llmFrameJpeg({ frameJpeg, personBoxes }).pipe(
+            Effect.matchEffect({
+              onFailure: (error) => evaluateFailure(startedAt, error.reason),
+              onSuccess: (blurred) =>
+                callEvaluate(blurred, startedAt).pipe(
+                  Effect.catch((reason) => evaluateFailure(startedAt, reason)),
+                ),
+            }),
+          );
+        });
+
       const labelBlurredImage = (
         image: Decision1BlurredImage,
       ): Effect.Effect<Decision1LabelOutcome> =>
@@ -250,7 +384,7 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
           }),
         );
 
-      return { labelBlurredImage, labelFromFrame };
+      return { evaluate, labelBlurredImage, labelFromFrame };
     }),
   );
 

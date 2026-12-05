@@ -51,7 +51,11 @@ const onOff = Schema.Literals(["off", "on"]);
 
 const localMode = Schema.Literals(["off", "shadow", "on"] as const);
 
+const evaluationStoreMode = Schema.Literals(["off", "on"] as const);
+
 export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+
+export const DEFAULT_DECISION1_MODEL = "gemini-decision-1";
 
 // Values of generationConfig.thinkingConfig.thinkingLevel in the Gemini API.
 const geminiThinkingLevel = Schema.Literals(["MINIMAL", "LOW", "MEDIUM", "HIGH"] as const);
@@ -203,7 +207,7 @@ const settingsShape = {
   ),
   decision1Model: Schema.NonEmptyString.pipe(
     Schema.optional,
-    Schema.withDecodingDefaultType(Effect.succeed("gemini-decision-1")),
+    Schema.withDecodingDefaultType(Effect.succeed(DEFAULT_DECISION1_MODEL)),
   ),
   decision1MaxCallsPerMinute: positiveInt.pipe(
     Schema.optional,
@@ -354,6 +358,15 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(0.2)),
   ),
+  evaluationStore: evaluationStoreMode.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("on" as const)),
+  ),
+  evaluationStoreDays: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(30)),
+  ),
+  evaluationStoreMaxRows: nonNegativeInt.pipe(Schema.optional),
 };
 
 export const SettingsSchema = Schema.Struct(settingsShape);
@@ -440,6 +453,9 @@ const fieldSuffix = {
   outcomeWindowSeconds: "OUTCOME_WINDOW_SECONDS",
   outcomeWeightFullSeconds: "OUTCOME_WEIGHT_FULL_SECONDS",
   outcomeWeightMin: "OUTCOME_WEIGHT_MIN",
+  evaluationStore: "EVALUATION_STORE",
+  evaluationStoreDays: "EVALUATION_STORE_DAYS",
+  evaluationStoreMaxRows: "EVALUATION_STORE_MAX_ROWS",
 } as const satisfies Record<Exclude<keyof typeof settingsShape, "dataMaxBytes">, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));

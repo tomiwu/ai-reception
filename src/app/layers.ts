@@ -14,6 +14,9 @@ import { LocalClassifierNoop, makeLocalClassifier } from "../label/LocalClassifi
 import { makeFaceBlur } from "../label/FaceBlur.ts";
 import { makeOnnxYuNetFaceDetector } from "../label/OnnxYuNetFaceDetector.ts";
 import { makeOnnxPersonDetector } from "../label/OnnxPersonDetector.ts";
+import { Decision1LabelerLive } from "../label/gemini/Decision1Labeler.ts";
+import { EvaluationStoreLive } from "../label/EvaluationStore.ts";
+import { ShadowEvaluationLive } from "../label/ShadowEvaluation.ts";
 import { ShadowStoreLive } from "../label/ShadowStore.ts";
 import { NotifierLive } from "../notify/Notifier.ts";
 import { ReviewLive } from "../notify/Review.ts";
@@ -85,8 +88,17 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     makeOnnxPersonDetector(),
     faceBlurStack,
   );
+  const shadowEvaluationLayer = ShadowEvaluationLive.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        EvaluationStoreLive,
+        Decision1LabelerLive.pipe(Layer.provide(faceBlurStack)),
+        labelLayers,
+      ),
+    ),
+  );
   const gatedLabelerLayer = GatedLabelerLive.pipe(
-    Layer.provide(labelLayers),
+    Layer.provide(Layer.mergeAll(labelLayers, shadowEvaluationLayer)),
     Layer.provideMerge(localClassifierLayer),
   );
   const alertPhotoConfirmLayer = AlertPhotoConfirmLive.pipe(
@@ -100,6 +112,7 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     FrameStreamStatusLive,
     frameSourceLayer,
     gatedLabelerLayer,
+    EvaluationStoreLive,
     reviewLayer,
     NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),
     UpdatesLive.pipe(Layer.provide(reviewLayer)),

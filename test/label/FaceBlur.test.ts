@@ -5,6 +5,7 @@ import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import type { FaceBox } from "../../src/core/faceBlur.ts";
 import { ImageOps, ImageOpsLive, type ZoneCrop } from "../../src/frames/ImageOps.ts";
 import { FaceBlur, FaceBlurNoop, makeFaceBlur } from "../../src/label/FaceBlur.ts";
+import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { FaceDetectorError } from "../../src/label/FaceDetector.ts";
 import {
   type FaceDetectorScriptEntry,
@@ -91,6 +92,7 @@ const gatedLayer = (
       PersonDetectorTest([]),
       LocalClassifierNoop,
       faceBlurLayer(detectorScript, cfg),
+      ShadowEvaluationNoop,
     ),
   ).pipe(Layer.provideMerge(ImageOpsLive));
 
