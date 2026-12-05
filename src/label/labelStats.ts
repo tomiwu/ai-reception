@@ -106,6 +106,9 @@ export const printLabelStats = Effect.gen(function* () {
   }
   const count = (test: (row: LabelStoreFrameRecord) => boolean) => allFrames.filter(test).length;
   lines.push(`llm_calls_24h ${count((row) => row.at >= now - DAY_MS && isRealLlmCall(row))}`);
+  lines.push(
+    `alert_gemini_calls_24h ${count((row) => row.at >= now - DAY_MS && row.gate.reason === "alert_confirm")}`,
+  );
   lines.push(`skip_empty_frames ${count((row) => row.filter?.decision === "skip_empty")}`);
   lines.push(`periodic_samples ${count((row) => row.filter?.periodicSample === true)}`);
   lines.push(`total_size_bytes ${totalBytes}`);

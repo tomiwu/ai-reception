@@ -119,6 +119,25 @@ const cases: ReadonlyArray<{
     commands: [],
   },
   {
+    // Last Gemini staff=1, then only person_filter misses until the wait would start.
+    name: "17:21:25 sequence produces no alert",
+    rows: [
+      [1, "llm", true],
+      filterStaff,
+      filterMiss,
+      filterMiss,
+      filterMiss,
+      filterMiss,
+      llmStaff,
+      filterMiss,
+      filterMiss,
+      filterMiss,
+      filterMiss,
+      filterMiss,
+    ],
+    commands: [],
+  },
+  {
     // Empty chair: Gemini and the detector agree that staff=0.
     name: "14:49:51 empty-chair sequence still alerts",
     rows: [llmEmpty, filterMiss, llmEmpty, filterMiss, filterMiss, filterMiss, filterMiss],

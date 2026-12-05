@@ -37,10 +37,9 @@ export const emptyStaffOccupancy = (): StaffOccupancyState => ({
 
 export const staffEffectiveOccupied = (
   state: StaffOccupancyState,
-  at: number,
-  settings: StaffOccupancySettings,
-): boolean =>
-  state.occupied || (state.lastSeenAt !== undefined && at - state.lastSeenAt < settings.memoryMs);
+  _at: number,
+  _settings: StaffOccupancySettings,
+): boolean => state.occupied;
 
 export const observeStaff = (
   state: StaffOccupancyState,
@@ -55,11 +54,6 @@ export const observeStaff = (
   if (staffBoxPresent || (confident && label.persons >= 1)) {
     return { occupied: true, missStreak: 0, lastSeenAt: at };
   }
-  if (!state.occupied || label === undefined) {
-    return state;
-  }
-  const missStreak = state.missStreak + 1;
-  return missStreak >= settings.emptyFrames
-    ? { ...state, occupied: false, missStreak: 0 }
-    : { ...state, missStreak };
+  // Detector misses and memory expiry do not clear staff. Only the LLM or the local classifier can.
+  return state;
 };

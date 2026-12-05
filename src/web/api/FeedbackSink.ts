@@ -22,13 +22,17 @@ export class FeedbackSink extends Context.Service<FeedbackSink, FeedbackSinkServ
   "FeedbackSink",
 ) {}
 
-// The guest label of an alert frame after a press. `false_alert` gives 0 persons.
+// The guest label of an alert frame after a press.
+// `false_alert` with a guest in the photo records staff-zone wrong, not guest persons=0.
 // `coming` and `correct_alert` confirm a guest only when the stored label has one or more.
 const guestLabelFor = (
   action: ExplicitAction,
   storedPersons: number | undefined,
 ): { readonly verdict: "correct" | "wrong"; readonly persons: number } | undefined => {
   if (action === "false_alert") {
+    if ((storedPersons ?? 0) >= 1) {
+      return undefined;
+    }
     return { verdict: "wrong", persons: 0 };
   }
   if ((action === "coming" || action === "correct_alert") && (storedPersons ?? 0) >= 1) {
@@ -56,12 +60,24 @@ export const FeedbackSinkLive: Layer.Layer<
         for (const frameId of frameIds) {
           const stored = yield* labelStore.read(frameId);
           const guest = stored?.find((label) => label.zone === "guest");
-          const label = guestLabelFor(press.action, guest?.persons);
-          if (label !== undefined) {
+          const guestLabel = guestLabelFor(press.action, guest?.persons);
+          if (guestLabel !== undefined) {
             yield* labelStore.saveHuman({
               frameId,
               zone: "guest",
-              ...label,
+              ...guestLabel,
+              by: press.by,
+              source: "human_explicit",
+              channel: press.channel,
+              at: press.at,
+            });
+          }
+          if (press.action === "false_alert" && (guest?.persons ?? 0) >= 1) {
+            yield* labelStore.saveHuman({
+              frameId,
+              zone: "staff",
+              verdict: "wrong",
+              persons: 1,
               by: press.by,
               source: "human_explicit",
               channel: press.channel,

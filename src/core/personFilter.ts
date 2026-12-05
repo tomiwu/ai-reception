@@ -72,9 +72,6 @@ export const trimLlmCallTimes = (
 ): ReadonlyArray<number> => llmCallTimes.filter((at) => now - at < DAY_MS);
 
 export const decidePersonFilter = (input: PersonFilterInput): PersonFilterResult => {
-  if (input.motionReason === "unchanged") {
-    return result("reuse");
-  }
   const occupied = input.zones
     .filter(
       (zone) => zonePersons(zone, input.boxes, input.minConfidence, input.staffMinConfidence) > 0,
@@ -83,6 +80,9 @@ export const decidePersonFilter = (input: PersonFilterInput): PersonFilterResult
   // The wait alert needs guest labels, so the daily cap does not stop a guest-zone call.
   if (occupied.includes("guest")) {
     return result("call_llm");
+  }
+  if (input.motionReason === "unchanged") {
+    return result("reuse");
   }
   if (trimLlmCallTimes(input.llmCallTimes, input.now).length >= input.maxCallsPerDay) {
     return result("skip_empty");

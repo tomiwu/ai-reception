@@ -18,6 +18,7 @@ import { ClientApiEvents } from "../web/api/ClientApiEvents.ts";
 import { ClientFeedback } from "../web/api/ClientFeedback.ts";
 import { FeedbackSink } from "../web/api/FeedbackSink.ts";
 import { AlertFrames } from "./AlertFrames.ts";
+import { AlertPhotoConfirm } from "./AlertPhotoConfirm.ts";
 import { AlertOutcomeService } from "./AlertOutcomeService.ts";
 import {
   type AcknowledgeEvent,
@@ -51,6 +52,7 @@ const handleCommand = (
   clientApi: ClientApiEvents["Service"] | undefined,
   outcome: AlertOutcomeService["Service"] | undefined,
   alertFrames: AlertFrames["Service"] | undefined,
+  alertConfirm: AlertPhotoConfirm["Service"] | undefined,
   timeZone: string,
 ) =>
   Effect.gen(function* () {
@@ -81,6 +83,35 @@ const handleCommand = (
       if (alertFrames !== undefined && Option.isNone(photo)) {
         yield* Effect.logInfo({ event: "alert_skipped_no_photo_frame", visitId: command.visitId });
         return;
+      }
+      if (alertConfirm !== undefined && Option.isSome(photo)) {
+        const confirmed = yield* alertConfirm
+          .confirm(photo.value, command.visitId, command.startedAt)
+          .pipe(
+            Effect.catchTag("AlertPhotoConfirmError", (error) =>
+              Effect.gen(function* () {
+                yield* Effect.logWarning({
+                  event: "alert_confirm_fallback",
+                  visitId: command.visitId,
+                  reason: error.reason,
+                });
+                return { _tag: "Fallback" as const };
+              }),
+            ),
+          );
+        if (confirmed._tag === "Blocked") {
+          yield* Effect.logInfo({
+            event: "alert_skipped_gemini_staff_present",
+            visitId: command.visitId,
+          });
+          return;
+        }
+        if (confirmed._tag === "Fallback") {
+          yield* Effect.logWarning({
+            event: "alert_confirm_fallback_send",
+            visitId: command.visitId,
+          });
+        }
       }
       yield* Ref.update(startedAtRef, (items) =>
         new Map(items).set(command.visitId, command.startedAt),
@@ -167,6 +198,7 @@ export const runReception = (
     const config = yield* SettingsConfig;
     const timeZone = config.tz ?? "Europe/Warsaw";
     const alertFrames = Option.getOrUndefined(yield* Effect.serviceOption(AlertFrames));
+    const alertConfirm = Option.getOrUndefined(yield* Effect.serviceOption(AlertPhotoConfirm));
     // The client API and the feedback services are optional. Tests of the visit flow run without them.
     const clientApi = Option.getOrUndefined(yield* Effect.serviceOption(ClientApiEvents));
     const barFeedback = Option.getOrUndefined(yield* Effect.serviceOption(ClientFeedback));
@@ -213,6 +245,7 @@ export const runReception = (
           clientApi,
           outcome,
           alertFrames,
+          alertConfirm,
           timeZone,
         ),
       ),

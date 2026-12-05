@@ -296,6 +296,10 @@ const settingsShape = {
   ),
   localModelDir: Schema.NonEmptyString.pipe(Schema.optional),
   clientToken,
+  alertGeminiRetrySeconds: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(120)),
+  ),
   outcomeWindowSeconds: positiveInt.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(300)),
@@ -382,6 +386,7 @@ const fieldSuffix = {
   localMinConfidence: "LOCAL_MIN_CONFIDENCE",
   localModelDir: "LOCAL_MODEL_DIR",
   clientToken: "CLIENT_TOKEN",
+  alertGeminiRetrySeconds: "ALERT_GEMINI_RETRY_SECONDS",
   outcomeWindowSeconds: "OUTCOME_WINDOW_SECONDS",
   outcomeWeightFullSeconds: "OUTCOME_WEIGHT_FULL_SECONDS",
   outcomeWeightMin: "OUTCOME_WEIGHT_MIN",

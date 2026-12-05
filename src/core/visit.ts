@@ -298,25 +298,28 @@ const onCameraOk = (settings: VisitSettings, state: VisitState, at: number): Ste
   });
 };
 
-const stopReminders = (state: VisitState, visitId: string): VisitState | undefined => {
+const stopReminders = (state: VisitState, visitId: string): OpenVisit | undefined => {
   if (state._tag !== "Waiting" && state._tag !== "Leaving") {
     return undefined;
   }
   if (state.visitId !== visitId || state.acknowledged) {
     return undefined;
   }
-  return { ...state, acknowledged: true };
+  const next: OpenVisit = { ...state, acknowledged: true };
+  return next;
 };
+
+const endOpenVisit = (state: OpenVisit, commands: ReadonlyArray<Command>): StepResult => ({
+  state: { _tag: "Idle" },
+  commands: [...commands, { _tag: "EndVisit", visitId: state.visitId }],
+});
 
 const onAcknowledge = (state: VisitState, visitId: string, by: string): StepResult => {
   const next = stopReminders(state, visitId);
   if (next === undefined) {
     return stay(state);
   }
-  return {
-    state: next,
-    commands: [{ _tag: "EditMessage", visitId, kind: "coming", by }],
-  };
+  return endOpenVisit(next, [{ _tag: "EditMessage", visitId, kind: "coming", by }]);
 };
 
 const onDismiss = (
@@ -327,13 +330,12 @@ const onDismiss = (
   if (next === undefined) {
     return stay(state);
   }
-  return {
-    state: next,
-    commands:
-      input.reason === "false_alarm"
-        ? [{ _tag: "EditMessage", visitId: input.visitId, kind: "false_alarm" }]
-        : [],
-  };
+  if (input.reason === "false_alarm") {
+    return endOpenVisit(next, [
+      { _tag: "EditMessage", visitId: input.visitId, kind: "false_alarm" },
+    ]);
+  }
+  return { state: next, commands: [] };
 };
 
 export const step = (settings: VisitSettings, state: VisitState, input: VisitInput): StepResult => {

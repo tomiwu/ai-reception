@@ -54,25 +54,16 @@ describe("observeStaff", () => {
     expect(staffEffectiveOccupied(state, 1000, settings)).toBe(false);
   });
 
-  it("does not clear staff on fewer than N person_filter staff=0 frames", () => {
+  it("does not clear staff on person_filter staff=0 frames alone", () => {
     const state = run(
-      [2000, 4000, 6000].map((at) => frame(filter(0, at))),
+      [2000, 4000, 6000, 8000, 50_000].map((at) => frame(filter(0, at))),
       seen,
     );
     expect(state.occupied).toBe(true);
+    expect(staffEffectiveOccupied(state, 50_000, settings)).toBe(true);
   });
 
-  it("clears after N fresh frames without a staff sighting and keeps the memory", () => {
-    const state = run(
-      [2000, 4000, 6000, 8000].map((at) => frame(filter(0, at))),
-      seen,
-    );
-    expect(state.occupied).toBe(false);
-    expect(staffEffectiveOccupied(state, 44_999, settings)).toBe(true);
-    expect(staffEffectiveOccupied(state, 45_000, settings)).toBe(false);
-  });
-
-  it("restarts the miss count and the memory on an llm staff=1 label between misses", () => {
+  it("refreshes staff on an llm staff=1 label between detector misses", () => {
     const state = run(
       [
         frame(filter(0, 2000)),
@@ -83,7 +74,7 @@ describe("observeStaff", () => {
       ],
       seen,
     );
-    expect(state).toEqual({ occupied: true, missStreak: 1, lastSeenAt: 8000 });
+    expect(state).toEqual({ occupied: true, missStreak: 0, lastSeenAt: 8000 });
   });
 
   it("ignores low confidence labels and frames without a fresh staff label", () => {

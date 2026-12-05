@@ -19,7 +19,7 @@ export type GateState = {
   readonly zones: ReadonlyMap<Zone, ZoneGateEntry>;
 };
 
-export type GateDecisionReason = "first" | "changed" | "too_old" | "unchanged";
+export type GateDecisionReason = "first" | "changed" | "too_old" | "unchanged" | "alert_confirm";
 
 export type GateDecision = {
   readonly call: boolean;

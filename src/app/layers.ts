@@ -23,6 +23,7 @@ import { ClientApiEventsLive } from "../web/api/ClientApiEvents.ts";
 import { ClientFeedbackLive } from "../web/api/ClientFeedback.ts";
 import { FeedbackSinkLive, FeedbackSinkLogLive } from "../web/api/FeedbackSink.ts";
 import { AlertFramesLive } from "./AlertFrames.ts";
+import { AlertPhotoConfirmLive } from "./AlertPhotoConfirm.ts";
 import { AlertOutcomeServiceLive, AlertOutcomeServiceNoop } from "./AlertOutcomeService.ts";
 import { ReceptionStateServiceLive } from "./ReceptionStateService.ts";
 import { VisitNotifyGateLive } from "./VisitNotifyGate.ts";
@@ -92,6 +93,18 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     ),
     Layer.provideMerge(localClassifierLayer),
   );
+  const alertPhotoConfirmLayer = AlertPhotoConfirmLive.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        LabelStoreLive,
+        options.labelerLayer ?? GeminiLabelerLive,
+        makeOnnxPersonDetector(),
+        faceBlurStack,
+        localClassifierLayer,
+        ImageOpsLive,
+      ),
+    ),
+  );
   return Layer.mergeAll(
     ImageOpsLive,
     LabelStoreLive,
@@ -106,5 +119,6 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     ClientFeedbackLive,
     feedbackServices,
     ClientApiEventsLive,
+    alertPhotoConfirmLayer,
   ).pipe(Layer.provideMerge(shared));
 };
