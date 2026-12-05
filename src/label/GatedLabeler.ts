@@ -12,10 +12,8 @@ import {
   decidePersonFilter,
   type PersonBox,
   type PersonFilterResult,
-  personsInZone,
-  staffBoxPresent,
-  staffPersonsInZone,
   trimLlmCallTimes,
+  zonePersons,
 } from "../core/personFilter.ts";
 import { PERSON_FILTER_EMPTY_CONFIDENCE } from "../core/staffOccupancy.ts";
 import { emptyRateLimitState, type RateLimitState, tryTake } from "../core/rateLimit.ts";
@@ -125,7 +123,7 @@ export const makeGatedLabeler = () =>
       const maxCallsPerDay = settings.llmMaxCallsPerDay ?? 500;
       const minConfidence = settings.personMinConfidence ?? 0.5;
       const staffMinConfidence = settings.staffMinConfidence ?? 0.3;
-      const staffShape = zones.find((zone) => zone.zone === "staff")?.shape;
+      const staffZone = zones.find(({ zone }) => zone === "staff");
       const localOn = usesLocalForState(settings.localMode);
       const localMinConfidence = settings.localMinConfidence ?? 0.8;
 
@@ -189,25 +187,19 @@ export const makeGatedLabeler = () =>
         boxes: ReadonlyArray<PersonBox>,
         at: number,
       ): ReadonlyArray<GatedZoneLabel> =>
-        zones.map(({ zone, shape }) => {
-          const persons =
-            zone === "staff"
-              ? staffPersonsInZone(boxes, shape, staffMinConfidence)
-              : personsInZone(boxes, shape, minConfidence);
-          const confidence = zone === "staff" && persons < 1 ? PERSON_FILTER_EMPTY_CONFIDENCE : 1;
+        zones.map((named) => {
+          const persons = zonePersons(named, boxes, minConfidence, staffMinConfidence);
           return {
-            zone,
+            zone: named.zone,
             persons,
-            confidence,
+            // A detector miss in the staff zone is not an authoritative empty observation.
+            confidence: named.zone === "staff" && persons < 1 ? PERSON_FILTER_EMPTY_CONFIDENCE : 1,
             model: detector.modelName,
             at,
             reused: false,
             source: "person_filter",
           };
         });
-
-      const staffBoxOnFrame = (boxes: ReadonlyArray<PersonBox>): boolean =>
-        staffBoxPresent(boxes, staffShape, staffMinConfidence);
 
       const reusedOutcome = (
         labels: ReadonlyArray<GatedZoneLabel>,
@@ -252,17 +244,16 @@ export const makeGatedLabeler = () =>
                 labelerStatus: "ok" as const,
               }));
 
+            const staffBoxPresent =
+              filtered !== undefined &&
+              staffZone !== undefined &&
+              zonePersons(staffZone, filtered.boxes, minConfidence, staffMinConfidence) > 0;
             const attachStaffBox = (outcome: GatedLabelOutcome): GatedLabelOutcome =>
-              filtered === undefined
-                ? outcome
-                : { ...outcome, staffBoxPresent: staffBoxOnFrame(filtered.boxes) };
+              filtered === undefined ? outcome : { ...outcome, staffBoxPresent };
 
             const detectorOutcome = (boxes: ReadonlyArray<PersonBox>) => {
               const labels = detectorLabels(boxes, crops[0]?.at ?? now);
-              const present = staffBoxOnFrame(boxes);
-              return storeLabels(labels).pipe(
-                Effect.as({ labels, gate, filter, staffBoxPresent: present }),
-              );
+              return storeLabels(labels).pipe(Effect.as({ labels, gate, filter, staffBoxPresent }));
             };
 
             // A still scene: fresh detector labels, or the last labels again without the detector.

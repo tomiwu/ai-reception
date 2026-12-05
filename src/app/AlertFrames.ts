@@ -13,16 +13,15 @@ type State = {
   readonly alertPhoto: Option.Option<Frame>;
 };
 
-// A photo for the first alert: a fresh guest-present label and no person in the staff zone.
-// Without a staff zone, the labels have no staff label.
+// A photo for the first alert: a fresh guest-present label while the reception state has no staff.
 export const qualifiesAlertPhoto = (
   labels: ReadonlyArray<GatedZoneLabel>,
   minConfidence: number,
-  staffEmpty = true,
+  staffPresent: boolean,
 ): boolean => {
   const guest = labels.find((item) => item.zone === "guest");
   return (
-    staffEmpty &&
+    !staffPresent &&
     guest !== undefined &&
     !guest.reused &&
     guest.confidence >= minConfidence &&

@@ -47,7 +47,8 @@ export const personsInZone = (
       box.confidence >= minConfidence && pointInZone(shape, box.x + box.w / 2, box.y + box.h / 2),
   ).length;
 
-// The staff zone uses overlap and a separate confidence threshold.
+// A seated receptionist often gets a low score or a box that is only partly in the staff zone.
+// Thus the staff zone has its own threshold, and a box counts when it overlaps the zone.
 export const staffPersonsInZone = (
   boxes: ReadonlyArray<PersonBox>,
   shape: ZoneShape,
@@ -55,22 +56,15 @@ export const staffPersonsInZone = (
 ): number =>
   boxes.filter((box) => box.confidence >= staffMinConfidence && boxOverlapsZone(shape, box)).length;
 
-export const staffBoxPresent = (
-  boxes: ReadonlyArray<PersonBox>,
-  staffShape: ZoneShape | undefined,
-  staffMinConfidence: number,
-): boolean =>
-  staffShape === undefined ? false : staffPersonsInZone(boxes, staffShape, staffMinConfidence) > 0;
-
-const zoneHasPerson = (
-  zone: NamedZoneShape,
+export const zonePersons = (
+  { zone, shape }: NamedZoneShape,
   boxes: ReadonlyArray<PersonBox>,
   minConfidence: number,
   staffMinConfidence: number,
-): boolean =>
-  zone.zone === "staff"
-    ? staffPersonsInZone(boxes, zone.shape, staffMinConfidence) > 0
-    : personsInZone(boxes, zone.shape, minConfidence) > 0;
+): number =>
+  zone === "staff"
+    ? staffPersonsInZone(boxes, shape, staffMinConfidence)
+    : personsInZone(boxes, shape, minConfidence);
 
 export const trimLlmCallTimes = (
   llmCallTimes: ReadonlyArray<number>,
@@ -82,8 +76,8 @@ export const decidePersonFilter = (input: PersonFilterInput): PersonFilterResult
     return result("reuse");
   }
   const occupied = input.zones
-    .filter((zone) =>
-      zoneHasPerson(zone, input.boxes, input.minConfidence, input.staffMinConfidence),
+    .filter(
+      (zone) => zonePersons(zone, input.boxes, input.minConfidence, input.staffMinConfidence) > 0,
     )
     .map((zone) => zone.zone);
   // The wait alert needs guest labels, so the daily cap does not stop a guest-zone call.

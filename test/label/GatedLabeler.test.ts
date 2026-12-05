@@ -2,14 +2,15 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Fiber, Layer, Logger, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import { PERSON_FILTER_EMPTY_CONFIDENCE } from "../../src/core/staffOccupancy.ts";
 import type { ZoneCrop } from "../../src/frames/ImageOps.ts";
+import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
 import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
 import { Labeler, LabelerBadResponse, type ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
 import { LocalClassifierError, LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { LocalClassifierTest } from "../../src/label/LocalClassifierTest.ts";
 import { PersonDetectorError } from "../../src/label/PersonDetector.ts";
-import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
 import {
   type PersonDetectorScriptEntry,
   PersonDetectorTest,
@@ -573,6 +574,43 @@ describe("GatedLabeler", () => {
             staffZone: { _tag: "Rect", x: 0, y: 0, w: 0.25, h: 0.25 },
           }),
           [[], [{ x: 0.05, y: 0.05, w: 0.1, h: 0.1, confidence: 0.9 }]],
+        ),
+      ),
+    ),
+  );
+
+  it.effect("marks a low-score overlapping staff box and a non-authoritative staff miss", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const frame = (at: number) =>
+        labeler.label(
+          labelInput([crop("guest", thumb(at / 1000), at), crop("staff", thumb(at / 1000), at)]),
+        );
+      yield* frame(0);
+      yield* TestClock.adjust(120_000);
+      const seen = yield* frame(120_000);
+      expect(seen.filter?.decision).toBe("skip_empty");
+      expect(seen.staffBoxPresent).toBe(true);
+      expect(seen.labels.find((label) => label.zone === "staff")?.persons).toBe(1);
+
+      yield* TestClock.adjust(2_000);
+      const missed = yield* frame(122_000);
+      expect(missed.staffBoxPresent).toBe(false);
+      expect(missed.labels.map((label) => [label.zone, label.persons, label.confidence])).toEqual([
+        ["guest", 0, 1],
+        ["staff", 0, PERSON_FILTER_EMPTY_CONFIDENCE],
+      ]);
+    }).pipe(
+      Effect.provide(
+        testLayer(
+          [guestLabels(0)],
+          baseSettings({
+            personFilter: "on",
+            llmMaxCallsPerDay: 1,
+            staffZone: { _tag: "Rect", x: 0, y: 0, w: 0.25, h: 0.25 },
+          }),
+          // The box centre is outside the staff zone, and the score is below the guest threshold.
+          [[], [{ x: 0.2, y: 0.05, w: 0.2, h: 0.1, confidence: 0.35 }], []],
         ),
       ),
     ),

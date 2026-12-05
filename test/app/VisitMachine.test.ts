@@ -507,9 +507,8 @@ const staffArrivesDuringWait = (hasStaffZone: boolean) =>
           occupancy: { occupiedFrames: 2, emptyFrames: 2, minConfidence: 0.5 },
           staff: {
             minConfidence: 0.5,
-            occupiedFrames: 2,
-            staffEmptyFrames: 4,
-            staffMemoryMs: 45_000,
+            emptyFrames: 4,
+            memoryMs: 45_000,
           },
           hasStaffZone,
         }),

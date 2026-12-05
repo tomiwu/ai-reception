@@ -26,12 +26,12 @@ const tinyJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
 describe("qualifiesAlertPhoto", () => {
   it("needs a fresh confident guest label and an empty staff zone", () => {
     const guest = zoneLabel("guest", 1, false);
-    expect(qualifiesAlertPhoto([guest, zoneLabel("staff", 0, false)], 0.5)).toBe(true);
-    expect(qualifiesAlertPhoto([guest], 0.5)).toBe(true);
-    expect(qualifiesAlertPhoto([zoneLabel("guest", 1, true)], 0.5)).toBe(false);
-    expect(qualifiesAlertPhoto([zoneLabel("guest", 0, false)], 0.5)).toBe(false);
-    expect(qualifiesAlertPhoto([guest], 0.95)).toBe(false);
-    expect(qualifiesAlertPhoto([guest, zoneLabel("staff", 1, false)], 0.5, false)).toBe(false);
+    expect(qualifiesAlertPhoto([guest, zoneLabel("staff", 0, false)], 0.5, false)).toBe(true);
+    expect(qualifiesAlertPhoto([guest], 0.5, false)).toBe(true);
+    expect(qualifiesAlertPhoto([zoneLabel("guest", 1, true)], 0.5, false)).toBe(false);
+    expect(qualifiesAlertPhoto([zoneLabel("guest", 0, false)], 0.5, false)).toBe(false);
+    expect(qualifiesAlertPhoto([guest], 0.95, false)).toBe(false);
+    expect(qualifiesAlertPhoto([guest, zoneLabel("staff", 0, false)], 0.5, true)).toBe(false);
   });
 });
 

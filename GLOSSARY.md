@@ -18,7 +18,7 @@
 | Zone label | The result for one zone crop: `persons` (0 or more), `confidence` (0 to 1), model, time. |
 | Motion gate | A pure check: did the zone crop change since its last label? If not, the service keeps the last label and makes no LLM call. |
 | Rate limit | The maximum number of LLM calls per minute (`LLM_MAX_CALLS_PER_MINUTE`). |
-| Occupancy | Is a zone occupied now? Comes from zone labels with a debounce (`OCCUPIED_FRAMES`, `EMPTY_FRAMES`). |
+| Occupancy | Is a zone occupied now? Comes from zone labels with a debounce (`OCCUPIED_FRAMES`, `EMPTY_FRAMES`). The staff zone uses sticky rules: one staff sighting marks staff, and only an LLM staff=0 label or `STAFF_EMPTY_FRAMES` frames without a sighting clear it. `STAFF_MEMORY_SECONDS` keeps staff after the last sighting. |
 | Debounce | A zone changes its occupancy only after the same label for a number of frames in a row. One wrong label does not change the state. |
 | Label store | A local folder (`AI_RECEPTION_DATA_DIR`) with every frame, its zone crops, the LLM labels and the human labels. It is the training set for the local classifier. Never in the repo. |
 | Human label | A label that Tomasz gives in the review: `correct`, or `wrong` with the right number of persons. It overrides the LLM label. |

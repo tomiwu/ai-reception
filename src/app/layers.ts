@@ -39,9 +39,8 @@ const ReceptionStateLive = Layer.unwrap(
       },
       staff: {
         minConfidence: settings.minConfidence ?? 0.5,
-        occupiedFrames: settings.occupiedFrames ?? 2,
-        staffEmptyFrames: settings.staffEmptyFrames ?? 4,
-        staffMemoryMs: (settings.staffMemorySeconds ?? 45) * 1_000,
+        emptyFrames: settings.staffEmptyFrames ?? 4,
+        memoryMs: (settings.staffMemorySeconds ?? 45) * 1_000,
       },
       hasStaffZone: settings.staffZone !== undefined,
     }),

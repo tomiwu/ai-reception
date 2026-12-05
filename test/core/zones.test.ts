@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   boundingBox,
+  boxOverlapsZone,
   encodeZoneShape,
   parseZoneShape,
   pointInZone,
@@ -237,5 +238,30 @@ describe("polygonMask", () => {
       const value = mask[check.row * box.width + check.col];
       expect(value === 1).toBe(check.inside);
     }
+  });
+});
+
+describe("boxOverlapsZone", () => {
+  const rect: ZoneShape = { _tag: "Rect", x: 0.2, y: 0.2, w: 0.5, h: 0.5 };
+  // A thin band across the image. Its corners are far from the boxes.
+  const band: ZoneShape = {
+    _tag: "Polygon",
+    points: [
+      { x: 0, y: 0.4 },
+      { x: 1, y: 0.4 },
+      { x: 1, y: 0.5 },
+      { x: 0, y: 0.5 },
+    ],
+  };
+
+  it.each([
+    { shape: rect, box: { x: 0.6, y: 0.6, w: 0.3, h: 0.3 }, overlaps: true, label: "rect corner" },
+    { shape: rect, box: { x: 0.7, y: 0.3, w: 0.1, h: 0.1 }, overlaps: false, label: "rect touch" },
+    { shape: band, box: { x: 0.4, y: 0.42, w: 0.1, h: 0.05 }, overlaps: true, label: "in band" },
+    // No box corner, box centre or polygon corner is in the other shape. Only the edges cross.
+    { shape: band, box: { x: 0.4, y: 0.3, w: 0.1, h: 0.7 }, overlaps: true, label: "edges cross" },
+    { shape: band, box: { x: 0.4, y: 0.6, w: 0.1, h: 0.3 }, overlaps: false, label: "below band" },
+  ])("$label", ({ shape, box, overlaps }) => {
+    expect(boxOverlapsZone(shape, box)).toBe(overlaps);
   });
 });

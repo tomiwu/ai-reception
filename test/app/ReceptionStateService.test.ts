@@ -20,9 +20,8 @@ const label = (zone: Zone, persons: number, at: number, confidence = 0.9): ZoneL
 
 const defaultStaff = {
   minConfidence: 0.5,
-  occupiedFrames: 2,
-  staffEmptyFrames: 4,
-  staffMemoryMs: 45_000,
+  emptyFrames: 4,
+  memoryMs: 45_000,
 } as const;
 
 const layer = (hasStaffZone: boolean) =>
@@ -100,7 +99,8 @@ describe("ReceptionStateService", () => {
           yield* service.observe([label("guest", guest, now), label("staff", staff, now)]);
         });
 
-      yield* frame(1, 1);
+      // A staff=1 label marks staff at once. The guest needs two frames.
+      yield* frame(1, 0);
       yield* frame(1, 1);
       const guest = yield* Queue.take(queue);
       const staff = yield* Queue.take(queue);
@@ -137,6 +137,32 @@ describe("ReceptionStateService", () => {
       yield* service.observe([label("guest", 0, 5000), label("staff", 0, 5000)]);
       yield* service.observe([label("guest", 0, 6000), label("staff", 0, 6000)]);
       expect((yield* service.current).guestWaitStart).toBeUndefined();
+    }).pipe(Effect.provide(layer(true))),
+  );
+
+  it.effect("streams staff empty when the staff memory ends", () =>
+    Effect.gen(function* () {
+      const service = yield* ReceptionStateService;
+      const { queue, fiber } = yield* collect<ZoneOccupancySnapshot>(service.occupancy);
+      const miss = (at: number) =>
+        service.observe([
+          label("guest", 0, at),
+          { ...label("staff", 0, at, 0.2), source: "person_filter" },
+        ]);
+      yield* service.observe([label("guest", 0, 0), label("staff", 1, 0)], {
+        staffBoxPresent: true,
+      });
+      assert.deepStrictEqual(yield* Queue.take(queue), { guest: false, staff: true, at: 0 });
+      for (const at of [2000, 4000, 6000, 8000, 44_000]) {
+        yield* miss(at);
+      }
+      assert.strictEqual(yield* Queue.size(queue), 0);
+      expect((yield* service.current).staff).toBe(true);
+
+      yield* miss(46_000);
+      assert.deepStrictEqual(yield* Queue.take(queue), { guest: false, staff: false, at: 46_000 });
+      expect((yield* service.current).state).toBe("EMPTY");
+      yield* Fiber.interrupt(fiber);
     }).pipe(Effect.provide(layer(true))),
   );
 
