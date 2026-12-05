@@ -222,11 +222,22 @@ export const makeGatedLabeler = () =>
 
             const motion = decide(state.gate, crops, now, gateSettings);
             const gate = { reason: motion.reason };
+            const llmCallTimes = trimLlmCallTimes(state.llmCallTimes, now);
             if (fresh !== undefined && !motion.call) {
+              const filtered = yield* runFilter(input.frameJpeg, motion.reason, llmCallTimes, now);
+              if (filtered !== undefined) {
+                const labels = detectorLabels(filtered.boxes, crops[0]?.at ?? now);
+                yield* Ref.update(stateRef, (current) => ({
+                  ...current,
+                  gate: remember(current.gate, crops, now),
+                  last: { labels, at: now },
+                  labelerStatus: "ok" as const,
+                }));
+                return { labels, gate, filter: filtered.result };
+              }
               return reusedOutcome(fresh, gate);
             }
 
-            const llmCallTimes = trimLlmCallTimes(state.llmCallTimes, now);
             const filtered = yield* runFilter(input.frameJpeg, motion.reason, llmCallTimes, now);
             const filter = filtered?.result;
 

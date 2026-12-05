@@ -99,11 +99,18 @@ const updatesLayer = (
 const receptionLayer = (
   activeVisit: Ref.Ref<Option.Option<string>>,
   client: TelegramClientService,
-) => Layer.mergeAll(NotifierTestLive, VisitNotifyGateLive, updatesLayer(activeVisit, client));
+) =>
+  Layer.mergeAll(
+    NotifierTestLive,
+    VisitNotifyGateLive,
+    updatesLayer(activeVisit, client),
+    Layer.succeed(SettingsConfig, chatSettings),
+  );
 
 const blockingClient = (): TelegramClientService => ({
   sendMessage: () => Effect.succeed({ messageId: 1 }),
   sendPhoto: () => Effect.succeed({ messageId: 1 }),
+  sendReply: () => Effect.void,
   editMessageText: () => Effect.void,
   editMessageCaption: () => Effect.void,
   editMessageReplyMarkup: () => Effect.void,
@@ -117,6 +124,7 @@ const queuedClient = (
 ): TelegramClientService => ({
   sendMessage: () => Effect.succeed({ messageId: 1 }),
   sendPhoto: () => Effect.succeed({ messageId: 1 }),
+  sendReply: () => Effect.void,
   editMessageText: () => Effect.void,
   editMessageCaption: () => Effect.void,
   editMessageReplyMarkup: () => Effect.void,
@@ -165,6 +173,7 @@ describe("reception", () => {
             NotifierTestLive,
             VisitNotifyGateLive,
             updatesLayer(activeVisit, blockingClient(), review),
+            Layer.succeed(SettingsConfig, chatSettings),
           ),
         ),
         Effect.forkDetach,
@@ -359,7 +368,7 @@ describe("reception", () => {
 
           yield* TestClock.adjust(30_000);
           calls = yield* recorder.calls;
-          const left = calls.find((call) => call._tag === "edit" && call.kind._tag === "GuestLeft");
+          const left = calls.find((call) => call._tag === "sendEventReply");
           assert(left !== undefined);
           assert.deepStrictEqual(reminderSeconds(calls), [60]);
 
@@ -425,6 +434,7 @@ describe("reception", () => {
               VisitNotifyGateLive,
               ReviewNoop,
               Layer.succeed(ActiveVisit, activeVisit),
+              Layer.succeed(SettingsConfig, multiChatSettings),
               UpdatesLive.pipe(
                 Layer.provide(Layer.succeed(TelegramClient, queuedClient(batches, answers))),
                 Layer.provide(Layer.succeed(SettingsConfig, multiChatSettings)),
@@ -456,7 +466,7 @@ describe("reception", () => {
         yield* TestClock.adjust(60_000);
         const calls = yield* recorder.calls;
         assert.deepStrictEqual(reminderSeconds(calls), []);
-        const left = calls.find((call) => call._tag === "edit" && call.kind._tag === "GuestLeft");
+        const left = calls.find((call) => call._tag === "sendEventReply");
         assert(left !== undefined);
         return fiber;
       }).pipe(Effect.provide(receptionLayer(activeVisit, blockingClient())));
@@ -496,6 +506,11 @@ describe("reception", () => {
                 { _tag: "sendReminder", visit, reminderIndex, waitedSeconds } as const,
               ]);
             }),
+          sendEventReply: (visit, text) =>
+            Ref.update(calls, (items) => [
+              ...items,
+              { _tag: "sendEventReply", visit, text } as const,
+            ]).pipe(Effect.asVoid),
           edit: (visit, kind) =>
             Ref.update(calls, (items) => [...items, { _tag: "edit", visit, kind } as const]).pipe(
               Effect.asVoid,
@@ -520,7 +535,7 @@ describe("reception", () => {
 
           yield* TestClock.adjust(90_000);
           seen = yield* Ref.get(calls);
-          const left = seen.find((call) => call._tag === "edit" && call.kind._tag === "GuestLeft");
+          const left = seen.find((call) => call._tag === "sendEventReply");
           assert(left !== undefined);
           return fiber;
         }).pipe(
@@ -529,6 +544,7 @@ describe("reception", () => {
               Layer.succeed(Notifier, flaky),
               VisitNotifyGateLive,
               updatesLayer(activeVisit, blockingClient()),
+              Layer.succeed(SettingsConfig, chatSettings),
             ),
           ),
           Effect.provide(
@@ -560,6 +576,7 @@ describe("reception", () => {
           Deferred.await(releaseWait).pipe(Effect.andThen(record({ _tag: "sendWait", visit }))),
         sendReminder: (visit, reminderIndex, waitedSeconds) =>
           record({ _tag: "sendReminder", visit, reminderIndex, waitedSeconds }),
+        sendEventReply: (visit, text) => record({ _tag: "sendEventReply", visit, text }),
         edit: (visit, kind) => record({ _tag: "edit", visit, kind }),
       };
 
@@ -573,6 +590,7 @@ describe("reception", () => {
             Layer.succeed(Notifier, notifier),
             VisitNotifyGateLive,
             updatesLayer(activeVisit, blockingClient()),
+            Layer.succeed(SettingsConfig, chatSettings),
           ),
         ),
         Effect.forkDetach,
@@ -596,7 +614,7 @@ describe("reception", () => {
       yield* TestClock.adjust(20_000);
       seen = yield* Ref.get(calls);
       assert.deepStrictEqual(reminderSeconds(seen), []);
-      const left = seen.find((call) => call._tag === "edit" && call.kind._tag === "GuestLeft");
+      const left = seen.find((call) => call._tag === "sendEventReply");
       assert(left !== undefined);
       yield* Fiber.interrupt(fiber);
     }),

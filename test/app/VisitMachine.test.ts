@@ -113,9 +113,11 @@ describe("VisitMachine", () => {
         yield* Fiber.interrupt(machine);
 
         assert.deepStrictEqual(leftEdit, {
-          _tag: "EditMessage",
+          _tag: "SendEventReply",
           visitId: "visit-10000",
-          kind: "left",
+          kind: "guest_left",
+          atMillis: 35_000,
+          waitedSeconds: 25,
         });
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
@@ -246,9 +248,11 @@ describe("VisitMachine", () => {
         const waits = commands.filter((command) => command._tag === "SendWaitMessage");
         assert.strictEqual(waits.length, 1);
         assert.deepStrictEqual(commands[commands.length - 1], {
-          _tag: "EditMessage",
+          _tag: "SendEventReply",
           visitId: "visit-10000",
-          kind: "left",
+          kind: "guest_left",
+          atMillis: 50_000,
+          waitedSeconds: 40,
         });
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
@@ -277,10 +281,11 @@ describe("VisitMachine", () => {
         yield* Fiber.interrupt(machine);
 
         assert.deepStrictEqual(serving, {
-          _tag: "EditMessage",
+          _tag: "SendEventReply",
           visitId: "visit-10000",
-          kind: "serving",
-          waitedSeconds: 10_000,
+          kind: "staff_came",
+          atMillis: 20_000,
+          waitedSeconds: 10,
         });
         assert.strictEqual(Option.isNone(pending), true);
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
@@ -506,7 +511,11 @@ const staffArrivesDuringWait = (hasStaffZone: boolean) =>
   );
 
 const commandName = (command: Command): string =>
-  command._tag === "EditMessage" ? command.kind : command._tag;
+  command._tag === "EditMessage"
+    ? command.kind
+    : command._tag === "SendEventReply"
+      ? command.kind
+      : command._tag;
 
 describe("VisitMachine with ReceptionStateService", () => {
   it.effect(
@@ -514,7 +523,7 @@ describe("VisitMachine with ReceptionStateService", () => {
     () =>
       Effect.gen(function* () {
         const commands = yield* staffArrivesDuringWait(true);
-        assert.deepStrictEqual(commands.map(commandName), ["SendWaitMessage", "serving"]);
+        assert.deepStrictEqual(commands.map(commandName), ["SendWaitMessage", "staff_came"]);
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
 

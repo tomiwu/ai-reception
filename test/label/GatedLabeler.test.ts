@@ -500,7 +500,7 @@ describe("GatedLabeler", () => {
           confidence: 1,
           model: "yolox-nano-onnx",
           at: 0,
-          reused: true,
+          reused: false,
           source: "person_filter",
         },
       ]);
@@ -732,7 +732,7 @@ describe("GatedLabeler", () => {
       expect(skipped.labels[0]?.persons).toBe(0);
       yield* TestClock.adjust(2_000);
       const reused = yield* labeler.label(labelInput([crop("guest", thumb(70), 122_000)]));
-      expect(reused.labels[0]?.reused).toBe(true);
+      expect(reused.labels[0]?.reused).toBe(false);
       expect(reused.labels[0]?.source).toBe("person_filter");
       expect(reused.chosen).toBeUndefined();
       expect(yield* recorder.callCount).toBe(1);

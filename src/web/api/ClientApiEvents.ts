@@ -26,10 +26,13 @@ type AlertRecord = {
 
 const endReasons = {
   coming: "acknowledged",
-  serving: "served",
-  left: "left",
   false_alarm: "dismissed",
   camera_unavailable: undefined,
+} as const;
+
+const eventReplyEnd = {
+  staff_came: "served",
+  guest_left: "left",
 } as const;
 
 const iso = (millis: number): string => new Date(millis).toISOString();
@@ -148,6 +151,11 @@ export const ClientApiEventsLive: Layer.Layer<
               const by = command.kind === "coming" ? (command.by ?? null) : null;
               yield* endAlert(command.visitId, reason, by, now);
             }
+            return;
+          }
+          case "SendEventReply": {
+            const reason = eventReplyEnd[command.kind];
+            yield* endAlert(command.visitId, reason, null, command.atMillis);
           }
         }
       });

@@ -35,15 +35,25 @@ export const editMessageText = (kind: NotifierEditKind, timeZone: string): strin
   switch (kind._tag) {
     case "Coming":
       return `Coming: ${kind.name} (${formatClockTime(kind.atMillis, timeZone)}).`;
-    case "GuestLeft":
-      return `Guest left (waited ${formatWaitedDuration(kind.waitedSeconds)}).`;
-    case "Serving":
-      return `Serving (waited ${formatWaitedDuration(kind.waitedSeconds)}).`;
     case "CameraUnavailable":
       return "Camera not available.";
     case "FalseAlarm":
       return "Marked as false alarm.";
   }
 };
+
+export const staffCameReplyText = (
+  atMillis: number,
+  waitedSeconds: number,
+  timeZone: string,
+): string =>
+  `Receptionist came at ${formatClockTime(atMillis, timeZone)}, guest waited ${waitedSeconds} s.`;
+
+export const guestLeftReplyText = (
+  atMillis: number,
+  waitedSeconds: number,
+  timeZone: string,
+): string =>
+  `Guest left at ${formatClockTime(atMillis, timeZone)} after ${waitedSeconds} s, nobody came.`;
 
 export const ackCallbackData = (visitId: string): string => `ack:${visitId}`;

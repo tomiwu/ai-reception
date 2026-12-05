@@ -160,6 +160,11 @@ export type SendMessageInput = {
   readonly replyMarkup?: Schema.Schema.Type<typeof InlineKeyboardMarkupSchema>;
 } & AudienceField;
 
+export type SendReplyInput = {
+  readonly messageId: number;
+  readonly text: string;
+} & AudienceField;
+
 export type SendPhotoInput = {
   readonly caption: string;
   readonly jpeg: Uint8Array;
@@ -253,6 +258,7 @@ export interface TelegramClientService {
   readonly sendPhoto: (
     input: SendPhotoInput,
   ) => Effect.Effect<{ readonly messageId: number }, TelegramError>;
+  readonly sendReply: (input: SendReplyInput) => Effect.Effect<void, TelegramError>;
   readonly editMessageText: (input: EditMessageTextInput) => Effect.Effect<void, TelegramError>;
   readonly editMessageCaption: (
     input: EditMessageCaptionInput,
@@ -504,6 +510,19 @@ const makeTelegramClient = (
                 },
               ),
             ),
+            Schema.decodeUnknownEffect(MessageSchema),
+          ),
+        ),
+
+      sendReply: (input) =>
+        editInAllChats(input, (target) =>
+          callMethod(
+            "sendMessage",
+            {
+              chat_id: target.chatId,
+              text: input.text,
+              reply_to_message_id: target.messageId,
+            },
             Schema.decodeUnknownEffect(MessageSchema),
           ),
         ),

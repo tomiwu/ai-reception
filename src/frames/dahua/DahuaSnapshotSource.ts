@@ -134,9 +134,10 @@ export const makeDahuaSnapshotSource = (fetchImpl: FetchLike = (url, init) => fe
           cnonce: randomCnonce(randomBytes),
         });
 
+      const frameAt = Effect.clockWith((clock) => clock.currentTimeMillis);
+
       const capture = (): Effect.Effect<Frame, FrameSourceError> =>
         Effect.gen(function* () {
-          const at = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
           const cached = yield* Ref.get(sessionRef);
           let challengeResponse: SnapshotResponse;
           let sentAuth = false;
@@ -149,6 +150,7 @@ export const makeDahuaSnapshotSource = (fetchImpl: FetchLike = (url, init) => fe
                 sessionRef,
                 Option.some({ challenge: session.challenge, nc: session.nc + 1 }),
               );
+              const at = yield* frameAt;
               return yield* toFrame(response, at);
             }
             yield* Ref.set(sessionRef, Option.none());
@@ -157,6 +159,7 @@ export const makeDahuaSnapshotSource = (fetchImpl: FetchLike = (url, init) => fe
           } else {
             challengeResponse = yield* request();
             if (challengeResponse.status !== 401) {
+              const at = yield* frameAt;
               return yield* toFrame(challengeResponse, at);
             }
           }
@@ -167,6 +170,7 @@ export const makeDahuaSnapshotSource = (fetchImpl: FetchLike = (url, init) => fe
             return yield* Effect.fail(new Unauthorized({}));
           }
           yield* Ref.set(sessionRef, Option.some({ challenge, nc: 2 }));
+          const at = yield* frameAt;
           return yield* toFrame(retried, at);
         });
 

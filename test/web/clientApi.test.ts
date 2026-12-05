@@ -87,6 +87,7 @@ const baseSettings: Settings = {
 const telegramSilent: TelegramClientService = {
   sendMessage: () => Effect.succeed({ messageId: 1 }),
   sendPhoto: () => Effect.succeed({ messageId: 1 }),
+  sendReply: () => Effect.void,
   editMessageText: () => Effect.void,
   editMessageCaption: () => Effect.void,
   editMessageReplyMarkup: () => Effect.void,

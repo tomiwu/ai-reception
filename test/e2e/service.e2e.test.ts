@@ -132,13 +132,14 @@ describe("service e2e", () => {
 
           dahua.setJpeg(emptyFrame);
           yield* waitUntil(() =>
-            texts("editMessageText").some((text) => /^Guest left/.test(String(text))),
+            texts("sendMessage").some((text) => /^Guest left at/.test(String(text))),
           );
           assert.strictEqual(yield* recorder.callCount, 2);
-          assert.strictEqual(bodies("sendMessage").length, 2);
-          const edits = bodies("editMessageText");
-          // The wait message has id 1. Each edit changes it, not the reminder.
-          assert.isTrue(edits.every((edit) => edit.message_id === 1));
+          assert.strictEqual(bodies("sendMessage").length, 3);
+          const guestLeft = bodies("sendMessage").find((body) =>
+            /^Guest left at/.test(String(body.text)),
+          );
+          assert.strictEqual(guestLeft?.reply_to_message_id, 1);
         });
 
         // The service runs until the checks end or fail.

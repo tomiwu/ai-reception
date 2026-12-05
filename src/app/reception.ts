@@ -1,4 +1,6 @@
 import { Clock, Effect, Option, Queue, Ref, Stream } from "effect";
+import { SettingsConfig } from "../config/Config.ts";
+import type { Frame } from "../frames/FrameSource.ts";
 import {
   acceptsReminder,
   type Command,
@@ -10,10 +12,12 @@ import { Notifier } from "../notify/Notifier.ts";
 import { Review } from "../notify/Review.ts";
 import type { TelegramError } from "../notify/TelegramClient.ts";
 import { ActiveVisit, type ButtonTap, Updates } from "../notify/Updates.ts";
+import { guestLeftReplyText, staffCameReplyText } from "../notify/messages.ts";
 import type { NotifierEditKind } from "../notify/Visit.ts";
 import { ClientApiEvents } from "../web/api/ClientApiEvents.ts";
 import { ClientFeedback } from "../web/api/ClientFeedback.ts";
 import { FeedbackSink } from "../web/api/FeedbackSink.ts";
+import { AlertFrames } from "./AlertFrames.ts";
 import { AlertOutcomeService } from "./AlertOutcomeService.ts";
 import {
   type AcknowledgeEvent,
@@ -46,6 +50,8 @@ const handleCommand = (
   waitMs: number,
   clientApi: ClientApiEvents["Service"] | undefined,
   outcome: AlertOutcomeService["Service"] | undefined,
+  alertFrames: AlertFrames["Service"] | undefined,
+  timeZone: string,
 ) =>
   Effect.gen(function* () {
     const notifier = yield* Notifier;
@@ -63,12 +69,23 @@ const handleCommand = (
         return;
       }
     }
-    // After the reminder check. Thus the bar app gets no reminder that Telegram does not get.
-    if (clientApi !== undefined) {
-      yield* clientApi.onCommand(command, now);
-    }
-
     if (command._tag === "SendWaitMessage") {
+      let alertPhoto: Frame | undefined;
+      if (alertFrames !== undefined) {
+        const photo = yield* alertFrames.takeAlertPhoto();
+        if (Option.isNone(photo)) {
+          yield* Ref.set(notifyGate, {
+            _tag: "Present",
+            waitingSince: command.startedAt - waitMs,
+          });
+          yield* Effect.logInfo({
+            event: "alert_skipped_no_photo_frame",
+            visitId: command.visitId,
+          });
+          return;
+        }
+        alertPhoto = photo.value;
+      }
       yield* Ref.update(startedAtRef, (items) =>
         new Map(items).set(command.visitId, command.startedAt),
       );
@@ -80,13 +97,28 @@ const handleCommand = (
       if (outcome !== undefined) {
         yield* outcome.start(command.visitId, waitSinceAt, command.startedAt);
       }
+      if (clientApi !== undefined) {
+        yield* clientApi.onCommand(command, now);
+      }
       yield* runNotify(
-        notifier.sendWait({
-          visitId: command.visitId,
-          startedAtMillis: command.startedAt,
-        }),
+        notifier.sendWait(
+          {
+            visitId: command.visitId,
+            startedAtMillis: command.startedAt,
+          },
+          alertPhoto,
+        ),
       );
+      if (alertFrames !== undefined) {
+        yield* alertFrames.clearAlertPhoto();
+        yield* alertFrames.markAlert(command.visitId, waitSinceAt, command.startedAt);
+      }
       return;
+    }
+
+    // After the reminder check. Thus the bar app gets no reminder that Telegram does not get.
+    if (clientApi !== undefined) {
+      yield* clientApi.onCommand(command, now);
     }
 
     const startedAtMillis = (yield* Ref.get(startedAtRef)).get(command.visitId);
@@ -102,37 +134,48 @@ const handleCommand = (
       return;
     }
 
-    const waitedSeconds = millisToSeconds(command.waitedSeconds ?? now - startedAtMillis);
+    if (command._tag === "SendEventReply") {
+      const text =
+        command.kind === "staff_came"
+          ? staffCameReplyText(command.atMillis, command.waitedSeconds, timeZone)
+          : guestLeftReplyText(command.atMillis, command.waitedSeconds, timeZone);
+      yield* runNotify(notifier.sendEventReply(visit, text));
+      if (command.kind === "guest_left") {
+        yield* Ref.set(activeVisit, Option.none());
+        yield* Ref.update(startedAtRef, (items) => {
+          const next = new Map(items);
+          next.delete(command.visitId);
+          return next;
+        });
+      }
+      return;
+    }
+
     const editKind: NotifierEditKind =
       command.kind === "coming"
         ? { _tag: "Coming", name: command.by ?? "Staff", atMillis: now }
         : command.kind === "false_alarm"
           ? { _tag: "FalseAlarm" }
-          : command.kind === "serving"
-            ? { _tag: "Serving", waitedSeconds }
-            : command.kind === "camera_unavailable"
-              ? { _tag: "CameraUnavailable" }
-              : { _tag: "GuestLeft", waitedSeconds };
+          : { _tag: "CameraUnavailable" };
     yield* runNotify(notifier.edit(visit, editKind));
-    if (command.kind === "left") {
-      yield* Ref.set(activeVisit, Option.none());
-      yield* Ref.update(startedAtRef, (items) => {
-        const next = new Map(items);
-        next.delete(command.visitId);
-        return next;
-      });
-    }
   });
 
 export const runReception = (
   options: ReceptionOptions,
-): Effect.Effect<void, never, ActiveVisit | Notifier | Review | Updates | VisitNotifyGate> =>
+): Effect.Effect<
+  void,
+  never,
+  ActiveVisit | Notifier | Review | Updates | VisitNotifyGate | SettingsConfig
+> =>
   Effect.gen(function* () {
     const commandQueue = yield* Queue.bounded<Command>(64);
     const updates = yield* Updates;
     const activeVisit = yield* ActiveVisit;
     const notifyGate = yield* VisitNotifyGate;
     const startedAtRef = yield* Ref.make(new Map<string, number>());
+    const config = yield* SettingsConfig;
+    const timeZone = config.tz ?? "Europe/Warsaw";
+    const alertFrames = Option.getOrUndefined(yield* Effect.serviceOption(AlertFrames));
     // The client API and the feedback services are optional. Tests of the visit flow run without them.
     const clientApi = Option.getOrUndefined(yield* Effect.serviceOption(ClientApiEvents));
     const barFeedback = Option.getOrUndefined(yield* Effect.serviceOption(ClientFeedback));
@@ -178,6 +221,8 @@ export const runReception = (
           options.settings.waitMs,
           clientApi,
           outcome,
+          alertFrames,
+          timeZone,
         ),
       ),
       Effect.forkChild,

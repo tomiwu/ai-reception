@@ -11,6 +11,8 @@ import { type ReceptionState, receptionStateOf } from "../core/receptionState.ts
 import type { Zone } from "../core/zones.ts";
 import type { ZoneLabel } from "../label/Labeler.ts";
 
+export type ObservedZoneLabel = ZoneLabel & { readonly reused?: boolean };
+
 const RING_SIZE = 50;
 
 export type ZoneChangeEvent = {
@@ -44,7 +46,7 @@ export interface ReceptionStateServiceApi {
   readonly current: Effect.Effect<ReceptionSnapshot>;
   readonly changes: Stream.Stream<ZoneChangeEvent>;
   readonly occupancy: Stream.Stream<ZoneOccupancySnapshot>;
-  readonly observe: (labels: ReadonlyArray<ZoneLabel>) => Effect.Effect<void>;
+  readonly observe: (labels: ReadonlyArray<ObservedZoneLabel>) => Effect.Effect<void>;
 }
 
 export class ReceptionStateService extends Context.Service<
@@ -83,7 +85,7 @@ const snapshotOf = (model: Model): ReceptionSnapshot => ({
 // Labels for a zone that is not in `zones` change nothing.
 const step = (
   model: Model,
-  labels: ReadonlyArray<ZoneLabel>,
+  labels: ReadonlyArray<ObservedZoneLabel>,
   zones: ReadonlyArray<Zone>,
   settings: OccupancySettings,
 ): readonly [StepResult, Model] => {
@@ -91,7 +93,9 @@ const step = (
   const trackOf = (zone: Zone): ZoneTrack => {
     const before = model.tracks[zone];
     const label = labels.find((item) => item.zone === zone);
-    return label !== undefined && zones.includes(zone) ? observe(before, label, settings) : before;
+    return label !== undefined && zones.includes(zone) && label.reused !== true
+      ? observe(before, label, settings)
+      : before;
   };
   const tracks: Tracks = { guest: trackOf("guest"), staff: trackOf("staff") };
   const state = stateOf(tracks);
