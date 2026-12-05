@@ -157,6 +157,7 @@ describe("visit step", () => {
         atMillis: 115_000,
         waitedSeconds: 105,
       },
+      { _tag: "EndVisit", visitId: "visit-10000" },
     ]);
     expect(state).toEqual({ _tag: "Idle" });
   });
@@ -173,7 +174,7 @@ describe("visit step", () => {
       ...waitingDefaults,
     };
     const { state, commands } = applyInput(leaving, tick(115_000));
-    expect(commands).toEqual([]);
+    expect(commands).toEqual([{ _tag: "EndVisit", visitId: "visit-10000" }]);
     expect(state).toEqual({ _tag: "Idle" });
   });
 
@@ -548,6 +549,7 @@ describe("visit step", () => {
         atMillis: 115_000,
         waitedSeconds: 105,
       },
+      { _tag: "EndVisit", visitId: "visit-10000" },
     ]);
   });
 
@@ -675,6 +677,7 @@ describe("visit acknowledge guards", () => {
         atMillis: 115_000,
         waitedSeconds: 105,
       },
+      { _tag: "EndVisit", visitId: "visit-10000" },
     ]);
     expect(ended.state).toEqual({ _tag: "Idle" });
   });

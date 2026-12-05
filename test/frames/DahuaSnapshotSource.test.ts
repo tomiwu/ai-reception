@@ -226,6 +226,38 @@ describe("DahuaSnapshotSource", () => {
     }),
   );
 
+  it.effect("stamps the frame when the JPEG arrives, not when the request starts", () =>
+    Effect.gen(function* () {
+      let sendBody: () => void = () => undefined;
+      const bodyArrives = new Promise<void>((resolve) => {
+        sendBody = resolve;
+      });
+      let markStarted: () => void = () => undefined;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      const slowBody = () => {
+        markStarted();
+        return Promise.resolve({
+          status: 200,
+          headers: { get: () => null },
+          arrayBuffer: () => bodyArrives.then(() => tinyJpeg.slice().buffer),
+        });
+      };
+      const fiber = yield* FrameSource.pipe(
+        Effect.flatMap((source) => source.capture()),
+        Effect.provide(makeDahuaSnapshotSource(slowBody)),
+        Effect.provide(settingsLayer("http://192.0.2.10")),
+        Effect.forkDetach({ startImmediately: true }),
+      );
+      yield* Effect.promise(() => started);
+      yield* TestClock.adjust(4_000);
+      sendBody();
+      const frame = yield* Fiber.join(fiber);
+      assert.strictEqual(frame.at, 4_000);
+    }),
+  );
+
   it.effect("fails with Network when the body cannot be read", () =>
     Effect.gen(function* () {
       const failingBody = () =>

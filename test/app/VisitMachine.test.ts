@@ -247,13 +247,14 @@ describe("VisitMachine", () => {
 
         const waits = commands.filter((command) => command._tag === "SendWaitMessage");
         assert.strictEqual(waits.length, 1);
-        assert.deepStrictEqual(commands[commands.length - 1], {
+        assert.deepStrictEqual(commands[commands.length - 2], {
           _tag: "SendEventReply",
           visitId: "visit-10000",
           kind: "guest_left",
           atMillis: 50_000,
           waitedSeconds: 40,
         });
+        assert.deepStrictEqual(commands.at(-1), { _tag: "EndVisit", visitId: "visit-10000" });
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
 

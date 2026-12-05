@@ -449,6 +449,53 @@ describe("reception", () => {
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
 
+  it.effect("closes a served visit when the guest leaves, with no guest-left message", () =>
+    Effect.gen(function* () {
+      const activeVisit = yield* Ref.make(Option.none<string>());
+      const occupancy = Stream.concat(
+        Stream.fromIterable([{ guest: true, staff: false, at: 0 }]),
+        Stream.fromEffect(
+          Effect.sleep(Duration.millis(20_000)).pipe(
+            Effect.map(() => ({ guest: true, staff: true, at: 20_000 })),
+          ),
+        ),
+      ).pipe(
+        Stream.concat(
+          Stream.fromEffect(
+            Effect.sleep(Duration.millis(10_000)).pipe(
+              Effect.map(() => ({ guest: false, staff: false, at: 30_000 })),
+            ),
+          ),
+        ),
+      );
+      const fiber = yield* Effect.gen(function* () {
+        const recorder = yield* NotifierTestRecorder;
+        const fiber = yield* runReception({ settings, occupancy, camera: noCamera }).pipe(
+          Effect.forkDetach,
+        );
+        yield* Effect.yieldNow;
+        yield* TestClock.adjust(20_000);
+        assert.deepStrictEqual(yield* Ref.get(activeVisit), Option.some("visit-10000"));
+        yield* TestClock.adjust(30_000);
+        const replies = (yield* recorder.calls).flatMap((call) =>
+          call._tag === "sendEventReply" ? [call.text] : [],
+        );
+        assert.deepStrictEqual(replies, ["Receptionist came at 00:00:20, guest waited 10 s."]);
+        assert.deepStrictEqual(yield* Ref.get(activeVisit), Option.none());
+        return fiber;
+      }).pipe(
+        Effect.provide(
+          Layer.merge(
+            receptionLayer(activeVisit, blockingClient()),
+            Layer.succeed(SettingsConfig, { ...chatSettings, tz: "UTC" }),
+          ),
+        ),
+      );
+
+      yield* Fiber.interrupt(fiber);
+    }),
+  );
+
   it.effect("does not send a reminder after the guest leaves", () =>
     Effect.gen(function* () {
       const activeVisit = yield* Ref.make(Option.none<string>());

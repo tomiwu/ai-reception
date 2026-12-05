@@ -70,29 +70,22 @@ const handleCommand = (
       }
     }
     if (command._tag === "SendWaitMessage") {
-      let alertPhoto: Frame | undefined;
-      if (alertFrames !== undefined) {
-        const photo = yield* alertFrames.takeAlertPhoto();
-        if (Option.isNone(photo)) {
-          yield* Ref.set(notifyGate, {
-            _tag: "Present",
-            waitingSince: command.startedAt - waitMs,
-          });
-          yield* Effect.logInfo({
-            event: "alert_skipped_no_photo_frame",
-            visitId: command.visitId,
-          });
-          return;
-        }
-        alertPhoto = photo.value;
+      // The wait starts `waitMs` after the frame where the guest zone became occupied.
+      // The alert feedback buttons label that frame.
+      const waitSinceAt = command.startedAt - waitMs;
+      const photo =
+        alertFrames === undefined
+          ? Option.none<Frame>()
+          : yield* alertFrames.alertPhotoSince(waitSinceAt);
+      // No frame shows the waiting guest. Then there is no alert and no message for this visit.
+      if (alertFrames !== undefined && Option.isNone(photo)) {
+        yield* Effect.logInfo({ event: "alert_skipped_no_photo_frame", visitId: command.visitId });
+        return;
       }
       yield* Ref.update(startedAtRef, (items) =>
         new Map(items).set(command.visitId, command.startedAt),
       );
       yield* Ref.set(activeVisit, Option.some(command.visitId));
-      // The wait starts `waitMs` after the frame where the guest zone became occupied.
-      // The alert feedback buttons label that frame.
-      const waitSinceAt = command.startedAt - waitMs;
       yield* review.registerAlertFrame(command.visitId, String(waitSinceAt));
       if (outcome !== undefined) {
         yield* outcome.start(command.visitId, waitSinceAt, command.startedAt);
@@ -102,29 +95,35 @@ const handleCommand = (
       }
       yield* runNotify(
         notifier.sendWait(
-          {
-            visitId: command.visitId,
-            startedAtMillis: command.startedAt,
-          },
-          alertPhoto,
+          { visitId: command.visitId, startedAtMillis: command.startedAt },
+          Option.getOrUndefined(photo),
         ),
       );
-      if (alertFrames !== undefined) {
-        yield* alertFrames.clearAlertPhoto();
-        yield* alertFrames.markAlert(command.visitId, waitSinceAt, command.startedAt);
-      }
       return;
     }
 
+    // A visit without a first alert gets no later message and no bar app event.
+    const startedAtMillis = (yield* Ref.get(startedAtRef)).get(command.visitId);
+    if (startedAtMillis === undefined) {
+      return;
+    }
     // After the reminder check. Thus the bar app gets no reminder that Telegram does not get.
     if (clientApi !== undefined) {
       yield* clientApi.onCommand(command, now);
     }
 
-    const startedAtMillis = (yield* Ref.get(startedAtRef)).get(command.visitId);
-    if (startedAtMillis === undefined) {
+    if (command._tag === "EndVisit") {
+      yield* Ref.update(activeVisit, (active) =>
+        Option.filter(active, (visitId) => visitId !== command.visitId),
+      );
+      yield* Ref.update(startedAtRef, (items) => {
+        const next = new Map(items);
+        next.delete(command.visitId);
+        return next;
+      });
       return;
     }
+
     const visit = { visitId: command.visitId, startedAtMillis };
 
     if (command._tag === "SendReminder") {
@@ -140,14 +139,6 @@ const handleCommand = (
           ? staffCameReplyText(command.atMillis, command.waitedSeconds, timeZone)
           : guestLeftReplyText(command.atMillis, command.waitedSeconds, timeZone);
       yield* runNotify(notifier.sendEventReply(visit, text));
-      if (command.kind === "guest_left") {
-        yield* Ref.set(activeVisit, Option.none());
-        yield* Ref.update(startedAtRef, (items) => {
-          const next = new Map(items);
-          next.delete(command.visitId);
-          return next;
-        });
-      }
       return;
     }
 

@@ -80,7 +80,9 @@ export type Command =
       readonly kind: "staff_came" | "guest_left";
       readonly atMillis: number;
       readonly waitedSeconds: number;
-    };
+    }
+  // The visit is closed. Its message buttons do not work after this.
+  | { readonly _tag: "EndVisit"; readonly visitId: string };
 
 export type StepResult = {
   readonly state: VisitState;
@@ -251,8 +253,10 @@ const onTick = (settings: VisitSettings, state: VisitState, now: number): StepRe
       if (now - state.emptySince < settings.emptyMs) {
         return stay(state);
       }
+      const end: Command = { _tag: "EndVisit", visitId: state.visitId };
+      // After "staff came", no "guest left" message.
       if (state.served) {
-        return { state: { _tag: "Idle" }, commands: [] };
+        return { state: { _tag: "Idle" }, commands: [end] };
       }
       return {
         state: { _tag: "Idle" },
@@ -264,6 +268,7 @@ const onTick = (settings: VisitSettings, state: VisitState, now: number): StepRe
             atMillis: now,
             waitedSeconds: waitedSecondsAt(state.startedAt, now),
           },
+          end,
         ],
       };
     }

@@ -481,7 +481,29 @@ describe("GatedLabeler", () => {
     ),
   );
 
-  it.effect("reuses the detector labels while an empty scene does not change", () =>
+  it.effect("clears the guest on a still scene when the detector sees nobody", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      const first = yield* labeler.label(labelInput([crop("guest", thumb(10))]));
+      expect(first.labels[0]?.persons).toBe(1);
+      yield* TestClock.adjust(2_000);
+      const still = yield* labeler.label(labelInput([crop("guest", thumb(10))]));
+      expect(still.gate.reason).toBe("unchanged");
+      expect(still.labels.map(({ persons, reused }) => ({ persons, reused }))).toEqual([
+        { persons: 0, reused: false },
+      ]);
+      expect(yield* recorder.callCount).toBe(1);
+    }).pipe(
+      Effect.provide(
+        testLayer([guestLabels(0, 1)], baseSettings({ personFilter: "on" }), [
+          [{ x: 0.35, y: 0.7, w: 0.1, h: 0.2, confidence: 0.9 }],
+        ]),
+      ),
+    ),
+  );
+
+  it.effect("runs the detector again while an empty scene does not change", () =>
     Effect.gen(function* () {
       const labeler = yield* GatedLabeler;
       const recorder = yield* LabelerTestRecorder;

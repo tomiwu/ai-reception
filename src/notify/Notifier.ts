@@ -1,7 +1,6 @@
 import { Context, Effect, Exit, Layer, Option, Ref } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
-import type { Frame } from "../frames/FrameSource.ts";
-import { FrameSource } from "../frames/FrameSource.ts";
+import { type Frame, FrameSource } from "../frames/FrameSource.ts";
 import { LatestFrame } from "../frames/LatestFrame.ts";
 import {
   ackCallbackData,
@@ -94,18 +93,12 @@ export const NotifierLive: Layer.Layer<
             return;
           }
 
-          let resolvedFrame = photo;
-          if (resolvedFrame === undefined) {
-            const stored = yield* Ref.get(latestFrame);
-            if (Option.isSome(stored)) {
-              resolvedFrame = stored.value;
-            } else {
-              const captured = yield* frames.capture().pipe(Effect.option);
-              resolvedFrame = Option.isSome(captured) ? captured.value : undefined;
-            }
-          }
-
-          if (resolvedFrame === undefined) {
+          // Without a given photo, use the last frame, or capture one.
+          const stored = photo === undefined ? yield* Ref.get(latestFrame) : Option.some(photo);
+          const frame = yield* (
+            Option.isSome(stored) ? Effect.succeed(stored.value) : frames.capture()
+          ).pipe(Effect.option);
+          if (Option.isNone(frame)) {
             yield* sendWaitText(visit, text);
             return;
           }
@@ -113,7 +106,7 @@ export const NotifierLive: Layer.Layer<
           const sent = yield* client
             .sendPhoto({
               caption: text,
-              jpeg: resolvedFrame.jpeg,
+              jpeg: frame.value.jpeg,
               replyMarkup: waitMarkup(visit.visitId),
             })
             .pipe(Effect.exit);

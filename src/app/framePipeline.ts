@@ -53,12 +53,7 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
     const shadowMode = usesLocalShadow(settings.localMode);
     const localOn = usesLocalForState(settings.localMode);
     const lastLocalWarnAt = yield* Ref.make<number | undefined>(undefined);
-    const occupancySettings = {
-      occupiedFrames: settings.occupiedFrames ?? 2,
-      emptyFrames: settings.emptyFrames ?? 2,
-      minConfidence: settings.minConfidence ?? 0.5,
-    };
-    const hasStaffZone = settings.staffZone !== undefined;
+    const minConfidence = settings.minConfidence ?? 0.5;
 
     // A skip is already logged. Other local errors log once per minute.
     const localLabels = (crops: ReadonlyArray<ZoneCrop>) =>
@@ -112,10 +107,7 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
           zones: storeZones,
           filter: outcome.filter,
         });
-        if (
-          alertFrames !== undefined &&
-          qualifiesAlertPhoto(labels, occupancySettings, hasStaffZone)
-        ) {
+        if (alertFrames !== undefined && qualifiesAlertPhoto(labels, minConfidence)) {
           yield* alertFrames.noteAlertPhotoCandidate(frame);
         }
         // The gated labeler can give old labels again. The frame time moves the debounce on.
