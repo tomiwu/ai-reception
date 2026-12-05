@@ -16,6 +16,8 @@ import {
   PersonDetectorTest,
   PersonDetectorTestRecorder,
 } from "../../src/label/PersonDetectorTest.ts";
+import { evaluationTestLayers } from "./evaluationTestLayers.ts";
+import { asTestStack } from "./gatedLabelerTestLayer.ts";
 
 const tinyJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
 
@@ -39,8 +41,9 @@ const guestLabels = (at: number, persons = 1): ReadonlyArray<ZoneLabel> => [
     zone: "guest",
     persons,
     confidence: 0.9,
-    model: "test",
+    model: "gemini-3.5-flash-lite",
     at,
+    promptVersion: "prompt-test-v1",
   },
 ];
 
@@ -79,14 +82,15 @@ const testLayer = (
   cfg: Settings,
   detectorScript: ReadonlyArray<PersonDetectorScriptEntry> = [],
 ) =>
-  Layer.provideMerge(
-    makeGatedLabeler(),
-    Layer.mergeAll(
-      Layer.succeed(SettingsConfig, cfg),
-      LabelerTest(script),
-      PersonDetectorTest(detectorScript),
-      LocalClassifierNoop,
-      FaceBlurNoop,
+  asTestStack(
+    Layer.provideMerge(
+      makeGatedLabeler().pipe(Layer.provide(evaluationTestLayers(cfg))),
+      Layer.mergeAll(
+        LabelerTest(script),
+        PersonDetectorTest(detectorScript),
+        LocalClassifierNoop,
+        FaceBlurNoop,
+      ),
     ),
   );
 
@@ -104,14 +108,15 @@ const localLayer = (
   labelScript: ReadonlyArray<ReadonlyArray<ZoneLabel> | LabelerBadResponse>,
   detectorScript: ReadonlyArray<PersonDetectorScriptEntry> = [],
 ) =>
-  Layer.provideMerge(
-    makeGatedLabeler(),
-    Layer.mergeAll(
-      Layer.succeed(SettingsConfig, cfg),
-      LabelerTest(labelScript),
-      PersonDetectorTest(detectorScript),
-      LocalClassifierTest(script),
-      FaceBlurNoop,
+  asTestStack(
+    Layer.provideMerge(
+      makeGatedLabeler().pipe(Layer.provide(evaluationTestLayers(cfg))),
+      Layer.mergeAll(
+        LabelerTest(labelScript),
+        PersonDetectorTest(detectorScript),
+        LocalClassifierTest(script),
+        FaceBlurNoop,
+      ),
     ),
   );
 
@@ -334,14 +339,10 @@ describe("GatedLabeler", () => {
             }),
           ),
       });
-      const layer = Layer.provideMerge(
-        makeGatedLabeler(),
-        Layer.mergeAll(
-          Layer.succeed(SettingsConfig, baseSettings()),
-          slowLabeler,
-          PersonDetectorTest([]),
-          LocalClassifierNoop,
-          FaceBlurNoop,
+      const layer = asTestStack(
+        Layer.provideMerge(
+          makeGatedLabeler().pipe(Layer.provide(evaluationTestLayers(baseSettings()))),
+          Layer.mergeAll(slowLabeler, PersonDetectorTest([]), LocalClassifierNoop, FaceBlurNoop),
         ),
       );
       const results = yield* Effect.gen(function* () {

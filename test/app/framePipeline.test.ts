@@ -18,6 +18,8 @@ import { LabelStoreLive } from "../../src/label/LabelStore.ts";
 import { ShadowStoreLive } from "../../src/label/ShadowStore.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
 import { ReviewNoop } from "../../src/notify/Review.ts";
+import { evaluationTestLayers } from "../label/evaluationTestLayers.ts";
+import { asTestStack } from "../label/gatedLabelerTestLayer.ts";
 
 const settings: Settings = {
   dahuaUrl: new URL("http://192.0.2.10/"),
@@ -48,33 +50,43 @@ describe("runFramePipeline", () => {
         { jpeg: yield* grayJpeg(200), at: 1_000 },
         { jpeg: yield* grayJpeg(60), at: 2_000 },
       ];
-      const layers = Layer.mergeAll(
-        ImageOpsLive,
-        LabelStoreLive,
-        ShadowStoreLive,
-        LocalClassifierNoop,
-        ReviewNoop,
-        LatestFrameLive,
-        GatedLabelerLive.pipe(
-          Layer.provide(
+      const layers = asTestStack(
+        Layer.mergeAll(
+          ImageOpsLive,
+          LabelStoreLive,
+          ShadowStoreLive,
+          LocalClassifierNoop,
+          ReviewNoop,
+          LatestFrameLive,
+          Layer.provideMerge(
+            GatedLabelerLive.pipe(Layer.provide(evaluationTestLayers(settings))),
             Layer.mergeAll(
               LabelerTest([
                 new LabelerTimeout({}),
-                [{ zone: "guest", persons: 1, confidence: 0.9, model: "test-model", at: 5 }],
+                [
+                  {
+                    zone: "guest",
+                    persons: 1,
+                    confidence: 0.9,
+                    model: "test-model",
+                    at: 5,
+                    promptVersion: "prompt-test-v1",
+                  },
+                ],
               ]),
               PersonDetectorTest([]),
               LocalClassifierNoop,
               FaceBlurNoop,
             ),
           ),
+          ReceptionStateServiceLive({
+            occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
+            staff: {
+              minConfidence: 0.5,
+            },
+            hasStaffZone: false,
+          }),
         ),
-        ReceptionStateServiceLive({
-          occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
-          staff: {
-            minConfidence: 0.5,
-          },
-          hasStaffZone: false,
-        }),
       ).pipe(Layer.provideMerge(Layer.succeed(SettingsConfig, settings)));
 
       const snapshot = yield* Effect.gen(function* () {

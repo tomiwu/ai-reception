@@ -19,6 +19,11 @@ export type LlmCropInput = {
   readonly personBoxes: ReadonlyArray<PersonBox> | undefined;
 };
 
+export type LlmFrameInput = {
+  readonly frameJpeg: Uint8Array;
+  readonly personBoxes: ReadonlyArray<PersonBox> | undefined;
+};
+
 // Gives the zone crops for the LLM, cut from a copy of the frame with blurred faces.
 export class FaceBlur extends Context.Service<
   FaceBlur,
@@ -26,6 +31,7 @@ export class FaceBlur extends Context.Service<
     readonly llmCrops: (
       input: LlmCropInput,
     ) => Effect.Effect<ReadonlyArray<ZoneCrop>, FaceBlurError>;
+    readonly llmFrameJpeg: (input: LlmFrameInput) => Effect.Effect<Uint8Array, FaceBlurError>;
   }
 >()("FaceBlur") {}
 
@@ -77,10 +83,10 @@ export const makeFaceBlur = () =>
               .pipe(Effect.mapError(blurError));
       };
 
-      const llmCrops = (input: LlmCropInput) =>
+      const blurFrameJpeg = (input: LlmFrameInput) =>
         Effect.gen(function* () {
           if (settings.faceBlur === "off") {
-            return input.crops;
+            return input.frameJpeg;
           }
           const started = yield* Clock.currentTimeMillis;
           const faces = yield* detector.detect(input.frameJpeg).pipe(Effect.mapError(blurError));
@@ -94,13 +100,25 @@ export const makeFaceBlur = () =>
           });
           const durationMs = (yield* Clock.currentTimeMillis) - started;
           yield* Effect.logDebug({ event: "face_blur", durationMs, regions: regions.length });
-          return yield* Effect.forEach(input.crops, (crop) => recrop(blurred, crop));
+          return blurred;
         });
 
-      return { llmCrops };
+      const llmCrops = (input: LlmCropInput) =>
+        settings.faceBlur === "off"
+          ? Effect.succeed(input.crops)
+          : Effect.gen(function* () {
+              const blurred = yield* blurFrameJpeg({
+                frameJpeg: input.frameJpeg,
+                personBoxes: input.personBoxes,
+              });
+              return yield* Effect.forEach(input.crops, (crop) => recrop(blurred, crop));
+            });
+
+      return { llmCrops, llmFrameJpeg: blurFrameJpeg };
     }),
   );
 
 export const FaceBlurNoop = Layer.succeed(FaceBlur, {
   llmCrops: (input) => Effect.succeed(input.crops),
+  llmFrameJpeg: (input) => Effect.succeed(input.frameJpeg),
 });

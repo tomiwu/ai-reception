@@ -3,6 +3,7 @@ import { DEFAULT_GEMINI_MODEL, type Settings, SettingsConfig } from "../config/C
 import type { VisitSettings } from "../core/visit.ts";
 import { encodeZoneShape } from "../core/zones.ts";
 import { makeFrameStream } from "../frames/frameStream.ts";
+import { evaluationStoreRetention } from "../label/EvaluationStore.ts";
 import { labelStoreRetention } from "../label/LabelStore.ts";
 import { LlmUsage } from "../label/LlmUsage.ts";
 import { cameraStatusStream } from "./cameraStatus.ts";
@@ -65,6 +66,7 @@ export const runService = Effect.gen(function* () {
       logLlmUsage,
       runFramePipeline(stream),
       labelStoreRetention,
+      evaluationStoreRetention,
       runReception({
         settings: visitSettingsFrom(settings),
         occupancy: reception.occupancy,

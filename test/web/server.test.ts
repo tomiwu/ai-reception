@@ -36,6 +36,9 @@ import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { LabelerBadResponse, type ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
+import { LlmUsageLive } from "../../src/label/LlmUsage.ts";
+import { shadowEvaluationNoop } from "../label/evaluationTestLayers.ts";
+import { asTestStack } from "../label/gatedLabelerTestLayer.ts";
 import { DashboardStateSchema } from "../../src/web/dashboardState.ts";
 import { DashboardRoutes } from "../../src/web/server.ts";
 
@@ -120,22 +123,31 @@ const serverLayer = (
   dataDir?: string,
 ) => {
   const serviceSettings = dataDir === undefined ? settings : { ...settings, dataDir };
-  return HttpRouter.serve(DashboardRoutes, { disableLogger: true, disableListenLog: true }).pipe(
-    Layer.provideMerge(
-      Layer.mergeAll(
-        ReceptionStateServiceLive({
-          occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
-          staff: {
-            minConfidence: 0.5,
-          },
-          hasStaffZone: false,
-        }),
-        FrameStreamStatusLive,
-        FrameSourceTest(frames),
-        makeGatedLabeler().pipe(
-          Layer.provide(
+  return asTestStack(
+    HttpRouter.serve(DashboardRoutes, { disableLogger: true, disableListenLog: true }).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          Layer.succeed(SettingsConfig, serviceSettings),
+          ReceptionStateServiceLive({
+            occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
+            staff: {
+              minConfidence: 0.5,
+            },
+            hasStaffZone: false,
+          }),
+          FrameStreamStatusLive,
+          FrameSourceTest(frames),
+          Layer.provideMerge(
+            makeGatedLabeler().pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(SettingsConfig, serviceSettings),
+                  LlmUsageLive,
+                  shadowEvaluationNoop,
+                ),
+              ),
+            ),
             Layer.mergeAll(
-              Layer.succeed(SettingsConfig, serviceSettings),
               LabelerTest(labels),
               PersonDetectorTest([]),
               LocalClassifierNoop,
@@ -143,10 +155,9 @@ const serverLayer = (
             ),
           ),
         ),
-        Layer.succeed(SettingsConfig, serviceSettings),
       ),
+      Layer.provideMerge(NodeHttpServer.layer(createServer, { port: 0, host: "127.0.0.1" })),
     ),
-    Layer.provideMerge(NodeHttpServer.layer(createServer, { port: 0, host: "127.0.0.1" })),
   );
 };
 

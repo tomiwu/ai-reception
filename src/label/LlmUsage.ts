@@ -11,6 +11,7 @@ export interface LlmUsageService {
     readonly promptTokens: number;
     readonly candidateTokens: number;
   }) => Effect.Effect<void>;
+  readonly snapshot: () => Effect.Effect<LlmUsageSnapshot>;
   // Gives the totals since the last drain and sets them to zero.
   readonly drain: () => Effect.Effect<LlmUsageSnapshot>;
 }
@@ -28,6 +29,7 @@ export const LlmUsageLive: Layer.Layer<LlmUsage> = Layer.effect(
         promptTokens: current.promptTokens + usage.promptTokens,
         candidateTokens: current.candidateTokens + usage.candidateTokens,
       })),
+    snapshot: () => Ref.get(totals),
     drain: () => Ref.getAndSet(totals, zero),
   })),
 );
