@@ -268,7 +268,11 @@ describe("shadow evaluation log", () => {
           testLayer(dir, {
             labels: [guestLabels(40_000)],
             decision1: Layer.succeedContext(
-              Context.make(Decision1Labeler, { evaluate: () => Effect.never }).pipe(
+              Context.make(Decision1Labeler, {
+                evaluate: () => Effect.never,
+                labelBlurredImage: () => Effect.never,
+                labelFromFrame: () => Effect.never,
+              }).pipe(
                 Context.add(Decision1LabelerTestRecorder, {
                   callCount: Effect.succeed(0),
                   frames: Effect.succeed([]),

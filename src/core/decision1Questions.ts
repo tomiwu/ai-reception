@@ -1,52 +1,84 @@
 import { createHash } from "node:crypto";
+import { Schema } from "effect";
 
-export type Decision1QuestionRole = "alert_gate" | "info";
+export const Decision1ImageResolutionSchema = Schema.Literals([
+  "low",
+  "medium",
+  "high",
+  "ultra_high",
+] as const);
+export type Decision1ImageResolution = Schema.Schema.Type<typeof Decision1ImageResolutionSchema>;
 
-export type Decision1Question = {
-  readonly id: string;
-  readonly text: string;
-  readonly enabled: boolean;
-  readonly role: Decision1QuestionRole;
-  readonly trueDescription?: string;
-  readonly falseDescription?: string;
-};
+const decisionQuestionId = Schema.NonEmptyString.pipe(
+  Schema.check(Schema.isMaxLength(64)),
+  Schema.check(Schema.isPattern(/^[A-Za-z0-9_-]+$/)),
+);
 
-const notWaitingHint =
-  "A person who only photographs a QR stand, or who looks at a phone away from the counter, is not waiting for service.";
+export const DecisionQuestionSchema = Schema.Struct({
+  id: decisionQuestionId,
+  text: Schema.NonEmptyString,
+  enabled: Schema.Boolean,
+  role: Schema.Literals(["alert_gate", "info"] as const),
+  criteria: Schema.optional(
+    Schema.Struct({
+      true_description: Schema.optional(Schema.NonEmptyString),
+      false_description: Schema.optional(Schema.NonEmptyString),
+    }),
+  ),
+});
 
-export const DEFAULT_DECISION1_QUESTIONS: ReadonlyArray<Decision1Question> = [
+export type DecisionQuestion = Schema.Schema.Type<typeof DecisionQuestionSchema>;
+
+// The API keys the answers by question id. Two questions with one id give one answer.
+// The API accepts at most 1,000 questions in one request.
+export const DecisionQuestionsSchema = Schema.Array(DecisionQuestionSchema).pipe(
+  Schema.check(Schema.isMaxLength(1000)),
+  Schema.check(
+    Schema.makeFilter(
+      (questions: ReadonlyArray<DecisionQuestion>) =>
+        new Set(questions.map((question) => question.id)).size === questions.length ||
+        "question ids must be unique",
+    ),
+  ),
+);
+
+export const DEFAULT_DECISION1_QUESTIONS: ReadonlyArray<DecisionQuestion> = [
   {
     id: "waiting_guest",
-    role: "alert_gate",
+    text:
+      "Is a person waiting for service at the reception counter? " +
+      "Answer no when a person only photographs a QR stand, or looks at a phone away from the counter. " +
+      "Those people are not waiting for service.",
     enabled: true,
-    text: `Is a person waiting for service at the reception counter? ${notWaitingHint}`,
-    trueDescription: "A person waits at the counter for reception staff.",
-    falseDescription: "Nobody waits at the counter for reception staff.",
+    role: "alert_gate",
+    criteria: {
+      true_description: "A person is at the counter and waits for a staff member.",
+      false_description:
+        "Nobody waits for service, or the person only scans a QR stand or uses a phone away from the counter.",
+    },
   },
   {
     id: "staff_present",
-    role: "alert_gate",
-    enabled: true,
     text: "Is a staff member at the desk behind the counter?",
-    trueDescription: "A staff member is at the desk.",
-    falseDescription: "No staff member is at the desk.",
+    enabled: true,
+    role: "alert_gate",
   },
   {
     id: "passing_by",
-    role: "info",
+    text: "Is every person in view only passing by the reception area without stopping for service?",
     enabled: true,
-    text: "Is every person in view only passing by without waiting at the counter?",
+    role: "info",
   },
   {
     id: "staff_on_phone",
-    role: "info",
+    text: "Is a staff member at the reception desk on a phone call or clearly using a phone?",
     enabled: true,
-    text: "Is a staff member at the desk using a phone instead of serving a guest?",
+    role: "info",
   },
 ];
 
 export const decision1QuestionListVersionId = (
-  questions: ReadonlyArray<Decision1Question>,
+  questions: ReadonlyArray<DecisionQuestion>,
 ): string =>
   createHash("sha256")
     .update(
@@ -59,5 +91,29 @@ export const decision1QuestionListVersionId = (
     .slice(0, 12);
 
 export const enabledDecision1Questions = (
-  questions: ReadonlyArray<Decision1Question>,
-): ReadonlyArray<Decision1Question> => questions.filter((question) => question.enabled);
+  questions: ReadonlyArray<DecisionQuestion>,
+): ReadonlyArray<DecisionQuestion> => questions.filter((question) => question.enabled);
+
+// Body for POST /v1beta/decisions. Give only the enabled questions.
+export const buildDecision1Request = (input: {
+  readonly model: string;
+  readonly imageBase64: string;
+  readonly questions: ReadonlyArray<DecisionQuestion>;
+  readonly resolution: Decision1ImageResolution;
+}) => ({
+  model: input.model,
+  input: [
+    {
+      type: "image",
+      data: input.imageBase64,
+      mime_type: "image/jpeg",
+      resolution: input.resolution,
+    },
+  ],
+  questions: Object.fromEntries(
+    input.questions.map((question) => [
+      question.id,
+      { type: "noul", instructions: question.text, criteria: question.criteria },
+    ]),
+  ),
+});

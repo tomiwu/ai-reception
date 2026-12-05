@@ -8,6 +8,10 @@ import {
   SchemaIssue,
   SchemaTransformation,
 } from "effect";
+import {
+  Decision1ImageResolutionSchema,
+  DecisionQuestionsSchema,
+} from "../core/decision1Questions.ts";
 import { encodeZoneShape, parseZoneShape, type ZoneShape } from "../core/zones.ts";
 
 export const PREFIX = "AI_RECEPTION" as const;
@@ -201,6 +205,23 @@ const settingsShape = {
       Effect.succeed(new URL("https://generativelanguage.googleapis.com")),
     ),
   ),
+  decision1Model: Schema.NonEmptyString.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(DEFAULT_DECISION1_MODEL)),
+  ),
+  decision1MaxCallsPerMinute: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(30)),
+  ),
+  decision1MaxCallsPerDay: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(10_000)),
+  ),
+  decision1ImageResolution: Decision1ImageResolutionSchema.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("medium" as const)),
+  ),
+  decision1Questions: Schema.fromJsonString(DecisionQuestionsSchema).pipe(Schema.optional),
   llmTimeoutSeconds: positiveInt.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(15)),
@@ -346,18 +367,6 @@ const settingsShape = {
     Schema.withDecodingDefaultType(Effect.succeed(30)),
   ),
   evaluationStoreMaxRows: nonNegativeInt.pipe(Schema.optional),
-  decision1Model: Schema.NonEmptyString.pipe(
-    Schema.optional,
-    Schema.withDecodingDefaultType(Effect.succeed(DEFAULT_DECISION1_MODEL)),
-  ),
-  decision1MaxCallsPerMinute: positiveInt.pipe(
-    Schema.optional,
-    Schema.withDecodingDefaultType(Effect.succeed(12)),
-  ),
-  decision1MaxCallsPerDay: positiveInt.pipe(
-    Schema.optional,
-    Schema.withDecodingDefaultType(Effect.succeed(500)),
-  ),
 };
 
 export const SettingsSchema = Schema.Struct(settingsShape);
@@ -401,6 +410,11 @@ const fieldSuffix = {
   geminiModel: "GEMINI_MODEL",
   geminiThinkingLevel: "GEMINI_THINKING_LEVEL",
   geminiBaseUrl: "GEMINI_BASE_URL",
+  decision1Model: "DECISION1_MODEL",
+  decision1MaxCallsPerMinute: "DECISION1_MAX_CALLS_PER_MINUTE",
+  decision1MaxCallsPerDay: "DECISION1_MAX_CALLS_PER_DAY",
+  decision1ImageResolution: "DECISION1_IMAGE_RESOLUTION",
+  decision1Questions: "DECISION1_QUESTIONS_JSON",
   llmTimeoutSeconds: "LLM_TIMEOUT_SECONDS",
   motionGate: "MOTION_GATE",
   motionThreshold: "MOTION_THRESHOLD",
@@ -442,9 +456,6 @@ const fieldSuffix = {
   evaluationStore: "EVALUATION_STORE",
   evaluationStoreDays: "EVALUATION_STORE_DAYS",
   evaluationStoreMaxRows: "EVALUATION_STORE_MAX_ROWS",
-  decision1Model: "DECISION1_MODEL",
-  decision1MaxCallsPerMinute: "DECISION1_MAX_CALLS_PER_MINUTE",
-  decision1MaxCallsPerDay: "DECISION1_MAX_CALLS_PER_DAY",
 } as const satisfies Record<Exclude<keyof typeof settingsShape, "dataMaxBytes">, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));

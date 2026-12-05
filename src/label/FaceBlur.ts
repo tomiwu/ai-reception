@@ -13,15 +13,13 @@ export class FaceBlurError extends Data.TaggedError("FaceBlurError")<{
   readonly reason: string;
 }> {}
 
-export type LlmCropInput = {
-  readonly frameJpeg: Uint8Array;
-  readonly crops: ReadonlyArray<ZoneCrop>;
-  readonly personBoxes: ReadonlyArray<PersonBox> | undefined;
-};
-
 export type LlmFrameInput = {
   readonly frameJpeg: Uint8Array;
   readonly personBoxes: ReadonlyArray<PersonBox> | undefined;
+};
+
+export type LlmCropInput = LlmFrameInput & {
+  readonly crops: ReadonlyArray<ZoneCrop>;
 };
 
 // Gives the zone crops for the LLM, cut from a copy of the frame with blurred faces.
@@ -31,7 +29,10 @@ export class FaceBlur extends Context.Service<
     readonly llmCrops: (
       input: LlmCropInput,
     ) => Effect.Effect<ReadonlyArray<ZoneCrop>, FaceBlurError>;
-    readonly llmFrameJpeg: (input: LlmFrameInput) => Effect.Effect<Uint8Array, FaceBlurError>;
+    // One full-frame JPEG with the same face blur as llmCrops.
+    readonly llmFrameJpeg: (
+      input: LlmFrameInput | LlmCropInput,
+    ) => Effect.Effect<Uint8Array, FaceBlurError>;
   }
 >()("FaceBlur") {}
 
@@ -83,7 +84,7 @@ export const makeFaceBlur = () =>
               .pipe(Effect.mapError(blurError));
       };
 
-      const blurFrameJpeg = (input: LlmFrameInput) =>
+      const blurFrameJpeg = (input: LlmFrameInput | LlmCropInput) =>
         Effect.gen(function* () {
           if (settings.faceBlur === "off") {
             return input.frameJpeg;
@@ -106,13 +107,9 @@ export const makeFaceBlur = () =>
       const llmCrops = (input: LlmCropInput) =>
         settings.faceBlur === "off"
           ? Effect.succeed(input.crops)
-          : Effect.gen(function* () {
-              const blurred = yield* blurFrameJpeg({
-                frameJpeg: input.frameJpeg,
-                personBoxes: input.personBoxes,
-              });
-              return yield* Effect.forEach(input.crops, (crop) => recrop(blurred, crop));
-            });
+          : Effect.flatMap(blurFrameJpeg(input), (blurred) =>
+              Effect.forEach(input.crops, (crop) => recrop(blurred, crop)),
+            );
 
       return { llmCrops, llmFrameJpeg: blurFrameJpeg };
     }),

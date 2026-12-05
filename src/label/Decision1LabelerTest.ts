@@ -32,7 +32,12 @@ export const Decision1LabelerTest = (script: ReadonlyArray<Decision1ScriptEntry>
           return entry;
         });
 
-      return Context.make(Decision1Labeler, { evaluate }).pipe(
+      const labelBlurredImage = () =>
+        Effect.succeed({ ok: false, reason: "not_implemented" } as const);
+      const labelFromFrame = () =>
+        Effect.succeed({ ok: false, reason: "not_implemented" } as const);
+
+      return Context.make(Decision1Labeler, { evaluate, labelBlurredImage, labelFromFrame }).pipe(
         Context.add(Decision1LabelerTestRecorder, {
           callCount: Ref.get(index),
           frames: Ref.get(frames),
