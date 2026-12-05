@@ -3,6 +3,7 @@ import {
   decidePersonFilter,
   type PersonFilterInput,
   personsInZone,
+  staffPersonsInZone,
 } from "../../src/core/personFilter.ts";
 import type { NamedZoneShape } from "../../src/core/zones.ts";
 
@@ -20,6 +21,7 @@ const base = (overrides: Partial<PersonFilterInput> = {}): PersonFilterInput => 
   boxes: [],
   zones: [guestRect],
   minConfidence: 0.5,
+  staffMinConfidence: 0.3,
   lastRealLlmAt: 0,
   llmCallTimes: [],
   now: 1_000_000,
@@ -121,9 +123,20 @@ describe("decidePersonFilter", () => {
       periodicSample: false,
     },
     {
-      name: "box overlaps the zone but its centre is outside",
+      name: "guest box overlaps the zone but its centre is outside",
       input: base({ boxes: [box(0.22, 0.1, 0.9, 0.2, 0.3)], lastRealLlmAt: 100_000, now: 500_000 }),
       decision: "skip_empty",
+      periodicSample: false,
+    },
+    {
+      name: "staff box overlaps the staff zone below the guest centre rule",
+      input: base({
+        zones: [guestRect, staffRect],
+        boxes: [box(0.22, 0.05, 0.35, 0.2, 0.3)],
+        lastRealLlmAt: 100_000,
+        now: 500_000,
+      }),
+      decision: "call_llm",
       periodicSample: false,
     },
     {
@@ -147,5 +160,13 @@ describe("personsInZone", () => {
   it("counts boxes with the centre in the zone and enough confidence", () => {
     const boxes = [box(0.35, 0.35, 0.9), box(0.45, 0.4, 0.6), box(0.35, 0.35, 0.3), box(0, 0, 0.9)];
     expect(personsInZone(boxes, guestRect.shape, 0.5)).toBe(2);
+  });
+});
+
+describe("staffPersonsInZone", () => {
+  it("counts overlapping boxes at the staff threshold", () => {
+    const overlapping = box(0.22, 0.05, 0.35, 0.2, 0.3);
+    expect(staffPersonsInZone([overlapping], staffRect.shape, 0.3)).toBe(1);
+    expect(personsInZone([overlapping], staffRect.shape, 0.5)).toBe(0);
   });
 });

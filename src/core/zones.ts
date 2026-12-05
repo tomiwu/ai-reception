@@ -250,6 +250,58 @@ const pointInPolygonEvenOdd = (x: number, y: number, points: ReadonlyArray<Point
   return inside;
 };
 
+type NormalizedBox = {
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+};
+
+// Liang-Barsky clip: true when a part of the segment from a to b is in the box.
+const segmentHitsBox = (a: Point, b: Point, box: NormalizedBox): boolean => {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const sides: ReadonlyArray<readonly [number, number]> = [
+    [-dx, a.x - box.x],
+    [dx, box.x + box.w - a.x],
+    [-dy, a.y - box.y],
+    [dy, box.y + box.h - a.y],
+  ];
+  let enter = 0;
+  let leave = 1;
+  for (const [p, q] of sides) {
+    if (p === 0 && q < 0) {
+      return false;
+    }
+    if (p < 0) {
+      enter = Math.max(enter, q / p);
+    } else if (p > 0) {
+      leave = Math.min(leave, q / p);
+    }
+  }
+  return enter <= leave;
+};
+
+// A person box overlaps a zone when a part of the box is in the zone.
+export const boxOverlapsZone = (shape: ZoneShape, box: NormalizedBox): boolean => {
+  if (shape._tag === "Rect") {
+    return (
+      box.x < shape.x + shape.w &&
+      box.x + box.w > shape.x &&
+      box.y < shape.y + shape.h &&
+      box.y + box.h > shape.y
+    );
+  }
+  // The box is fully in the polygon, or a polygon edge goes through the box.
+  const { points } = shape;
+  return (
+    pointInPolygonEvenOdd(box.x + box.w / 2, box.y + box.h / 2, points) ||
+    points.some((point, index) =>
+      segmentHitsBox(point, points[(index + 1) % points.length] ?? point, box),
+    )
+  );
+};
+
 // x and y are normalised (0-1), same as the zone settings. A point on a rectangle edge is inside.
 // A polygon uses the even-odd rule: a point on a left edge is inside, on a right edge it is not.
 export const pointInZone = (shape: ZoneShape, x: number, y: number): boolean => {

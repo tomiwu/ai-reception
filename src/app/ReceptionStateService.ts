@@ -8,10 +8,21 @@ import {
   type ZoneTrack,
 } from "../core/occupancy.ts";
 import { type ReceptionState, receptionStateOf } from "../core/receptionState.ts";
+import {
+  emptyStaffOccupancy,
+  observeStaff,
+  type StaffLabelObservation,
+  type StaffOccupancySettings,
+  type StaffOccupancyState,
+  staffEffectiveOccupied,
+} from "../core/staffOccupancy.ts";
 import type { Zone } from "../core/zones.ts";
 import type { ZoneLabel } from "../label/Labeler.ts";
 
-export type ObservedZoneLabel = ZoneLabel & { readonly reused?: boolean };
+export type ObservedZoneLabel = ZoneLabel & {
+  readonly reused?: boolean;
+  readonly source?: StaffLabelObservation["source"];
+};
 
 const RING_SIZE = 50;
 
@@ -39,14 +50,23 @@ export type ReceptionSnapshot = {
 
 export type ReceptionStateServiceOptions = {
   readonly occupancy: OccupancySettings;
+  readonly staff: StaffOccupancySettings;
   readonly hasStaffZone: boolean;
+};
+
+export type ObserveFrameMeta = {
+  // The person detector found a box in the staff zone on this frame.
+  readonly staffBoxPresent: boolean;
 };
 
 export interface ReceptionStateServiceApi {
   readonly current: Effect.Effect<ReceptionSnapshot>;
   readonly changes: Stream.Stream<ZoneChangeEvent>;
   readonly occupancy: Stream.Stream<ZoneOccupancySnapshot>;
-  readonly observe: (labels: ReadonlyArray<ObservedZoneLabel>) => Effect.Effect<void>;
+  readonly observe: (
+    labels: ReadonlyArray<ObservedZoneLabel>,
+    meta?: ObserveFrameMeta,
+  ) => Effect.Effect<void>;
 }
 
 export class ReceptionStateService extends Context.Service<
@@ -54,10 +74,11 @@ export class ReceptionStateService extends Context.Service<
   ReceptionStateServiceApi
 >()("ReceptionStateService") {}
 
-type Tracks = Readonly<Record<Zone, ZoneTrack>>;
-
 type Model = {
-  readonly tracks: Tracks;
+  readonly guestTrack: ZoneTrack;
+  readonly staffTrack: StaffOccupancyState;
+  // Staff presence after the memory rule, at the time of the last frame.
+  readonly staff: boolean;
   readonly guestWaitStart: number | undefined;
   readonly lastLabels: ReadonlyArray<ZoneLabel>;
   readonly recentChanges: ReadonlyArray<ZoneChangeEvent>;
@@ -68,56 +89,56 @@ type StepResult = {
   readonly occupancy: ZoneOccupancySnapshot | undefined;
 };
 
-const ZONES: ReadonlyArray<Zone> = ["guest", "staff"];
-
-const stateOf = (tracks: Tracks): ReceptionState =>
-  receptionStateOf({ guest: tracks.guest.occupied, staff: tracks.staff.occupied });
+const stateOf = (model: Model): ReceptionState =>
+  receptionStateOf({ guest: model.guestTrack.occupied, staff: model.staff });
 
 const snapshotOf = (model: Model): ReceptionSnapshot => ({
-  state: stateOf(model.tracks),
-  guest: model.tracks.guest.occupied,
-  staff: model.tracks.staff.occupied,
+  state: stateOf(model),
+  guest: model.guestTrack.occupied,
+  staff: model.staff,
   guestWaitStart: model.guestWaitStart,
   lastLabels: model.lastLabels,
   recentChanges: model.recentChanges,
 });
 
-// Labels for a zone that is not in `zones` change nothing.
+const freshLabel = (labels: ReadonlyArray<ObservedZoneLabel>, zone: Zone) =>
+  labels.find((item) => item.zone === zone && item.reused !== true);
+
 const step = (
   model: Model,
   labels: ReadonlyArray<ObservedZoneLabel>,
-  zones: ReadonlyArray<Zone>,
-  settings: OccupancySettings,
+  options: ReceptionStateServiceOptions,
+  staffBoxPresent: boolean,
 ): readonly [StepResult, Model] => {
   const at = labels.reduce((max, item) => Math.max(max, item.at), 0);
-  const trackOf = (zone: Zone): ZoneTrack => {
-    const before = model.tracks[zone];
-    const label = labels.find((item) => item.zone === zone);
-    return label !== undefined && zones.includes(zone) && label.reused !== true
-      ? observe(before, label, settings)
-      : before;
-  };
-  const tracks: Tracks = { guest: trackOf("guest"), staff: trackOf("staff") };
-  const state = stateOf(tracks);
-  const events = ZONES.filter((zone) => tracks[zone].occupied !== model.tracks[zone].occupied).map(
-    (zone): ZoneChangeEvent => ({
-      at,
-      zone,
-      change: tracks[zone].occupied ? "occupied" : "empty",
-      state,
-    }),
-  );
-  const waiting = tracks.guest.occupied && !tracks.staff.occupied;
+  const guest = freshLabel(labels, "guest");
+  const guestTrack =
+    guest === undefined ? model.guestTrack : observe(model.guestTrack, guest, options.occupancy);
+  // Without a staff zone, staff labels change nothing.
+  const staffTrack = options.hasStaffZone
+    ? observeStaff(
+        model.staffTrack,
+        { label: freshLabel(labels, "staff"), staffBoxPresent, at },
+        options.staff,
+      )
+    : model.staffTrack;
+  const staff = options.hasStaffZone && staffEffectiveOccupied(staffTrack, at, options.staff);
+  const changed = { ...model, guestTrack, staffTrack, staff };
+  const state = stateOf(changed);
+  const events: ReadonlyArray<ZoneChangeEvent> = [
+    { zone: "guest" as const, before: model.guestTrack.occupied, after: guestTrack.occupied },
+    { zone: "staff" as const, before: model.staff, after: staff },
+  ]
+    .filter(({ before, after }) => before !== after)
+    .map(({ zone, after }) => ({ at, zone, change: after ? "occupied" : "empty", state }));
+  const waiting = guestTrack.occupied && !staff;
   const next: Model = {
-    tracks,
+    ...changed,
     guestWaitStart: waiting ? (model.guestWaitStart ?? at) : undefined,
     lastLabels: labels,
     recentChanges: [...model.recentChanges, ...events].slice(-RING_SIZE),
   };
-  const occupancy =
-    events.length > 0
-      ? { guest: tracks.guest.occupied, staff: tracks.staff.occupied, at }
-      : undefined;
+  const occupancy = events.length > 0 ? { guest: guestTrack.occupied, staff, at } : undefined;
   return [{ events, occupancy }, next];
 };
 
@@ -127,9 +148,11 @@ export const ReceptionStateServiceLive = (
   Layer.effect(
     ReceptionStateService,
     Effect.gen(function* () {
-      const zones = ZONES.filter((zone) => zone === "guest" || options.hasStaffZone);
+      const zones: ReadonlyArray<Zone> = options.hasStaffZone ? ["guest", "staff"] : ["guest"];
       const modelRef = yield* Ref.make<Model>({
-        tracks: { guest: emptyZoneTrack(), staff: emptyZoneTrack() },
+        guestTrack: emptyZoneTrack(),
+        staffTrack: emptyStaffOccupancy(),
+        staff: false,
         guestWaitStart: undefined,
         lastLabels: [],
         recentChanges: [],
@@ -137,12 +160,15 @@ export const ReceptionStateServiceLive = (
       const changesPubSub = yield* PubSub.unbounded<ZoneChangeEvent>();
       const occupancyPubSub = yield* PubSub.unbounded<ZoneOccupancySnapshot>();
 
-      const logLowConfidence = (labels: ReadonlyArray<ZoneLabel>) =>
+      // A person_filter label has a fixed confidence, not a model score. Do not log it.
+      const logLowConfidence = (labels: ReadonlyArray<ObservedZoneLabel>) =>
         Effect.forEach(
           zones,
           (zone) => {
             const label = labels.find((item) => item.zone === zone);
-            return label === undefined || isConfident(label, options.occupancy)
+            return label === undefined ||
+              label.source === "person_filter" ||
+              isConfident(label, options.occupancy)
               ? Effect.void
               : Effect.logInfo(`Low confidence label for ${zone}: ${label.confidence}`);
           },
@@ -153,11 +179,11 @@ export const ReceptionStateServiceLive = (
         current: Effect.map(Ref.get(modelRef), snapshotOf),
         changes: Stream.fromPubSub(changesPubSub),
         occupancy: Stream.fromPubSub(occupancyPubSub),
-        observe: (labels) =>
+        observe: (labels, meta) =>
           Effect.gen(function* () {
             yield* logLowConfidence(labels);
             const { events, occupancy } = yield* Ref.modify(modelRef, (model) =>
-              step(model, labels, zones, options.occupancy),
+              step(model, labels, options, meta?.staffBoxPresent ?? false),
             );
             yield* PubSub.publishAll(changesPubSub, events);
             if (occupancy !== undefined) {

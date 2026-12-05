@@ -205,6 +205,18 @@ const settingsShape = {
     Schema.withDecodingDefaultType(Effect.succeed(2)),
   ),
   emptyFrames: positiveInt.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed(2))),
+  staffEmptyFrames: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(4)),
+  ),
+  staffMemorySeconds: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(45)),
+  ),
+  staffMinConfidence: confidence.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(0.3)),
+  ),
   minConfidence: confidence.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(0.5)),
@@ -344,6 +356,9 @@ const fieldSuffix = {
   llmMaxCallsPerMinute: "LLM_MAX_CALLS_PER_MINUTE",
   occupiedFrames: "OCCUPIED_FRAMES",
   emptyFrames: "EMPTY_FRAMES",
+  staffEmptyFrames: "STAFF_EMPTY_FRAMES",
+  staffMemorySeconds: "STAFF_MEMORY_SECONDS",
+  staffMinConfidence: "STAFF_MIN_CONFIDENCE",
   minConfidence: "MIN_CONFIDENCE",
   dataDir: "DATA_DIR",
   labelStore: "LABEL_STORE",

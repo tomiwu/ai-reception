@@ -70,6 +70,11 @@ describe("runFramePipeline", () => {
         ),
         ReceptionStateServiceLive({
           occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
+          staff: {
+            minConfidence: 0.5,
+            emptyFrames: 4,
+            memoryMs: 45_000,
+          },
           hasStaffZone: false,
         }),
       ).pipe(Layer.provideMerge(Layer.succeed(SettingsConfig, settings)));
