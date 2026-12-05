@@ -78,6 +78,34 @@ describe("loadSettings", () => {
     }),
   );
 
+  it.effect("reads Decision 1 settings and rejects duplicate question ids", () =>
+    Effect.gen(function* () {
+      const defaults = yield* loadSettings({ ...validEnv });
+      expect(defaults.decision1Model).toBe("gemini-decision-1");
+      expect(defaults.decision1MaxCallsPerMinute).toBe(30);
+      expect(defaults.decision1MaxCallsPerDay).toBe(10_000);
+      expect(defaults.decision1ImageResolution).toBe("medium");
+      expect(defaults.decision1Questions).toBeUndefined();
+
+      const question = { id: "waiting_guest", text: "Waiting?", enabled: true, role: "alert_gate" };
+      const settings = yield* loadSettings({
+        ...validEnv,
+        [`${PREFIX}_DECISION1_QUESTIONS_JSON`]: JSON.stringify([question]),
+      });
+      expect(settings.decision1Questions).toEqual([question]);
+
+      for (const questions of [[question, question], [{ ...question, id: "bad id" }]]) {
+        const error = yield* Effect.flip(
+          loadSettings({
+            ...validEnv,
+            [`${PREFIX}_DECISION1_QUESTIONS_JSON`]: JSON.stringify(questions),
+          }),
+        );
+        expect(error.keys).toEqual([`${PREFIX}_DECISION1_QUESTIONS_JSON`]);
+      }
+    }),
+  );
+
   it.effect("applies defaults when optional keys are missing", () =>
     loadSettings({ ...validEnv }).pipe(
       Effect.tap((settings) =>

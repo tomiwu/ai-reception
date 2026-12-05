@@ -18,6 +18,7 @@ const blurredJpeg = new Uint8Array([0xff, 0xd8, 0x01, 0xff, 0xd9]);
 // Marks each crop, so the test can see which crops the labeler gets.
 const FaceBlurMark = Layer.succeed(FaceBlur, {
   llmCrops: (input) => Effect.succeed(input.crops.map((crop) => ({ ...crop, jpeg: blurredJpeg }))),
+  llmFrameJpeg: () => Effect.succeed(blurredJpeg),
 });
 
 describe("runProbe", () => {
