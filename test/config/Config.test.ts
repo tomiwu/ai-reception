@@ -105,7 +105,8 @@ describe("loadSettings", () => {
           });
           expect(settings.staffZone).toBeUndefined();
           expect(settings.cropMaxSide).toBe(512);
-          expect(settings.geminiModel).toBe("gemini-flash-lite-latest");
+          expect(settings.geminiModel).toBe("gemini-3.5-flash-lite");
+          expect(settings.geminiThinkingLevel).toBe("MINIMAL");
           expect(settings.geminiBaseUrl?.href).toBe("https://generativelanguage.googleapis.com/");
           expect(settings.llmTimeoutSeconds).toBe(15);
           expect(settings.motionThreshold).toBe(6);

@@ -3,6 +3,7 @@ import { type Settings, SettingsConfig } from "../config/Config.ts";
 import type { VisitSettings } from "../core/visit.ts";
 import { encodeZoneShape } from "../core/zones.ts";
 import { makeFrameStream } from "../frames/frameStream.ts";
+import { DEFAULT_GEMINI_MODEL } from "../label/gemini/GeminiLabeler.ts";
 import { labelStoreRetention } from "../label/LabelStore.ts";
 import { LlmUsage } from "../label/LlmUsage.ts";
 import { cameraStatusStream } from "./cameraStatus.ts";
@@ -26,7 +27,7 @@ const logStartup = (settings: Settings) =>
     frameSeconds: settings.frameSeconds ?? 2,
     guestZone: encodeZoneShape(settings.guestZone),
     staffZone: settings.staffZone === undefined ? undefined : encodeZoneShape(settings.staffZone),
-    geminiModel: settings.geminiModel ?? "gemini-flash-lite-latest",
+    geminiModel: settings.geminiModel ?? DEFAULT_GEMINI_MODEL,
     llmMaxCallsPerMinute: settings.llmMaxCallsPerMinute ?? 12,
     waitSeconds: settings.waitSeconds ?? 10,
     emptySeconds: settings.emptySeconds ?? 15,

@@ -178,7 +178,11 @@ const settingsShape = {
   geminiApiKey: secret("geminiApiKey"),
   geminiModel: Schema.NonEmptyString.pipe(
     Schema.optional,
-    Schema.withDecodingDefaultType(Effect.succeed("gemini-flash-lite-latest")),
+    Schema.withDecodingDefaultType(Effect.succeed("gemini-3.5-flash-lite")),
+  ),
+  geminiThinkingLevel: Schema.NonEmptyString.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("MINIMAL")),
   ),
   geminiBaseUrl: httpUrl.pipe(
     Schema.optional,
@@ -363,6 +367,7 @@ const fieldSuffix = {
   cropMaxSide: "CROP_MAX_SIDE",
   geminiApiKey: "GEMINI_API_KEY",
   geminiModel: "GEMINI_MODEL",
+  geminiThinkingLevel: "GEMINI_THINKING_LEVEL",
   geminiBaseUrl: "GEMINI_BASE_URL",
   llmTimeoutSeconds: "LLM_TIMEOUT_SECONDS",
   motionGate: "MOTION_GATE",

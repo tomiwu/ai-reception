@@ -13,6 +13,7 @@ export const LlmStoredLabelSchema = Schema.Struct({
   reused: Schema.Boolean,
   at: finite,
   source: Schema.optional(Schema.Literals(["llm", "person_filter", "local"] as const)),
+  promptVersion: Schema.optional(Schema.String),
 });
 
 export type LlmStoredLabel = Schema.Schema.Type<typeof LlmStoredLabelSchema>;
