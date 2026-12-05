@@ -505,6 +505,12 @@ const staffArrivesDuringWait = (hasStaffZone: boolean) =>
       Layer.fresh(
         ReceptionStateServiceLive({
           occupancy: { occupiedFrames: 2, emptyFrames: 2, minConfidence: 0.5 },
+          staff: {
+            minConfidence: 0.5,
+            occupiedFrames: 2,
+            staffEmptyFrames: 4,
+            staffMemoryMs: 45_000,
+          },
           hasStaffZone,
         }),
       ),

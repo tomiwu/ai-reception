@@ -18,9 +18,17 @@ const label = (zone: Zone, persons: number, at: number, confidence = 0.9): ZoneL
   at,
 });
 
+const defaultStaff = {
+  minConfidence: 0.5,
+  occupiedFrames: 2,
+  staffEmptyFrames: 4,
+  staffMemoryMs: 45_000,
+} as const;
+
 const layer = (hasStaffZone: boolean) =>
   ReceptionStateServiceLive({
     occupancy: { occupiedFrames: 2, emptyFrames: 2, minConfidence: 0.5 },
+    staff: defaultStaff,
     hasStaffZone,
   });
 
@@ -124,7 +132,7 @@ describe("ReceptionStateService", () => {
       yield* service.observe([label("guest", 1, 4000), label("staff", 0, 4000)]);
       const waiting = yield* service.current;
       expect(waiting.state).toBe("GUEST_WAITING");
-      expect(waiting.guestWaitStart).toBe(3000);
+      expect(waiting.guestWaitStart).toBe(2000);
 
       yield* service.observe([label("guest", 0, 5000), label("staff", 0, 5000)]);
       yield* service.observe([label("guest", 0, 6000), label("staff", 0, 6000)]);

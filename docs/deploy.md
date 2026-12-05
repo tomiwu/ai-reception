@@ -74,6 +74,8 @@ At `AI_RECEPTION_FRAME_SECONDS=2` and `AI_RECEPTION_LABEL_STORE=all`, one day ke
 
 When `AI_RECEPTION_PERSON_FILTER=on`, place the ONNX file on the host (for example `/opt/models/yolox-nano.onnx`) and set `AI_RECEPTION_PERSON_MODEL_PATH`. See [models.md](models.md). Use a Debian slim base image so native bindings for `sharp` and `onnxruntime-node` work.
 
+Staff presence uses sticky rules so a missed seated receptionist does not start a guest wait. Defaults: `AI_RECEPTION_STAFF_EMPTY_FRAMES=4`, `AI_RECEPTION_STAFF_MEMORY_SECONDS=45`, `AI_RECEPTION_STAFF_MIN_CONFIDENCE=0.3`. The staff zone uses overlap, not only the box centre. A `person_filter` staff=0 label does not clear staff that Gemini or a staff box reported.
+
 ## Retention
 
 `AI_RECEPTION_LABEL_STORE_DAYS`, `AI_RECEPTION_FRAME_STORE_DAYS` and `AI_RECEPTION_DATA_MAX_GB` control automatic cleanup. A human label keeps that frame and its crops until `AI_RECEPTION_LABEL_STORE_DAYS`.

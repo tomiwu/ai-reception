@@ -13,8 +13,11 @@ import {
   type PersonBox,
   type PersonFilterResult,
   personsInZone,
+  staffBoxPresent,
+  staffPersonsInZone,
   trimLlmCallTimes,
 } from "../core/personFilter.ts";
+import { PERSON_FILTER_EMPTY_CONFIDENCE } from "../core/staffOccupancy.ts";
 import { emptyRateLimitState, type RateLimitState, tryTake } from "../core/rateLimit.ts";
 import { configuredZones } from "../core/zones.ts";
 import type { ZoneCrop } from "../frames/ImageOps.ts";
@@ -41,6 +44,7 @@ export type GatedLabelOutcome = {
   readonly labels: ReadonlyArray<GatedZoneLabel>;
   readonly gate: { readonly reason: GateDecisionReason };
   readonly filter?: PersonFilterResult | undefined;
+  readonly staffBoxPresent?: boolean;
   // Local classifier labels from this frame. Set in local mode.
   readonly local?: ReadonlyArray<ZoneLabel>;
   readonly chosen?: LocalLabelChosen;
@@ -120,6 +124,8 @@ export const makeGatedLabeler = () =>
       const sampleIntervalMs = (settings.llmSampleSeconds ?? 900) * 1_000;
       const maxCallsPerDay = settings.llmMaxCallsPerDay ?? 500;
       const minConfidence = settings.personMinConfidence ?? 0.5;
+      const staffMinConfidence = settings.staffMinConfidence ?? 0.3;
+      const staffShape = zones.find((zone) => zone.zone === "staff")?.shape;
       const localOn = usesLocalForState(settings.localMode);
       const localMinConfidence = settings.localMinConfidence ?? 0.8;
 
@@ -162,6 +168,7 @@ export const makeGatedLabeler = () =>
                   boxes,
                   zones,
                   minConfidence,
+                  staffMinConfidence,
                   lastRealLlmAt: llmCallTimes.at(-1),
                   llmCallTimes,
                   now,
@@ -182,15 +189,25 @@ export const makeGatedLabeler = () =>
         boxes: ReadonlyArray<PersonBox>,
         at: number,
       ): ReadonlyArray<GatedZoneLabel> =>
-        zones.map(({ zone, shape }) => ({
-          zone,
-          persons: personsInZone(boxes, shape, minConfidence),
-          confidence: 1,
-          model: detector.modelName,
-          at,
-          reused: false,
-          source: "person_filter",
-        }));
+        zones.map(({ zone, shape }) => {
+          const persons =
+            zone === "staff"
+              ? staffPersonsInZone(boxes, shape, staffMinConfidence)
+              : personsInZone(boxes, shape, minConfidence);
+          const confidence = zone === "staff" && persons < 1 ? PERSON_FILTER_EMPTY_CONFIDENCE : 1;
+          return {
+            zone,
+            persons,
+            confidence,
+            model: detector.modelName,
+            at,
+            reused: false,
+            source: "person_filter",
+          };
+        });
+
+      const staffBoxOnFrame = (boxes: ReadonlyArray<PersonBox>): boolean =>
+        staffBoxPresent(boxes, staffShape, staffMinConfidence);
 
       const reusedOutcome = (
         labels: ReadonlyArray<GatedZoneLabel>,
@@ -235,9 +252,17 @@ export const makeGatedLabeler = () =>
                 labelerStatus: "ok" as const,
               }));
 
+            const attachStaffBox = (outcome: GatedLabelOutcome): GatedLabelOutcome =>
+              filtered === undefined
+                ? outcome
+                : { ...outcome, staffBoxPresent: staffBoxOnFrame(filtered.boxes) };
+
             const detectorOutcome = (boxes: ReadonlyArray<PersonBox>) => {
               const labels = detectorLabels(boxes, crops[0]?.at ?? now);
-              return storeLabels(labels).pipe(Effect.as({ labels, gate, filter }));
+              const present = staffBoxOnFrame(boxes);
+              return storeLabels(labels).pipe(
+                Effect.as({ labels, gate, filter, staffBoxPresent: present }),
+              );
             };
 
             // A still scene: fresh detector labels, or the last labels again without the detector.
@@ -289,7 +314,7 @@ export const makeGatedLabeler = () =>
                     }),
                   );
                   yield* storeLabels(labels);
-                  return { labels, gate, filter, local, chosen: "local" };
+                  return attachStaffBox({ labels, gate, filter, local, chosen: "local" });
                 }
                 pendingLocal = { local, chosen: "llm" };
               }
@@ -337,18 +362,22 @@ export const makeGatedLabeler = () =>
                 labels.map((item) => ({ ...item, reused: false, source: "llm" as const })),
               ),
               Effect.tap(storeLabels),
-              Effect.map((labels): GatedLabelOutcome => {
-                if (pendingLocal === undefined) {
-                  return { labels, gate, filter };
-                }
-                return {
-                  labels,
-                  gate,
-                  filter,
-                  ...(pendingLocal.local === undefined ? {} : { local: pendingLocal.local }),
-                  chosen: pendingLocal.chosen,
-                };
-              }),
+              Effect.map(
+                (labels): GatedLabelOutcome =>
+                  attachStaffBox(
+                    pendingLocal === undefined
+                      ? { labels, gate, filter }
+                      : {
+                          labels,
+                          gate,
+                          filter,
+                          ...(pendingLocal.local === undefined
+                            ? {}
+                            : { local: pendingLocal.local }),
+                          chosen: pendingLocal.chosen,
+                        },
+                  ),
+              ),
               Effect.catch((error) =>
                 setLabelerStatus("failing").pipe(Effect.andThen(reuseOrFail(fresh, error, gate))),
               ),

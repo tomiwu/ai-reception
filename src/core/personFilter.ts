@@ -1,5 +1,5 @@
 import type { GateDecisionReason } from "./motionGate.ts";
-import { type NamedZoneShape, pointInZone, type ZoneShape } from "./zones.ts";
+import { boxOverlapsZone, type NamedZoneShape, pointInZone, type ZoneShape } from "./zones.ts";
 
 export type PersonBox = {
   readonly x: number;
@@ -21,6 +21,7 @@ export type PersonFilterInput = {
   readonly boxes: ReadonlyArray<PersonBox>;
   readonly zones: ReadonlyArray<NamedZoneShape>;
   readonly minConfidence: number;
+  readonly staffMinConfidence: number;
   readonly lastRealLlmAt: number | undefined;
   readonly llmCallTimes: ReadonlyArray<number>;
   readonly now: number;
@@ -46,6 +47,31 @@ export const personsInZone = (
       box.confidence >= minConfidence && pointInZone(shape, box.x + box.w / 2, box.y + box.h / 2),
   ).length;
 
+// The staff zone uses overlap and a separate confidence threshold.
+export const staffPersonsInZone = (
+  boxes: ReadonlyArray<PersonBox>,
+  shape: ZoneShape,
+  staffMinConfidence: number,
+): number =>
+  boxes.filter((box) => box.confidence >= staffMinConfidence && boxOverlapsZone(shape, box)).length;
+
+export const staffBoxPresent = (
+  boxes: ReadonlyArray<PersonBox>,
+  staffShape: ZoneShape | undefined,
+  staffMinConfidence: number,
+): boolean =>
+  staffShape === undefined ? false : staffPersonsInZone(boxes, staffShape, staffMinConfidence) > 0;
+
+const zoneHasPerson = (
+  zone: NamedZoneShape,
+  boxes: ReadonlyArray<PersonBox>,
+  minConfidence: number,
+  staffMinConfidence: number,
+): boolean =>
+  zone.zone === "staff"
+    ? staffPersonsInZone(boxes, zone.shape, staffMinConfidence) > 0
+    : personsInZone(boxes, zone.shape, minConfidence) > 0;
+
 export const trimLlmCallTimes = (
   llmCallTimes: ReadonlyArray<number>,
   now: number,
@@ -56,7 +82,9 @@ export const decidePersonFilter = (input: PersonFilterInput): PersonFilterResult
     return result("reuse");
   }
   const occupied = input.zones
-    .filter((zone) => personsInZone(input.boxes, zone.shape, input.minConfidence) > 0)
+    .filter((zone) =>
+      zoneHasPerson(zone, input.boxes, input.minConfidence, input.staffMinConfidence),
+    )
     .map((zone) => zone.zone);
   // The wait alert needs guest labels, so the daily cap does not stop a guest-zone call.
   if (occupied.includes("guest")) {

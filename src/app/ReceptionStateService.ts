@@ -7,6 +7,13 @@ import {
   observe,
   type ZoneTrack,
 } from "../core/occupancy.ts";
+import {
+  emptyStaffOccupancy,
+  observeStaff,
+  staffEffectiveOccupied,
+  type StaffOccupancySettings,
+  type StaffOccupancyState,
+} from "../core/staffOccupancy.ts";
 import { type ReceptionState, receptionStateOf } from "../core/receptionState.ts";
 import type { Zone } from "../core/zones.ts";
 import type { ZoneLabel } from "../label/Labeler.ts";
@@ -39,14 +46,22 @@ export type ReceptionSnapshot = {
 
 export type ReceptionStateServiceOptions = {
   readonly occupancy: OccupancySettings;
+  readonly staff: StaffOccupancySettings;
   readonly hasStaffZone: boolean;
+};
+
+export type ObserveFrameMeta = {
+  readonly staffBoxPresent: boolean;
 };
 
 export interface ReceptionStateServiceApi {
   readonly current: Effect.Effect<ReceptionSnapshot>;
   readonly changes: Stream.Stream<ZoneChangeEvent>;
   readonly occupancy: Stream.Stream<ZoneOccupancySnapshot>;
-  readonly observe: (labels: ReadonlyArray<ObservedZoneLabel>) => Effect.Effect<void>;
+  readonly observe: (
+    labels: ReadonlyArray<ObservedZoneLabel>,
+    meta?: ObserveFrameMeta,
+  ) => Effect.Effect<void>;
 }
 
 export class ReceptionStateService extends Context.Service<
@@ -58,6 +73,7 @@ type Tracks = Readonly<Record<Zone, ZoneTrack>>;
 
 type Model = {
   readonly tracks: Tracks;
+  readonly staffTrack: StaffOccupancyState;
   readonly guestWaitStart: number | undefined;
   readonly lastLabels: ReadonlyArray<ZoneLabel>;
   readonly recentChanges: ReadonlyArray<ZoneChangeEvent>;
@@ -70,13 +86,33 @@ type StepResult = {
 
 const ZONES: ReadonlyArray<Zone> = ["guest", "staff"];
 
-const stateOf = (tracks: Tracks): ReceptionState =>
-  receptionStateOf({ guest: tracks.guest.occupied, staff: tracks.staff.occupied });
+const staffOccupiedAt = (
+  model: Model,
+  at: number,
+  staff: StaffOccupancySettings,
+  hasStaffZone: boolean,
+): boolean => (hasStaffZone ? staffEffectiveOccupied(model.staffTrack, at, staff) : false);
 
-const snapshotOf = (model: Model): ReceptionSnapshot => ({
-  state: stateOf(model.tracks),
+const stateOf = (
+  model: Model,
+  at: number,
+  staff: StaffOccupancySettings,
+  hasStaffZone: boolean,
+): ReceptionState =>
+  receptionStateOf({
+    guest: model.tracks.guest.occupied,
+    staff: staffOccupiedAt(model, at, staff, hasStaffZone),
+  });
+
+const snapshotOf = (
+  model: Model,
+  at: number,
+  staff: StaffOccupancySettings,
+  hasStaffZone: boolean,
+): ReceptionSnapshot => ({
+  state: stateOf(model, at, staff, hasStaffZone),
   guest: model.tracks.guest.occupied,
-  staff: model.tracks.staff.occupied,
+  staff: staffOccupiedAt(model, at, staff, hasStaffZone),
   guestWaitStart: model.guestWaitStart,
   lastLabels: model.lastLabels,
   recentChanges: model.recentChanges,
@@ -88,36 +124,61 @@ const step = (
   labels: ReadonlyArray<ObservedZoneLabel>,
   zones: ReadonlyArray<Zone>,
   settings: OccupancySettings,
+  staffSettings: StaffOccupancySettings,
+  hasStaffZone: boolean,
+  meta: ObserveFrameMeta | undefined,
 ): readonly [StepResult, Model] => {
   const at = labels.reduce((max, item) => Math.max(max, item.at), 0);
   const trackOf = (zone: Zone): ZoneTrack => {
     const before = model.tracks[zone];
     const label = labels.find((item) => item.zone === zone);
-    return label !== undefined && zones.includes(zone) && label.reused !== true
+    return label !== undefined && zones.includes(zone) && zone === "guest" && label.reused !== true
       ? observe(before, label, settings)
       : before;
   };
-  const tracks: Tracks = { guest: trackOf("guest"), staff: trackOf("staff") };
-  const state = stateOf(tracks);
-  const events = ZONES.filter((zone) => tracks[zone].occupied !== model.tracks[zone].occupied).map(
-    (zone): ZoneChangeEvent => ({
+  const tracks: Tracks = { guest: trackOf("guest"), staff: model.tracks.staff };
+  const staffLabel = labels.find((item) => item.zone === "staff");
+  const staffTrack =
+    hasStaffZone && staffLabel !== undefined
+      ? observeStaff(
+          model.staffTrack,
+          {
+            label: staffLabel,
+            staffBoxPresent: meta?.staffBoxPresent ?? false,
+            reused: staffLabel.reused === true,
+          },
+          staffSettings,
+        )
+      : model.staffTrack;
+  const staff = staffOccupiedAt({ ...model, tracks, staffTrack }, at, staffSettings, hasStaffZone);
+  const staffBefore = staffOccupiedAt(model, at, staffSettings, hasStaffZone);
+  const state = stateOf({ ...model, tracks, staffTrack }, at, staffSettings, hasStaffZone);
+  const events: ZoneChangeEvent[] = [];
+  if (tracks.guest.occupied !== model.tracks.guest.occupied) {
+    events.push({
       at,
-      zone,
-      change: tracks[zone].occupied ? "occupied" : "empty",
+      zone: "guest",
+      change: tracks.guest.occupied ? "occupied" : "empty",
       state,
-    }),
-  );
-  const waiting = tracks.guest.occupied && !tracks.staff.occupied;
+    });
+  }
+  if (hasStaffZone && staff !== staffBefore) {
+    events.push({
+      at,
+      zone: "staff",
+      change: staff ? "occupied" : "empty",
+      state,
+    });
+  }
+  const waiting = tracks.guest.occupied && !staff;
   const next: Model = {
     tracks,
+    staffTrack,
     guestWaitStart: waiting ? (model.guestWaitStart ?? at) : undefined,
     lastLabels: labels,
     recentChanges: [...model.recentChanges, ...events].slice(-RING_SIZE),
   };
-  const occupancy =
-    events.length > 0
-      ? { guest: tracks.guest.occupied, staff: tracks.staff.occupied, at }
-      : undefined;
+  const occupancy = events.length > 0 ? { guest: tracks.guest.occupied, staff, at } : undefined;
   return [{ events, occupancy }, next];
 };
 
@@ -130,6 +191,7 @@ export const ReceptionStateServiceLive = (
       const zones = ZONES.filter((zone) => zone === "guest" || options.hasStaffZone);
       const modelRef = yield* Ref.make<Model>({
         tracks: { guest: emptyZoneTrack(), staff: emptyZoneTrack() },
+        staffTrack: emptyStaffOccupancy(),
         guestWaitStart: undefined,
         lastLabels: [],
         recentChanges: [],
@@ -149,15 +211,29 @@ export const ReceptionStateServiceLive = (
           { discard: true },
         );
 
+      const snapshotNow = Effect.gen(function* () {
+        const model = yield* Ref.get(modelRef);
+        const at = model.lastLabels.reduce((max, item) => Math.max(max, item.at), 0);
+        return snapshotOf(model, at, options.staff, options.hasStaffZone);
+      });
+
       return {
-        current: Effect.map(Ref.get(modelRef), snapshotOf),
+        current: snapshotNow,
         changes: Stream.fromPubSub(changesPubSub),
         occupancy: Stream.fromPubSub(occupancyPubSub),
-        observe: (labels) =>
+        observe: (labels, meta) =>
           Effect.gen(function* () {
             yield* logLowConfidence(labels);
             const { events, occupancy } = yield* Ref.modify(modelRef, (model) =>
-              step(model, labels, zones, options.occupancy),
+              step(
+                model,
+                labels,
+                zones,
+                options.occupancy,
+                options.staff,
+                options.hasStaffZone,
+                meta,
+              ),
             );
             yield* PubSub.publishAll(changesPubSub, events);
             if (occupancy !== undefined) {

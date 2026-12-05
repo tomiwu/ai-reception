@@ -107,12 +107,21 @@ export const runFramePipeline = (frames: Stream.Stream<Frame, FrameSourceError>)
           zones: storeZones,
           filter: outcome.filter,
         });
-        if (alertFrames !== undefined && qualifiesAlertPhoto(labels, minConfidence)) {
+        const observeMeta =
+          outcome.staffBoxPresent === undefined
+            ? undefined
+            : { staffBoxPresent: outcome.staffBoxPresent };
+        yield* reception.observe(
+          labels.map((label) => ({ ...label, at: frame.at })),
+          observeMeta,
+        );
+        const snapshot = yield* reception.current;
+        if (
+          alertFrames !== undefined &&
+          qualifiesAlertPhoto(labels, minConfidence, !snapshot.staff)
+        ) {
           yield* alertFrames.noteAlertPhotoCandidate(frame);
         }
-        // The gated labeler can give old labels again. The frame time moves the debounce on.
-        yield* reception.observe(labels.map((label) => ({ ...label, at: frame.at })));
-        const snapshot = yield* reception.current;
         if (shadowMode) {
           const local = localOn ? outcome.local : yield* localLabels(crops);
           const llm =

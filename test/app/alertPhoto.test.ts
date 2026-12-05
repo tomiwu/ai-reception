@@ -31,7 +31,7 @@ describe("qualifiesAlertPhoto", () => {
     expect(qualifiesAlertPhoto([zoneLabel("guest", 1, true)], 0.5)).toBe(false);
     expect(qualifiesAlertPhoto([zoneLabel("guest", 0, false)], 0.5)).toBe(false);
     expect(qualifiesAlertPhoto([guest], 0.95)).toBe(false);
-    expect(qualifiesAlertPhoto([guest, zoneLabel("staff", 1, false)], 0.5)).toBe(false);
+    expect(qualifiesAlertPhoto([guest, zoneLabel("staff", 1, false)], 0.5, false)).toBe(false);
   });
 });
 

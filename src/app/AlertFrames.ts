@@ -18,15 +18,15 @@ type State = {
 export const qualifiesAlertPhoto = (
   labels: ReadonlyArray<GatedZoneLabel>,
   minConfidence: number,
+  staffEmpty = true,
 ): boolean => {
   const guest = labels.find((item) => item.zone === "guest");
-  const staff = labels.find((item) => item.zone === "staff");
   return (
+    staffEmpty &&
     guest !== undefined &&
     !guest.reused &&
     guest.confidence >= minConfidence &&
-    guest.persons >= 1 &&
-    (staff === undefined || staff.persons < 1)
+    guest.persons >= 1
   );
 };
 

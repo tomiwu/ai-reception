@@ -108,6 +108,12 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
     VisitNotifyGateLive,
     ReceptionStateServiceLive({
       occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
+      staff: {
+        minConfidence: 0.5,
+        occupiedFrames: 2,
+        staffEmptyFrames: 4,
+        staffMemoryMs: 45_000,
+      },
       hasStaffZone: false,
     }),
   );
