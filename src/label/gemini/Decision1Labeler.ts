@@ -1,5 +1,16 @@
 import { Buffer } from "node:buffer";
-import { Cause, Clock, Context, Duration, Effect, Layer, Redacted, Ref, Schema } from "effect";
+import {
+  Cause,
+  Clock,
+  Context,
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Redacted,
+  Ref,
+  Schema,
+} from "effect";
 import { DEFAULT_DECISION1_MODEL, SettingsConfig } from "../../config/Config.ts";
 import {
   DEFAULT_DECISION1_QUESTIONS,
@@ -11,9 +22,8 @@ import {
   DECISION1_INPUT_USD_PER_MILLION,
   usdFromInputTokens,
 } from "../../core/evaluationRecord.ts";
-import type { PersonBox } from "../../core/personFilter.ts";
-import { trimLlmCallTimes } from "../../core/personFilter.ts";
-import { emptyRateLimitState, tryTake } from "../../core/rateLimit.ts";
+import { type PersonBox, trimLlmCallTimes } from "../../core/personFilter.ts";
+import { emptyRateLimitState, type RateLimitState, tryTake } from "../../core/rateLimit.ts";
 import { FaceBlur } from "../FaceBlur.ts";
 
 export type Decision1Answer = {
@@ -46,7 +56,7 @@ const NoulAnswerSchema = Schema.Struct({
 });
 
 const DecisionResponseSchema = Schema.Struct({
-  answers: Schema.Unknown,
+  answers: Schema.Record(Schema.String, Schema.Unknown),
   usage: Schema.optional(
     Schema.Struct({
       total_input_tokens: Schema.optional(Schema.Number),
@@ -55,8 +65,7 @@ const DecisionResponseSchema = Schema.Struct({
   ),
 });
 
-const decodeResponse = Schema.decodeUnknownEffect(DecisionResponseSchema);
-const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeResponse = Schema.decodeUnknownEffect(Schema.fromJsonString(DecisionResponseSchema));
 
 type FetchLike = (
   url: string,
@@ -119,10 +128,7 @@ export const buildDecision1RequestBody = (
   questions: questionsForApi(questions),
 });
 
-const decodeNoulAnswer = (value: unknown) =>
-  Schema.decodeUnknownEffect(NoulAnswerSchema)(value).pipe(
-    Effect.mapError(() => "bad_answer" as const),
-  );
+const decodeNoulAnswer = Schema.decodeUnknownOption(NoulAnswerSchema);
 
 export class Decision1Labeler extends Context.Service<
   Decision1Labeler,
@@ -134,6 +140,8 @@ export class Decision1Labeler extends Context.Service<
   }
 >()("Decision1Labeler") {}
 
+type Quota = { readonly minute: RateLimitState; readonly day: ReadonlyArray<number> };
+
 export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch(url, init)) =>
   Layer.effect(
     Decision1Labeler,
@@ -142,165 +150,110 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
       const faceBlur = yield* FaceBlur;
       const apiKey = Redacted.value(settings.geminiApiKey);
       const model = settings.decision1Model ?? DEFAULT_DECISION1_MODEL;
-      const baseUrl =
-        settings.geminiBaseUrl ?? new URL("https://generativelanguage.googleapis.com");
-      const endpoint = decisionsUrl(baseUrl);
-      const timeoutSeconds = settings.llmTimeoutSeconds ?? 15;
+      const endpoint = decisionsUrl(
+        settings.geminiBaseUrl ?? new URL("https://generativelanguage.googleapis.com"),
+      );
+      const timeout = Duration.seconds(settings.llmTimeoutSeconds ?? 15);
       const maxPerMinute = settings.decision1MaxCallsPerMinute ?? 12;
       const maxPerDay = settings.decision1MaxCallsPerDay ?? 500;
-      const questions = DEFAULT_DECISION1_QUESTIONS;
-      const enabled = enabledDecision1Questions(questions);
-      const questionListVersionId = decision1QuestionListVersionId(questions);
-      const rateRef = yield* Ref.make(emptyRateLimitState());
-      const callTimesRef = yield* Ref.make<ReadonlyArray<number>>([]);
+      const enabled = enabledDecision1Questions(DEFAULT_DECISION1_QUESTIONS);
+      const questionListVersionId = decision1QuestionListVersionId(DEFAULT_DECISION1_QUESTIONS);
+      const quotaRef = yield* Ref.make<Quota>({ minute: emptyRateLimitState(), day: [] });
 
+      // One atomic step, so concurrent calls cannot pass the caps.
+      const takeQuota = (now: number) =>
+        Ref.modify(quotaRef, (quota): readonly [string | undefined, Quota] => {
+          const day = trimLlmCallTimes(quota.day, now);
+          if (day.length >= maxPerDay) {
+            return ["daily_quota", { ...quota, day }];
+          }
+          const take = tryTake(quota.minute, now, maxPerMinute);
+          if (!take.allowed) {
+            return ["rate_limited", { minute: take.state, day }];
+          }
+          return [undefined, { minute: take.state, day: [...day, now] }];
+        });
+
+      const post = (body: string) =>
+        Effect.tryPromise({
+          try: async (signal) => {
+            const raw = await fetchImpl(endpoint.href, {
+              method: "POST",
+              headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+              body,
+              signal,
+            });
+            return { status: raw.status, text: await raw.text() };
+          },
+          catch: () => "http_failed",
+        }).pipe(
+          Effect.timeout(timeout),
+          Effect.mapError((error) => (Cause.isTimeoutError(error) ? "timeout" : error)),
+        );
+
+      const call = (
+        frameJpeg: Uint8Array,
+        personBoxes: ReadonlyArray<PersonBox> | undefined,
+        startedAt: number,
+      ): Effect.Effect<Decision1Success, string> =>
+        Effect.gen(function* () {
+          if (enabled.length === 0) {
+            return yield* Effect.fail("no_enabled_questions");
+          }
+          const refused = yield* takeQuota(startedAt);
+          if (refused !== undefined) {
+            return yield* Effect.fail(refused);
+          }
+          const blurred = yield* faceBlur
+            .llmFrameJpeg({ frameJpeg, personBoxes })
+            .pipe(Effect.mapError((error) => error.reason));
+          const response = yield* post(
+            JSON.stringify(buildDecision1RequestBody(model, blurred, enabled)),
+          );
+          if (response.status < 200 || response.status >= 300) {
+            return yield* Effect.fail(`http_${response.status}`);
+          }
+          const parsed = yield* decodeResponse(response.text).pipe(
+            Effect.mapError(() => "bad_response"),
+          );
+          const answers: Array<Decision1Answer> = [];
+          for (const question of enabled) {
+            const answer = decodeNoulAnswer(parsed.answers[question.id]);
+            if (Option.isNone(answer)) {
+              return yield* Effect.fail("missing_answer");
+            }
+            answers.push({ questionId: question.id, ...answer.value });
+          }
+          const inputTokens =
+            parsed.usage?.total_input_tokens ?? parsed.usage?.promptTokenCount ?? 0;
+          return {
+            ok: true,
+            modelId: model,
+            questionListVersionId,
+            answers,
+            latencyMs: (yield* Clock.currentTimeMillis) - startedAt,
+            inputTokens,
+            costUsdEstimate: usdFromInputTokens(inputTokens, DECISION1_INPUT_USD_PER_MILLION),
+          } as const;
+        });
+
+      // A failure is a result, not an error. Thus the caller always gets a row value.
       const evaluate = (
         frameJpeg: Uint8Array,
         personBoxes: ReadonlyArray<PersonBox> | undefined,
       ): Effect.Effect<Decision1Result> =>
         Effect.gen(function* () {
           const startedAt = yield* Clock.currentTimeMillis;
-          if (enabled.length === 0) {
-            return { ok: false, reason: "no_enabled_questions", latencyMs: 0 } as const;
-          }
-          const now = startedAt;
-          const dayTimes = trimLlmCallTimes(yield* Ref.get(callTimesRef), now);
-          if (dayTimes.length >= maxPerDay) {
-            return { ok: false, reason: "daily_quota", latencyMs: 0 } as const;
-          }
-          const take = tryTake(yield* Ref.get(rateRef), now, maxPerMinute);
-          if (!take.allowed) {
-            return { ok: false, reason: "rate_limited", latencyMs: 0 } as const;
-          }
-          yield* Ref.set(rateRef, take.state);
-
-          const blurred = yield* faceBlur.llmFrameJpeg({ frameJpeg, personBoxes }).pipe(
-            Effect.match({
-              onFailure: (error) => ({ _tag: "Fail" as const, reason: error.reason }),
-              onSuccess: (jpeg) => ({ _tag: "Ok" as const, jpeg }),
-            }),
-          );
-          if (blurred._tag === "Fail") {
-            return {
-              ok: false,
-              reason: blurred.reason,
-              latencyMs: (yield* Clock.currentTimeMillis) - startedAt,
-            } as const;
-          }
-
-          yield* Ref.set(callTimesRef, [...dayTimes, now]);
-          const body = JSON.stringify(buildDecision1RequestBody(model, blurred.jpeg, enabled));
-          const response = yield* Effect.tryPromise({
-            try: async (signal) => {
-              const raw = await fetchImpl(endpoint.href, {
-                method: "POST",
-                headers: {
-                  "content-type": "application/json",
-                  "x-goog-api-key": apiKey,
-                },
-                body,
-                signal,
-              });
-              return {
-                status: raw.status,
-                headers: raw.headers,
-                text: await raw.text(),
-              };
-            },
-            catch: (error) =>
-              error instanceof Error &&
-              (error.name === "AbortError" || error.name === "TimeoutError")
-                ? "timeout"
-                : "http_failed",
-          }).pipe(
-            Effect.timeout(Duration.seconds(timeoutSeconds)),
-            Effect.catch((error) =>
-              Effect.succeed(
-                Cause.isTimeoutError(error) || error === "timeout"
-                  ? ({ status: 0, headers: { get: () => null }, text: "timeout" } as const)
-                  : ({ status: 0, headers: { get: () => null }, text: String(error) } as const),
-              ),
+          return yield* call(frameJpeg, personBoxes, startedAt).pipe(
+            Effect.catch((reason) =>
+              Effect.gen(function* () {
+                yield* Effect.logWarning({ event: "decision1_eval_failed", reason });
+                const latencyMs = (yield* Clock.currentTimeMillis) - startedAt;
+                return { ok: false, reason, latencyMs } as const;
+              }),
             ),
           );
-
-          const latencyMs = (yield* Clock.currentTimeMillis) - startedAt;
-          if (response.status === 429) {
-            yield* Effect.logWarning({ event: "decision1_failed", reason: "http_429" });
-            return { ok: false, reason: "http_429", latencyMs } as const;
-          }
-          if (response.status < 200 || response.status >= 300) {
-            yield* Effect.logWarning({
-              event: "decision1_failed",
-              status: response.status,
-              reason: response.text.slice(0, 120),
-            });
-            return {
-              ok: false,
-              reason: response.status === 400 ? "http_400" : `http_${response.status}`,
-              latencyMs,
-            } as const;
-          }
-
-          const json = yield* decodeJson(response.text).pipe(
-            Effect.mapError(() => "bad_json" as const),
-            Effect.match({
-              onFailure: () => ({ _tag: "Fail" as const, reason: "bad_response" as const }),
-              onSuccess: (value) => ({ _tag: "Ok" as const, value }),
-            }),
-          );
-          if (json._tag === "Fail") {
-            return { ok: false, reason: json.reason, latencyMs } as const;
-          }
-          const parsed = yield* decodeResponse(json.value).pipe(
-            Effect.mapError(() => "bad_response" as const),
-            Effect.match({
-              onFailure: () => ({ _tag: "Fail" as const, reason: "bad_response" as const }),
-              onSuccess: (value) => ({ _tag: "Ok" as const, value }),
-            }),
-          );
-          if (parsed._tag === "Fail") {
-            return { ok: false, reason: parsed.reason, latencyMs } as const;
-          }
-          if (typeof parsed.value.answers !== "object" || parsed.value.answers === null) {
-            return { ok: false, reason: "bad_response", latencyMs } as const;
-          }
-          const answersMap = parsed.value.answers as Record<string, unknown>;
-
-          const answers: Array<Decision1Answer> = [];
-          for (const question of enabled) {
-            const answer = yield* decodeNoulAnswer(answersMap[question.id]).pipe(
-              Effect.match({
-                onFailure: () => ({ _tag: "Fail" as const }),
-                onSuccess: (value) => ({ _tag: "Ok" as const, value }),
-              }),
-            );
-            if (answer._tag === "Fail") {
-              return { ok: false, reason: "missing_answer", latencyMs } as const;
-            }
-            answers.push({
-              questionId: question.id,
-              noul: answer.value.noul,
-              confidence: answer.value.confidence,
-            });
-          }
-          const inputTokens =
-            parsed.value.usage?.total_input_tokens ?? parsed.value.usage?.promptTokenCount ?? 0;
-          return {
-            ok: true,
-            modelId: model,
-            questionListVersionId,
-            answers,
-            latencyMs,
-            inputTokens,
-            costUsdEstimate: usdFromInputTokens(inputTokens, DECISION1_INPUT_USD_PER_MILLION),
-          } as const;
-        }).pipe(
-          Effect.tap((result) =>
-            result.ok
-              ? Effect.void
-              : Effect.logWarning({ event: "decision1_eval_failed", reason: result.reason }),
-          ),
-        );
+        });
 
       return { evaluate };
     }),

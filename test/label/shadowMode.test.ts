@@ -15,6 +15,7 @@ import { utcDayKey } from "../../src/core/utcDay.ts";
 import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
 import { LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
+import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { GatedLabelerLive } from "../../src/label/GatedLabeler.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
 import { LabelStoreLive } from "../../src/label/LabelStore.ts";
@@ -26,8 +27,6 @@ import {
 import { LocalClassifierTest } from "../../src/label/LocalClassifierTest.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
 import { ShadowStoreLive } from "../../src/label/ShadowStore.ts";
-import { evaluationTestLayers } from "./evaluationTestLayers.ts";
-import { asTestStack } from "./gatedLabelerTestLayer.ts";
 import { Review, ReviewNoop } from "../../src/notify/Review.ts";
 
 const grayJpeg = (fill: number) =>
@@ -62,29 +61,31 @@ const pipelineLayers = (
   patch?: Partial<Settings>,
   reviewLayer: Layer.Layer<Review> = ReviewNoop,
 ) =>
-  asTestStack(
-    Layer.mergeAll(
-      ImageOpsLive,
-      LabelStoreLive,
-      ShadowStoreLive,
-      reviewLayer,
-      LatestFrameLive,
-      localLayer,
-      Layer.provideMerge(
-        GatedLabelerLive.pipe(
-          Layer.provide(evaluationTestLayers({ ...baseSettings(dataDir, localMode), ...patch })),
-          Layer.provide(localLayer),
+  Layer.mergeAll(
+    ImageOpsLive,
+    LabelStoreLive,
+    ShadowStoreLive,
+    reviewLayer,
+    LatestFrameLive,
+    localLayer,
+    GatedLabelerLive.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          LabelerTest(labelScript),
+          PersonDetectorTest([]),
+          FaceBlurNoop,
+          ShadowEvaluationNoop,
         ),
-        Layer.mergeAll(LabelerTest(labelScript), PersonDetectorTest([]), FaceBlurNoop),
       ),
-      ReceptionStateServiceLive({
-        occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
-        staff: {
-          minConfidence: 0.5,
-        },
-        hasStaffZone: true,
-      }),
+      Layer.provide(localLayer),
     ),
+    ReceptionStateServiceLive({
+      occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
+      staff: {
+        minConfidence: 0.5,
+      },
+      hasStaffZone: true,
+    }),
   ).pipe(
     Layer.provideMerge(
       Layer.succeed(SettingsConfig, { ...baseSettings(dataDir, localMode), ...patch }),

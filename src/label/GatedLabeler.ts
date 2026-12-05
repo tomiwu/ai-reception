@@ -1,4 +1,4 @@
-import { Clock, Context, Effect, Layer, Option, Ref, Semaphore } from "effect";
+import { Clock, Context, Duration, Effect, Layer, Option, Ref, Semaphore } from "effect";
 import { SettingsConfig, usesLocalForState } from "../config/Config.ts";
 import { decideLocalSwitch } from "../core/localSwitch.ts";
 import {
@@ -21,13 +21,13 @@ import { configuredZones } from "../core/zones.ts";
 import type { ZoneCrop } from "../frames/ImageOps.ts";
 import { FaceBlur } from "./FaceBlur.ts";
 import {
+  Labeler,
   LabelerBadResponse,
   type LabelerError,
   LabelerRateLimited,
   type ZoneLabel,
 } from "./Labeler.ts";
 import { LocalClassifier } from "./LocalClassifier.ts";
-import { LlmUsage } from "./LlmUsage.ts";
 import { PersonDetector } from "./PersonDetector.ts";
 import { ShadowEvaluation } from "./ShadowEvaluation.ts";
 
@@ -96,11 +96,11 @@ export const makeGatedLabeler = () =>
     GatedLabeler,
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
+      const inner = yield* Labeler;
+      const shadowEvaluation = yield* ShadowEvaluation;
       const faceBlur = yield* FaceBlur;
       const detector = yield* PersonDetector;
       const localClassifier = yield* LocalClassifier;
-      const shadowEvaluation = yield* ShadowEvaluation;
-      const llmUsage = yield* LlmUsage;
       const stateRef = yield* Ref.make<GatedState>({
         gate: emptyGateState(),
         rateLimit: emptyRateLimitState(),
@@ -161,28 +161,15 @@ export const makeGatedLabeler = () =>
         now: number,
       ) =>
         filterOn
-          ? Effect.gen(function* () {
-              const detectStarted = yield* Clock.currentTimeMillis;
-              const detected = yield* detector.detect(frameJpeg).pipe(
-                Effect.map((boxes) => boxes),
-                Effect.catchTag("PersonDetectorError", (error) =>
-                  warnOncePerMinute("lastDetectorWarnAt", now, {
-                    event: "person_detector_unavailable",
-                    reason: error.reason,
-                  }).pipe(Effect.as(undefined)),
-                ),
-              );
-              if (detected === undefined) {
-                return undefined;
-              }
-              const detectMs = (yield* Clock.currentTimeMillis) - detectStarted;
-              return {
-                boxes: detected,
-                detectMs,
+          ? detector.detect(frameJpeg).pipe(
+              Effect.timed,
+              Effect.map(([duration, boxes]) => ({
+                boxes,
+                detectMs: Duration.toMillis(duration),
                 result: decidePersonFilter({
                   motionReason,
                   motionGateEnabled,
-                  boxes: detected,
+                  boxes,
                   zones,
                   minConfidence,
                   staffMinConfidence,
@@ -192,8 +179,14 @@ export const makeGatedLabeler = () =>
                   sampleIntervalMs,
                   maxCallsPerDay,
                 }),
-              };
-            })
+              })),
+              Effect.catchTag("PersonDetectorError", (error) =>
+                warnOncePerMinute("lastDetectorWarnAt", now, {
+                  event: "person_detector_unavailable",
+                  reason: error.reason,
+                }).pipe(Effect.as(undefined)),
+              ),
+            )
           : Effect.succeed(undefined);
 
       const detectorLabels = (
@@ -375,46 +368,46 @@ export const makeGatedLabeler = () =>
               rateLimit: take.state,
               llmCallTimes: nextCallTimes,
             }));
-            const usageBefore = yield* llmUsage.snapshot();
-            const flashLiteStartedAt = yield* Clock.currentTimeMillis;
-            const frameId = String(crops[0]?.at ?? now);
-            return yield* shadowEvaluation
-              .runFlashLiteAndLog({
-                frameId,
-                at: crops[0]?.at ?? now,
-                frameJpeg: input.frameJpeg,
-                filter,
-                boxes: filtered?.boxes,
-                yoloxLatencyMs: filtered?.detectMs ?? 0,
-                flashLiteStartedAt,
-                usageBefore,
-                crops: llmCrops.value,
-              })
-              .pipe(
-                Effect.map((labels) =>
-                  labels.map((item) => ({ ...item, reused: false, source: "llm" as const })),
-                ),
-                Effect.tap((labels) => storeLabels(labels, true)),
-                Effect.map(
-                  (labels): GatedLabelOutcome =>
-                    attachStaffBox(
-                      pendingLocal === undefined
-                        ? { labels, gate, filter }
-                        : {
-                            labels,
-                            gate,
-                            filter,
-                            ...(pendingLocal.local === undefined
-                              ? {}
-                              : { local: pendingLocal.local }),
-                            chosen: pendingLocal.chosen,
-                          },
-                    ),
-                ),
-                Effect.catch((error) =>
-                  setLabelerStatus("failing").pipe(Effect.andThen(reuseOrFail(fresh, error, gate))),
-                ),
-              );
+            const live = inner.label(llmCrops.value);
+            // Alert candidates and periodic samples also go to the shadow evaluation log.
+            const logged =
+              filtered !== undefined && filterCallsLlm
+                ? shadowEvaluation.withLog(
+                    {
+                      at: crops[0]?.at ?? now,
+                      frameJpeg: input.frameJpeg,
+                      boxes: filtered.boxes,
+                      detectMs: filtered.detectMs,
+                      periodicSample: filtered.result.periodicSample,
+                    },
+                    live,
+                  )
+                : live;
+            return yield* logged.pipe(
+              Effect.map((labels) =>
+                labels.map((item) => ({ ...item, reused: false, source: "llm" as const })),
+              ),
+              Effect.tap((labels) => storeLabels(labels, true)),
+              Effect.map(
+                (labels): GatedLabelOutcome =>
+                  attachStaffBox(
+                    pendingLocal === undefined
+                      ? { labels, gate, filter }
+                      : {
+                          labels,
+                          gate,
+                          filter,
+                          ...(pendingLocal.local === undefined
+                            ? {}
+                            : { local: pendingLocal.local }),
+                          chosen: pendingLocal.chosen,
+                        },
+                  ),
+              ),
+              Effect.catch((error) =>
+                setLabelerStatus("failing").pipe(Effect.andThen(reuseOrFail(fresh, error, gate))),
+              ),
+            );
           }),
         );
 

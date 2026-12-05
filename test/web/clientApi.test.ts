@@ -31,12 +31,11 @@ import { FrameSourceTest } from "../../src/frames/FrameSourceTest.ts";
 import { FrameStreamStatusLive } from "../../src/frames/FrameStreamStatus.ts";
 import { LatestFrame, LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
+import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
 import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
-import { LlmUsageLive } from "../../src/label/LlmUsage.ts";
-import { shadowEvaluationNoop } from "../label/evaluationTestLayers.ts";
 import { NotifierTestLive, NotifierTestRecorder } from "../../src/notify/NotifierTest.ts";
 import { ReviewNoop } from "../../src/notify/Review.ts";
 import { TelegramClient, type TelegramClientService } from "../../src/notify/TelegramClient.ts";
@@ -120,11 +119,16 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
   const services = Layer.mergeAll(
     FrameStreamStatusLive,
     FrameSourceTest([{ jpeg: tinyJpeg, at: 1 }]),
-    Layer.provideMerge(
-      makeGatedLabeler().pipe(
-        Layer.provide(Layer.mergeAll(config, LlmUsageLive, shadowEvaluationNoop)),
+    makeGatedLabeler().pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          LabelerTest([]),
+          PersonDetectorTest([]),
+          LocalClassifierNoop,
+          FaceBlurNoop,
+          ShadowEvaluationNoop,
+        ),
       ),
-      Layer.mergeAll(LabelerTest([]), PersonDetectorTest([]), LocalClassifierNoop, FaceBlurNoop),
     ),
     LatestFrameLive,
     ClientApiEventsLive,

@@ -2,7 +2,6 @@ import { assert, describe, it } from "@effect/vitest";
 import { Duration, Effect, Layer, Option, Redacted, Schedule, Schema, Stream } from "effect";
 import sharp from "sharp";
 import { makeServiceLayers } from "../../src/app/layers.ts";
-import { asTestStack } from "../label/gatedLabelerTestLayer.ts";
 import { runService } from "../../src/app/service.ts";
 import { loadSettings, SettingsConfig } from "../../src/config/Config.ts";
 import type { ZoneLabel } from "../../src/label/Labeler.ts";
@@ -83,13 +82,11 @@ describe("service e2e", () => {
           clientToken: Redacted.make("example-bar-api-token-24chars-min"),
         };
         const labeler = LabelerTest([guestLabel(1), guestLabel(1), guestLabel(0)]);
-        const layers = asTestStack(
-          Layer.mergeAll(
-            makeServiceLayers({ telegramApiBase: telegram.baseUrl, labelerLayer: labeler }),
-            labeler,
-            jsonLoggerLayer("error"),
-          ).pipe(Layer.provideMerge(Layer.succeed(SettingsConfig, settings))),
-        );
+        const layers = Layer.mergeAll(
+          makeServiceLayers({ telegramApiBase: telegram.baseUrl, labelerLayer: labeler }),
+          labeler,
+          jsonLoggerLayer("error"),
+        ).pipe(Layer.provideMerge(Layer.succeed(SettingsConfig, settings)));
 
         const bodies = (method: string): Array<Record<string, unknown>> =>
           telegram.requests
@@ -145,7 +142,7 @@ describe("service e2e", () => {
 
         // The service runs until the checks end or fail.
         yield* Effect.raceFirst(checks, runService).pipe(Effect.provide(layers));
-      }) as Effect.Effect<void, unknown, never>,
+      }),
     10_000,
   );
 });

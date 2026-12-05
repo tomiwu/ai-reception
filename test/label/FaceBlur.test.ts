@@ -5,14 +5,13 @@ import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import type { FaceBox } from "../../src/core/faceBlur.ts";
 import { ImageOps, ImageOpsLive, type ZoneCrop } from "../../src/frames/ImageOps.ts";
 import { FaceBlur, FaceBlurNoop, makeFaceBlur } from "../../src/label/FaceBlur.ts";
+import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { FaceDetectorError } from "../../src/label/FaceDetector.ts";
 import {
   type FaceDetectorScriptEntry,
   FaceDetectorTest,
 } from "../../src/label/FaceDetectorTest.ts";
 import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
-import { evaluationTestLayers } from "./evaluationTestLayers.ts";
-import { asTestStack } from "./gatedLabelerTestLayer.ts";
 import type { ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
 import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
@@ -85,15 +84,15 @@ const gatedLayer = (
   detectorScript: ReadonlyArray<FaceDetectorScriptEntry>,
   cfg: Settings = baseSettings(),
 ) =>
-  asTestStack(
-    Layer.provideMerge(
-      makeGatedLabeler().pipe(Layer.provide(evaluationTestLayers(cfg))),
-      Layer.mergeAll(
-        LabelerTest([guestLabels, guestLabels]),
-        PersonDetectorTest([]),
-        LocalClassifierNoop,
-        faceBlurLayer(detectorScript, cfg),
-      ),
+  Layer.provideMerge(
+    makeGatedLabeler(),
+    Layer.mergeAll(
+      Layer.succeed(SettingsConfig, cfg),
+      LabelerTest([guestLabels, guestLabels]),
+      PersonDetectorTest([]),
+      LocalClassifierNoop,
+      faceBlurLayer(detectorScript, cfg),
+      ShadowEvaluationNoop,
     ),
   ).pipe(Layer.provideMerge(ImageOpsLive));
 

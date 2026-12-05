@@ -1,5 +1,6 @@
 import { assert, describe, expect, it } from "@effect/vitest";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Fiber, Layer, Redacted } from "effect";
+import { TestClock } from "effect/testing";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import { DEFAULT_DECISION1_QUESTIONS } from "../../src/core/decision1Questions.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
@@ -139,4 +140,45 @@ describe("Decision1Labeler", () => {
       ),
     );
   });
+
+  it.effect("gives the timeout reason when the call takes too long", () =>
+    Effect.gen(function* () {
+      const labeler = yield* Decision1Labeler;
+      const fiber = yield* labeler.evaluate(tinyJpeg, []).pipe(Effect.forkChild);
+      yield* TestClock.adjust("16 seconds");
+      const result = yield* Fiber.join(fiber);
+      assert.deepStrictEqual(result, { ok: false, reason: "timeout", latencyMs: 15_000 });
+    }).pipe(
+      Effect.provide(
+        makeDecision1Labeler(() => new Promise(() => {})).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(SettingsConfig, baseSettings({ llmTimeoutSeconds: 15 })),
+              FaceBlurNoop,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("gives bad_response for a body that is not JSON", () =>
+    Effect.gen(function* () {
+      const labeler = yield* Decision1Labeler;
+      const result = yield* labeler.evaluate(tinyJpeg, []);
+      assert.deepStrictEqual(result, { ok: false, reason: "bad_response", latencyMs: 0 });
+    }).pipe(
+      Effect.provide(
+        makeDecision1Labeler(async () => ({
+          status: 200,
+          headers: { get: () => null },
+          text: async () => "not json",
+        })).pipe(
+          Layer.provide(
+            Layer.mergeAll(Layer.succeed(SettingsConfig, baseSettings()), FaceBlurNoop),
+          ),
+        ),
+      ),
+    ),
+  );
 });

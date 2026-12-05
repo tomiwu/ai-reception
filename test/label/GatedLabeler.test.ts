@@ -5,6 +5,7 @@ import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import { PERSON_FILTER_EMPTY_CONFIDENCE } from "../../src/core/staffOccupancy.ts";
 import type { ZoneCrop } from "../../src/frames/ImageOps.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
+import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
 import { Labeler, LabelerBadResponse, type ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
@@ -16,8 +17,6 @@ import {
   PersonDetectorTest,
   PersonDetectorTestRecorder,
 } from "../../src/label/PersonDetectorTest.ts";
-import { evaluationTestLayers } from "./evaluationTestLayers.ts";
-import { asTestStack } from "./gatedLabelerTestLayer.ts";
 
 const tinyJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
 
@@ -41,9 +40,8 @@ const guestLabels = (at: number, persons = 1): ReadonlyArray<ZoneLabel> => [
     zone: "guest",
     persons,
     confidence: 0.9,
-    model: "gemini-3.5-flash-lite",
+    model: "test",
     at,
-    promptVersion: "prompt-test-v1",
   },
 ];
 
@@ -82,15 +80,15 @@ const testLayer = (
   cfg: Settings,
   detectorScript: ReadonlyArray<PersonDetectorScriptEntry> = [],
 ) =>
-  asTestStack(
-    Layer.provideMerge(
-      makeGatedLabeler().pipe(Layer.provide(evaluationTestLayers(cfg))),
-      Layer.mergeAll(
-        LabelerTest(script),
-        PersonDetectorTest(detectorScript),
-        LocalClassifierNoop,
-        FaceBlurNoop,
-      ),
+  Layer.provideMerge(
+    makeGatedLabeler(),
+    Layer.mergeAll(
+      Layer.succeed(SettingsConfig, cfg),
+      LabelerTest(script),
+      PersonDetectorTest(detectorScript),
+      LocalClassifierNoop,
+      FaceBlurNoop,
+      ShadowEvaluationNoop,
     ),
   );
 
@@ -108,15 +106,15 @@ const localLayer = (
   labelScript: ReadonlyArray<ReadonlyArray<ZoneLabel> | LabelerBadResponse>,
   detectorScript: ReadonlyArray<PersonDetectorScriptEntry> = [],
 ) =>
-  asTestStack(
-    Layer.provideMerge(
-      makeGatedLabeler().pipe(Layer.provide(evaluationTestLayers(cfg))),
-      Layer.mergeAll(
-        LabelerTest(labelScript),
-        PersonDetectorTest(detectorScript),
-        LocalClassifierTest(script),
-        FaceBlurNoop,
-      ),
+  Layer.provideMerge(
+    makeGatedLabeler(),
+    Layer.mergeAll(
+      Layer.succeed(SettingsConfig, cfg),
+      LabelerTest(labelScript),
+      PersonDetectorTest(detectorScript),
+      LocalClassifierTest(script),
+      FaceBlurNoop,
+      ShadowEvaluationNoop,
     ),
   );
 
@@ -339,10 +337,15 @@ describe("GatedLabeler", () => {
             }),
           ),
       });
-      const layer = asTestStack(
-        Layer.provideMerge(
-          makeGatedLabeler().pipe(Layer.provide(evaluationTestLayers(baseSettings()))),
-          Layer.mergeAll(slowLabeler, PersonDetectorTest([]), LocalClassifierNoop, FaceBlurNoop),
+      const layer = Layer.provideMerge(
+        makeGatedLabeler(),
+        Layer.mergeAll(
+          Layer.succeed(SettingsConfig, baseSettings()),
+          slowLabeler,
+          PersonDetectorTest([]),
+          LocalClassifierNoop,
+          FaceBlurNoop,
+          ShadowEvaluationNoop,
         ),
       );
       const results = yield* Effect.gen(function* () {

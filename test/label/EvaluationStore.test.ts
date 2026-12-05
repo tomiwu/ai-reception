@@ -54,6 +54,20 @@ const recordAt = (at: number, trigger: "alert_candidate" | "periodic_sample") =>
   },
 });
 
+const DAY_MS = 86_400_000;
+
+const frameIds = (dir: string, at: number) =>
+  Effect.promise(() =>
+    readFile(join(dir, utcDayKey(at), "evaluation.jsonl"), "utf8").then(
+      (text) =>
+        text
+          .trim()
+          .split("\n")
+          .map((line): string => JSON.parse(line).frameId),
+      () => [],
+    ),
+  );
+
 const withTempDir = <A, E, R>(use: (dir: string) => Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
     Effect.promise(() => mkdtemp(join(tmpdir(), "eval-store-"))),
@@ -142,6 +156,57 @@ describe("EvaluationStore", () => {
         );
         assert.strictEqual(text.trim().split("\n").length, 20);
       }).pipe(Effect.provide(storeLayer(dir))),
+    ),
+  );
+
+  it.effect("keeps fresh rows and removes only the old rows of a day", () =>
+    withTempDir((dir) =>
+      Effect.gen(function* () {
+        const store = yield* EvaluationStore;
+        yield* store.append(recordAt(1_000, "periodic_sample"));
+        yield* store.append(recordAt(DAY_MS - 1_000, "alert_candidate"));
+        yield* TestClock.setTime(1_000 + 7 * DAY_MS + 1);
+        yield* store.runRetention();
+        assert.deepStrictEqual(yield* frameIds(dir, 1_000), [String(DAY_MS - 1_000)]);
+      }).pipe(Effect.provide(storeLayer(dir, { evaluationStoreDays: 7 }))),
+    ),
+  );
+
+  it.effect("keeps only the newest max rows over all days", () =>
+    withTempDir((dir) =>
+      Effect.gen(function* () {
+        const store = yield* EvaluationStore;
+        const day1 = [1_000, 2_000, 3_000];
+        const day2 = [DAY_MS + 1_000, DAY_MS + 2_000];
+        for (const at of [...day1, ...day2]) {
+          yield* store.append(recordAt(at, "periodic_sample"));
+        }
+        yield* TestClock.setTime(DAY_MS + 3_000);
+        yield* store.runRetention();
+        assert.deepStrictEqual(yield* frameIds(dir, 1_000), ["3000"]);
+        assert.deepStrictEqual(yield* frameIds(dir, DAY_MS), day2.map(String));
+      }).pipe(Effect.provide(storeLayer(dir, { evaluationStoreMaxRows: 3 }))),
+    ),
+  );
+
+  it.effect("does not lose appends that run during retention", () =>
+    withTempDir((dir) =>
+      Effect.gen(function* () {
+        const store = yield* EvaluationStore;
+        yield* store.append(recordAt(1_000, "periodic_sample"));
+        yield* TestClock.setTime(1_000 + 7 * DAY_MS + 1);
+        // The same day file as the old row, so a rewrite without the lock can drop them.
+        const fresh = Array.from({ length: 20 }, (_, index) => DAY_MS - 100 + index);
+        yield* Effect.all(
+          [
+            store.runRetention(),
+            ...fresh.map((at) => store.append(recordAt(at, "periodic_sample"))),
+            store.runRetention(),
+          ],
+          { concurrency: "unbounded" },
+        );
+        assert.deepStrictEqual(yield* frameIds(dir, 1_000), fresh.map(String));
+      }).pipe(Effect.provide(storeLayer(dir, { evaluationStoreDays: 7 }))),
     ),
   );
 });

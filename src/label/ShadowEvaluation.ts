@@ -1,98 +1,88 @@
-import { Clock, Context, Effect, Fiber, Layer } from "effect";
+import { Clock, Context, Effect, Layer, Result } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
 import {
-  evaluationTrigger,
+  type EvaluationRecord,
   flashLiteCostEstimate,
   LIVE_EVALUATOR_ID,
-  type EvaluationRecord,
   yoloxEvaluation,
-  yoloxEvaluationError,
 } from "../core/evaluationRecord.ts";
-import type { PersonBox, PersonFilterResult } from "../core/personFilter.ts";
+import type { PersonBox } from "../core/personFilter.ts";
 import { configuredZones } from "../core/zones.ts";
-import type { ZoneCrop } from "../frames/ImageOps.ts";
 import { Decision1Labeler, type Decision1Result } from "./gemini/Decision1Labeler.ts";
 import { EvaluationStore } from "./EvaluationStore.ts";
-import { Labeler, type LabelerError, type ZoneLabel } from "./Labeler.ts";
+import type { LabelerError, ZoneLabel } from "./Labeler.ts";
 import { LlmUsage } from "./LlmUsage.ts";
 import { PersonDetector } from "./PersonDetector.ts";
 
-export type ShadowEvaluationInput = {
-  readonly frameId: string;
+// A frame that the person filter sends to the LLM: an alert candidate or a periodic sample.
+export type ShadowFrame = {
   readonly at: number;
   readonly frameJpeg: Uint8Array;
-  readonly filter: PersonFilterResult | undefined;
-  readonly boxes: ReadonlyArray<PersonBox> | undefined;
-  readonly yoloxLatencyMs: number;
-  readonly flashLiteStartedAt: number;
-  readonly usageBefore: { readonly promptTokens: number; readonly candidateTokens: number };
-  readonly crops: ReadonlyArray<ZoneCrop>;
+  readonly boxes: ReadonlyArray<PersonBox>;
+  readonly detectMs: number;
+  readonly periodicSample: boolean;
 };
+
+type LiveCall = Effect.Effect<ReadonlyArray<ZoneLabel>, LabelerError>;
 
 export class ShadowEvaluation extends Context.Service<
   ShadowEvaluation,
   {
-    readonly runFlashLiteAndLog: (
-      input: ShadowEvaluationInput,
-    ) => Effect.Effect<ReadonlyArray<ZoneLabel>, LabelerError>;
+    // Runs the live Flash-Lite call and gives its result unchanged.
+    // Then, in the background, runs Decision 1 on the same frame and appends one row.
+    readonly withLog: (frame: ShadowFrame, live: LiveCall) => LiveCall;
   }
 >()("ShadowEvaluation") {}
 
-const flashLiteResult = (
-  labels: ReadonlyArray<ZoneLabel> | undefined,
-  error: string | undefined,
+const flashLiteEvaluation = (
+  result: Result.Result<ReadonlyArray<ZoneLabel>, LabelerError>,
   latencyMs: number,
-  promptTokens: number,
-  candidateTokens: number,
+  tokens: number,
 ): EvaluationRecord["flashLite"] => {
-  if (error !== undefined) {
-    return {
-      status: "error",
-      costUsdEstimate: 0,
-      reason: error,
-      latencyMs,
-    };
+  const error = (reason: string) => ({
+    status: "error" as const,
+    costUsdEstimate: 0 as const,
+    reason,
+    latencyMs,
+  });
+  if (Result.isFailure(result)) {
+    return error(result.failure._tag);
   }
-  if (labels === undefined || labels.length === 0) {
-    return { status: "error", costUsdEstimate: 0, reason: "no_labels", latencyMs };
+  const labels = result.success;
+  const first = labels[0];
+  if (first === undefined) {
+    return error("no_labels");
   }
-  const modelId = labels[0]?.model ?? "unknown";
   const promptVersionId = labels.find((label) => label.promptVersion !== undefined)?.promptVersion;
   if (promptVersionId === undefined) {
-    return { status: "error", costUsdEstimate: 0, reason: "no_prompt_version", latencyMs };
+    return error("no_prompt_version");
   }
   return {
     status: "ok",
     latencyMs,
-    costUsdEstimate: flashLiteCostEstimate(promptTokens, candidateTokens),
-    modelId,
+    costUsdEstimate: flashLiteCostEstimate(tokens),
+    modelId: first.model,
     promptVersionId,
-    zones: labels.map((label) => ({
-      zone: label.zone,
-      persons: label.persons,
-      confidence: label.confidence,
-    })),
+    zones: labels.map(({ zone, persons, confidence }) => ({ zone, persons, confidence })),
   };
 };
 
-const decision1Result = (result: Decision1Result): EvaluationRecord["decision1"] => {
-  if (result.ok) {
-    return {
-      status: "ok",
-      latencyMs: result.latencyMs,
-      costUsdEstimate: result.costUsdEstimate,
-      modelId: result.modelId,
-      questionListVersionId: result.questionListVersionId,
-      answers: [...result.answers],
-    };
-  }
-  return {
-    status: "error",
-    costUsdEstimate: 0,
-    reason: result.reason,
-    ...(result.latencyMs === undefined ? {} : { latencyMs: result.latencyMs }),
-  };
-};
+const decision1Evaluation = (result: Decision1Result): EvaluationRecord["decision1"] =>
+  result.ok
+    ? {
+        status: "ok",
+        latencyMs: result.latencyMs,
+        costUsdEstimate: result.costUsdEstimate,
+        modelId: result.modelId,
+        questionListVersionId: result.questionListVersionId,
+        answers: result.answers,
+      }
+    : {
+        status: "error",
+        costUsdEstimate: 0,
+        reason: result.reason,
+        ...(result.latencyMs === undefined ? {} : { latencyMs: result.latencyMs }),
+      };
 
 export const makeShadowEvaluation = () =>
   Layer.effect(
@@ -101,82 +91,60 @@ export const makeShadowEvaluation = () =>
       const settings = yield* SettingsConfig;
       const store = yield* EvaluationStore;
       const decision1 = yield* Decision1Labeler;
-      const labeler = yield* Labeler;
       const llmUsage = yield* LlmUsage;
       const detector = yield* PersonDetector;
+      const scope = yield* Effect.scope;
       const zones = configuredZones(settings);
       const minConfidence = settings.personMinConfidence ?? 0.5;
       const staffMinConfidence = settings.staffMinConfidence ?? 0.2;
 
-      const runFlashLiteAndLog = (
-        input: ShadowEvaluationInput,
-      ): Effect.Effect<ReadonlyArray<ZoneLabel>, LabelerError> =>
+      const withLog = (frame: ShadowFrame, live: LiveCall): LiveCall =>
         Effect.gen(function* () {
-          const decisionFiber = yield* decision1
-            .evaluate(input.frameJpeg, input.boxes)
-            .pipe(Effect.forkChild);
-
-          const flashOutcome = yield* labeler.label(input.crops).pipe(
-            Effect.match({
-              onFailure: (error) => ({
-                labels: undefined as ReadonlyArray<ZoneLabel> | undefined,
-                error: error._tag,
-                labelerError: error,
-              }),
-              onSuccess: (labels) => ({
-                labels,
-                error: undefined,
-                labelerError: undefined,
-              }),
-            }),
+          const usageBefore = yield* llmUsage.totals();
+          const startedAt = yield* Clock.currentTimeMillis;
+          const result = yield* Effect.result(live);
+          const latencyMs = (yield* Clock.currentTimeMillis) - startedAt;
+          const usageAfter = yield* llmUsage.totals();
+          const tokens =
+            usageAfter.promptTokens +
+            usageAfter.candidateTokens -
+            usageBefore.promptTokens -
+            usageBefore.candidateTokens;
+          const yolox = yoloxEvaluation(
+            zones,
+            frame.boxes,
+            minConfidence,
+            staffMinConfidence,
+            detector.modelName,
+            frame.detectMs,
           );
-
-          const usageAfter = yield* llmUsage.snapshot();
-          const promptTokens = usageAfter.promptTokens - input.usageBefore.promptTokens;
-          const candidateTokens = usageAfter.candidateTokens - input.usageBefore.candidateTokens;
-          const flashLatencyMs = (yield* Clock.currentTimeMillis) - input.flashLiteStartedAt;
-          const decision1Outcome = yield* Fiber.join(decisionFiber);
-
-          if (input.filter?.decision === "call_llm") {
-            const trigger = evaluationTrigger(input.filter.periodicSample);
-            const yolox =
-              input.boxes === undefined
-                ? yoloxEvaluationError("detector_unavailable", input.yoloxLatencyMs)
-                : yoloxEvaluation(
-                    zones,
-                    input.boxes,
-                    minConfidence,
-                    staffMinConfidence,
-                    detector.modelName,
-                    input.yoloxLatencyMs,
-                  );
-
-            const record: EvaluationRecord = {
-              frameId: input.frameId,
-              at: input.at,
-              trigger,
-              liveEvaluator: LIVE_EVALUATOR_ID,
-              yolox,
-              flashLite: flashLiteResult(
-                flashOutcome.labels,
-                flashOutcome.error,
-                flashLatencyMs,
-                promptTokens,
-                candidateTokens,
-              ),
-              decision1: decision1Result(decision1Outcome),
-            };
-            yield* store.append(record);
-          }
-
-          if (flashOutcome.labelerError !== undefined) {
-            return yield* Effect.fail(flashOutcome.labelerError);
-          }
-          return flashOutcome.labels ?? [];
+          const flashLite = flashLiteEvaluation(result, latencyMs, tokens);
+          // Decision 1 does not delay the live result and its failure does not change it.
+          yield* decision1.evaluate(frame.frameJpeg, frame.boxes).pipe(
+            Effect.flatMap((answer) =>
+              store.append({
+                frameId: String(frame.at),
+                at: frame.at,
+                trigger: frame.periodicSample ? "periodic_sample" : "alert_candidate",
+                liveEvaluator: LIVE_EVALUATOR_ID,
+                yolox,
+                flashLite,
+                decision1: decision1Evaluation(answer),
+              }),
+            ),
+            Effect.forkIn(scope),
+          );
+          return yield* Effect.fromResult(result);
         });
 
-      return { runFlashLiteAndLog };
+      // With the log off, Decision 1 is not called.
+      return { withLog: settings.evaluationStore === "off" ? (_frame, live) => live : withLog };
     }),
   );
 
 export const ShadowEvaluationLive = makeShadowEvaluation();
+
+// Gives the live result only. For tests and setups without the evaluation log.
+export const ShadowEvaluationNoop = Layer.succeed(ShadowEvaluation, {
+  withLog: (_frame, live) => live,
+});

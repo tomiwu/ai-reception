@@ -88,18 +88,19 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     makeOnnxPersonDetector(),
     faceBlurStack,
   );
-  const evaluationStoreLayer = EvaluationStoreLive;
-  const shadowEvaluationStack = ShadowEvaluationLive.pipe(
-    Layer.provideMerge(
-      Layer.mergeAll(Decision1LabelerLive.pipe(Layer.provide(faceBlurStack)), LlmUsageLive),
+  const shadowEvaluationLayer = ShadowEvaluationLive.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        EvaluationStoreLive,
+        Decision1LabelerLive.pipe(Layer.provide(faceBlurStack)),
+        labelLayers,
+      ),
     ),
-    Layer.provide(labelLayers),
   );
   const gatedLabelerLayer = GatedLabelerLive.pipe(
-    Layer.provide(labelLayers),
+    Layer.provide(Layer.mergeAll(labelLayers, shadowEvaluationLayer)),
     Layer.provideMerge(localClassifierLayer),
-    Layer.provide(shadowEvaluationStack),
-  ).pipe(Layer.provideMerge(evaluationStoreLayer));
+  );
   const alertPhotoConfirmLayer = AlertPhotoConfirmLive.pipe(
     Layer.provide(Layer.mergeAll(labelLayers, ImageOpsLive)),
   );
@@ -111,6 +112,7 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     FrameStreamStatusLive,
     frameSourceLayer,
     gatedLabelerLayer,
+    EvaluationStoreLive,
     reviewLayer,
     NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),
     UpdatesLive.pipe(Layer.provide(reviewLayer)),
@@ -118,5 +120,5 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     feedbackServices,
     ClientApiEventsLive,
     alertPhotoConfirmLayer,
-  ).pipe(Layer.provideMerge(shared)) as Layer.Layer<never, never, SettingsConfig>;
+  ).pipe(Layer.provideMerge(shared));
 };
