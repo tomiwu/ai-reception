@@ -66,6 +66,7 @@ const baseSettings = (overrides: Partial<Settings> = {}): Settings => ({
   geminiModel: "gemini-flash-lite-latest",
   geminiBaseUrl: new URL("https://generativelanguage.googleapis.com/"),
   llmTimeoutSeconds: 15,
+  motionGate: "on",
   motionThreshold: 6,
   maxLabelAgeSeconds: 60,
   llmMaxCallsPerMinute: 12,
@@ -467,6 +468,64 @@ describe("GatedLabeler", () => {
     ),
   );
 
+  it.effect("keeps the motion gate as the cost guard when the filter is off", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      yield* labeler.label(labelInput([crop("guest", thumb(10))]));
+      yield* TestClock.adjust(2_000);
+      const still = yield* labeler.label(labelInput([crop("guest", thumb(10))]));
+      expect(still.gate.reason).toBe("unchanged");
+      expect(yield* recorder.callCount).toBe(1);
+    }).pipe(
+      Effect.provide(
+        testLayer([guestLabels(0)], baseSettings({ personFilter: "off", motionGate: "off" })),
+      ),
+    ),
+  );
+
+  it.effect("keeps the motion gate as the cost guard when the detector fails", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      yield* labeler.label(labelInput([crop("guest", thumb(10))]));
+      yield* TestClock.adjust(2_000);
+      yield* labeler.label(labelInput([crop("guest", thumb(10))]));
+      expect(yield* recorder.callCount).toBe(1);
+    }).pipe(
+      Effect.provide(
+        testLayer([guestLabels(0)], baseSettings({ personFilter: "on", motionGate: "off" }), [
+          new PersonDetectorError({ reason: "broken" }),
+          new PersonDetectorError({ reason: "broken" }),
+        ]),
+      ),
+    ),
+  );
+
+  it.effect("calls the LLM on a still alert candidate when the motion gate is off", () =>
+    Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      yield* labeler.label(labelInput([crop("guest", thumb(10))]));
+      yield* TestClock.adjust(2_000);
+      const still = yield* labeler.label(labelInput([crop("guest", thumb(10))]));
+      expect(still.gate.reason).toBe("changed");
+      expect(still.filter?.decision).toBe("call_llm");
+      expect(yield* recorder.callCount).toBe(2);
+    }).pipe(
+      Effect.provide(
+        testLayer(
+          [guestLabels(0), guestLabels(2_000)],
+          baseSettings({ personFilter: "on", motionGate: "off" }),
+          [
+            [{ x: 0.35, y: 0.7, w: 0.1, h: 0.2, confidence: 0.9 }],
+            [{ x: 0.35, y: 0.7, w: 0.1, h: 0.2, confidence: 0.9 }],
+          ],
+        ),
+      ),
+    ),
+  );
+
   it.effect("does not call the detector when the filter is off", () =>
     Effect.gen(function* () {
       const labeler = yield* GatedLabeler;
@@ -497,7 +556,7 @@ describe("GatedLabeler", () => {
       expect(yield* recorder.callCount).toBe(1);
     }).pipe(
       Effect.provide(
-        testLayer([guestLabels(0, 1)], baseSettings({ personFilter: "on" }), [
+        testLayer([guestLabels(0, 1)], baseSettings({ personFilter: "on", motionGate: "on" }), [
           [{ x: 0.35, y: 0.7, w: 0.1, h: 0.2, confidence: 0.9 }],
         ]),
       ),
@@ -518,7 +577,11 @@ describe("GatedLabeler", () => {
       // person_filter labels do not refresh motion-gate labeledAt, so the scene is too_old again.
       expect(still.gate.reason).toBe("too_old");
       expect(yield* recorder.callCount).toBe(1);
-    }).pipe(Effect.provide(testLayer([guestLabels(0)], baseSettings({ personFilter: "on" })))),
+    }).pipe(
+      Effect.provide(
+        testLayer([guestLabels(0)], baseSettings({ personFilter: "on", motionGate: "on" })),
+      ),
+    ),
   );
 
   it.effect("counts a failed LLM call to the daily cap", () =>

@@ -27,6 +27,8 @@ const motionThreshold = nonNegativeInt.pipe(
   Schema.check(Schema.isBetween({ minimum: 0, maximum: 255 })),
 );
 
+// The YOLOX grid has stride 32. Another input size gives an output that does not decode.
+const yoloxInputSize = positiveInt.pipe(Schema.check(Schema.isMultipleOf(32)));
 const httpPort = positiveInt.pipe(Schema.check(Schema.isBetween({ minimum: 1, maximum: 65535 })));
 
 const httpUrl = Schema.URLFromString.pipe(
@@ -188,6 +190,10 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(15)),
   ),
+  motionGate: onOff.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("off" as const)),
+  ),
   motionThreshold: motionThreshold.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(6)),
@@ -207,7 +213,7 @@ const settingsShape = {
   emptyFrames: positiveInt.pipe(Schema.optional, Schema.withDecodingDefaultType(Effect.succeed(2))),
   staffMinConfidence: confidence.pipe(
     Schema.optional,
-    Schema.withDecodingDefaultType(Effect.succeed(0.3)),
+    Schema.withDecodingDefaultType(Effect.succeed(0.2)),
   ),
   minConfidence: confidence.pipe(
     Schema.optional,
@@ -257,6 +263,18 @@ const settingsShape = {
     Schema.withDecodingDefaultType(Effect.succeed("off" as const)),
   ),
   personModelPath: Schema.NonEmptyString.pipe(Schema.optional),
+  personInputSize: yoloxInputSize.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(640)),
+  ),
+  personOnnxThreads: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(2)),
+  ),
+  personStaffCropMargin: confidence.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(0.05)),
+  ),
   personMinConfidence: confidence.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(0.5)),
@@ -347,6 +365,7 @@ const fieldSuffix = {
   geminiModel: "GEMINI_MODEL",
   geminiBaseUrl: "GEMINI_BASE_URL",
   llmTimeoutSeconds: "LLM_TIMEOUT_SECONDS",
+  motionGate: "MOTION_GATE",
   motionThreshold: "MOTION_THRESHOLD",
   maxLabelAgeSeconds: "MAX_LABEL_AGE_SECONDS",
   llmMaxCallsPerMinute: "LLM_MAX_CALLS_PER_MINUTE",
@@ -366,6 +385,9 @@ const fieldSuffix = {
   reviewSamplePerDay: "REVIEW_SAMPLE_PER_DAY",
   personFilter: "PERSON_FILTER",
   personModelPath: "PERSON_MODEL_PATH",
+  personInputSize: "PERSON_INPUT_SIZE",
+  personOnnxThreads: "PERSON_ONNX_THREADS",
+  personStaffCropMargin: "PERSON_STAFF_CROP_MARGIN",
   personMinConfidence: "PERSON_MIN_CONFIDENCE",
   faceBlur: "FACE_BLUR",
   faceModelPath: "FACE_MODEL_PATH",

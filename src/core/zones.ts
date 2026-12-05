@@ -197,17 +197,19 @@ const boxFromEdges = (
   return { left: x.start, top: y.start, width: x.size, height: y.size };
 };
 
+// margin: a fraction of the image width and height, added on each side.
 export const boundingBox = (
   shape: ZoneShape,
   imageWidth: number,
   imageHeight: number,
+  margin = 0,
 ): PixelBox => {
   if (shape._tag === "Rect") {
     return boxFromEdges(
-      shape.x * imageWidth,
-      shape.y * imageHeight,
-      (shape.x + shape.w) * imageWidth,
-      (shape.y + shape.h) * imageHeight,
+      (shape.x - margin) * imageWidth,
+      (shape.y - margin) * imageHeight,
+      (shape.x + shape.w + margin) * imageWidth,
+      (shape.y + shape.h + margin) * imageHeight,
       imageWidth,
       imageHeight,
     );
@@ -224,10 +226,10 @@ export const boundingBox = (
     maxY = Math.max(maxY, point.y);
   }
   return boxFromEdges(
-    minX * imageWidth,
-    minY * imageHeight,
-    maxX * imageWidth,
-    maxY * imageHeight,
+    (minX - margin) * imageWidth,
+    (minY - margin) * imageHeight,
+    (maxX + margin) * imageWidth,
+    (maxY + margin) * imageHeight,
     imageWidth,
     imageHeight,
   );

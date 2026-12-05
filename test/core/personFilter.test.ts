@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  cropBoxesToFrame,
   decidePersonFilter,
+  isAlertCandidate,
   type PersonFilterInput,
   personsInZone,
   staffPersonsInZone,
@@ -18,10 +20,11 @@ const staffRect: NamedZoneShape = {
 
 const base = (overrides: Partial<PersonFilterInput> = {}): PersonFilterInput => ({
   motionReason: "changed",
+  motionGateEnabled: true,
   boxes: [],
   zones: [guestRect],
   minConfidence: 0.5,
-  staffMinConfidence: 0.3,
+  staffMinConfidence: 0.2,
   lastRealLlmAt: 0,
   llmCallTimes: [],
   now: 1_000_000,
@@ -38,6 +41,51 @@ const box = (x: number, y: number, confidence: number, w = 0.1, h = 0.2) => ({
   confidence,
 });
 
+describe("isAlertCandidate", () => {
+  it("is true when a guest is present and the staff zone is empty", () => {
+    expect(isAlertCandidate([guestRect, staffRect], [box(0.35, 0.35, 0.8)], 0.5, 0.2)).toBe(true);
+  });
+
+  it("is false when the staff zone has a person", () => {
+    expect(
+      isAlertCandidate(
+        [guestRect, staffRect],
+        [box(0.35, 0.35, 0.8), box(0.05, 0.05, 0.8)],
+        0.5,
+        0.2,
+      ),
+    ).toBe(false);
+  });
+
+  it("is true without a staff zone and false without a guest", () => {
+    expect(isAlertCandidate([guestRect], [box(0.35, 0.35, 0.8)], 0.5, 0.2)).toBe(true);
+    expect(isAlertCandidate([guestRect, staffRect], [], 0.5, 0.2)).toBe(false);
+  });
+
+  it("is false when the staff-zone crop pass finds a low-score staff box", () => {
+    const guest = box(0.35, 0.35, 0.8);
+    // The crop is the staff zone plus a margin: 0-30% of a 1000 x 500 frame.
+    const crop = { left: 0, top: 0, width: 300, height: 150 };
+    const fromCrop = cropBoxesToFrame([box(0.1, 0.1, 0.3, 0.3, 0.5)], crop, 1000, 500);
+    const zones = [guestRect, staffRect];
+    expect(isAlertCandidate(zones, [guest], 0.5, 0.2)).toBe(true);
+    expect(isAlertCandidate(zones, [guest, ...fromCrop], 0.5, 0.2)).toBe(false);
+  });
+});
+
+describe("cropBoxesToFrame", () => {
+  it("maps a crop box back to frame coordinates", () => {
+    const mapped = cropBoxesToFrame(
+      [box(0.5, 0.5, 0.9, 0.2, 0.2)],
+      { left: 100, top: 50, width: 200, height: 100 },
+      1000,
+      500,
+    );
+    expect(mapped[0]?.x).toBeCloseTo(0.2);
+    expect(mapped[0]?.y).toBeCloseTo(0.2);
+  });
+});
+
 describe("decidePersonFilter", () => {
   const cases: ReadonlyArray<{
     readonly name: string;
@@ -46,14 +94,31 @@ describe("decidePersonFilter", () => {
     readonly periodicSample: boolean;
   }> = [
     {
-      name: "motion unchanged without a guest",
-      input: base({ motionReason: "unchanged", boxes: [] }),
+      name: "motion unchanged without a guest when the motion gate is on",
+      input: base({
+        motionReason: "unchanged",
+        boxes: [],
+        lastRealLlmAt: 500_000,
+        now: 600_000,
+      }),
       decision: "reuse",
       periodicSample: false,
     },
     {
+      name: "motion unchanged without a guest when the motion gate is off",
+      input: base({
+        motionReason: "unchanged",
+        motionGateEnabled: false,
+        boxes: [],
+        lastRealLlmAt: 500_000,
+        now: 600_000,
+      }),
+      decision: "skip_empty",
+      periodicSample: false,
+    },
+    {
       name: "motion unchanged with a guest in the zone",
-      input: base({ motionReason: "unchanged", boxes: [box(0.45, 0.45, 0.8)] }),
+      input: base({ motionReason: "unchanged", boxes: [box(0.35, 0.45, 0.8)] }),
       decision: "call_llm",
       periodicSample: false,
     },
@@ -86,7 +151,7 @@ describe("decidePersonFilter", () => {
       periodicSample: false,
     },
     {
-      name: "daily cap still allows guest person",
+      name: "daily cap still allows an alert candidate",
       input: base({
         boxes: [box(0.35, 0.35, 0.9)],
         llmCallTimes: Array.from({ length: 500 }, (_, index) => 100_000 + index),
@@ -95,20 +160,27 @@ describe("decidePersonFilter", () => {
       periodicSample: false,
     },
     {
-      name: "daily cap blocks staff-only person",
+      name: "daily cap blocks staff-only person without a sample",
       input: base({
         zones: [guestRect, staffRect],
         boxes: [box(0.05, 0.05, 0.9)],
         llmCallTimes: Array.from({ length: 500 }, (_, index) => 100_000 + index),
+        lastRealLlmAt: 900_000,
+        now: 1_000_000,
       }),
       decision: "skip_empty",
       periodicSample: false,
     },
     {
-      name: "staff-only person under the cap",
-      input: base({ zones: [guestRect, staffRect], boxes: [box(0.05, 0.05, 0.9)] }),
+      name: "staff-only person uses the periodic sample when it is due",
+      input: base({
+        zones: [guestRect, staffRect],
+        boxes: [box(0.05, 0.05, 0.9)],
+        lastRealLlmAt: 0,
+        now: 1_000_000,
+      }),
       decision: "call_llm",
-      periodicSample: false,
+      periodicSample: true,
     },
     {
       name: "first frame without an LLM call is a sample",
@@ -122,11 +194,11 @@ describe("decidePersonFilter", () => {
         boxes: [box(0.05, 0.05, 0.9)],
         zones: [guestRect, staffRect],
         now: 90_000_000,
-        lastRealLlmAt: 89_900_000,
+        lastRealLlmAt: 89_000_000,
         llmCallTimes: Array.from({ length: 500 }, (_, index) => 1_000 + index),
       }),
       decision: "call_llm",
-      periodicSample: false,
+      periodicSample: true,
     },
     {
       name: "guest box overlaps the zone but its centre is outside",
@@ -135,14 +207,14 @@ describe("decidePersonFilter", () => {
       periodicSample: false,
     },
     {
-      name: "staff box overlaps the staff zone below the guest centre rule",
+      name: "staff-only box skips when the sample is not due",
       input: base({
         zones: [guestRect, staffRect],
         boxes: [box(0.22, 0.05, 0.35, 0.2, 0.3)],
         lastRealLlmAt: 100_000,
         now: 500_000,
       }),
-      decision: "call_llm",
+      decision: "skip_empty",
       periodicSample: false,
     },
     {
@@ -172,7 +244,7 @@ describe("personsInZone", () => {
 describe("staffPersonsInZone", () => {
   it("counts overlapping boxes at the staff threshold", () => {
     const overlapping = box(0.22, 0.05, 0.35, 0.2, 0.3);
-    expect(staffPersonsInZone([overlapping], staffRect.shape, 0.3)).toBe(1);
+    expect(staffPersonsInZone([overlapping], staffRect.shape, 0.2)).toBe(1);
     expect(personsInZone([overlapping], staffRect.shape, 0.5)).toBe(0);
   });
 });

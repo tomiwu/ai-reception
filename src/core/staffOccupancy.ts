@@ -18,17 +18,44 @@ export type StaffFrameObservation = {
   readonly staffBoxPresent: boolean;
 };
 
-// Staff presence is sticky. One staff box or one confident staff=1 label marks staff present.
-// Only a confident staff=0 label from the LLM or the local classifier clears it.
-// Person-filter misses and time alone never clear it.
+export type StaffTrack = {
+  readonly occupied: boolean;
+  readonly llmAnchored: boolean;
+  readonly detectorEmptyStreak: number;
+};
+
+export const emptyStaffTrack = (): StaffTrack => ({
+  occupied: false,
+  llmAnchored: false,
+  detectorEmptyStreak: 0,
+});
+
+// Detector staff=0 frames in a row that clear staff without a teacher anchor.
+const DETECTOR_EMPTY_FRAMES = 2;
+
+// A confident LLM or local label is the teacher. A teacher staff=1 label anchors staff present
+// until a teacher staff=0 label. One staff box or one confident staff=1 label marks staff present.
+// Without the anchor, staff clears after DETECTOR_EMPTY_FRAMES detector staff=0 frames in a row.
 export const observeStaff = (
-  occupied: boolean,
+  track: StaffTrack,
   { label, staffBoxPresent }: StaffFrameObservation,
   settings: StaffOccupancySettings,
-): boolean => {
+): StaffTrack => {
   const confident = label !== undefined && label.confidence >= settings.minConfidence;
-  if (confident && label.persons < 1 && label.source !== "person_filter") {
-    return false;
+  if (confident && label.source !== "person_filter") {
+    const occupied = label.persons >= 1;
+    return { occupied, llmAnchored: occupied, detectorEmptyStreak: 0 };
   }
-  return occupied || staffBoxPresent || (confident && label.persons >= 1);
+  if (staffBoxPresent || (confident && label.persons >= 1)) {
+    return { ...track, occupied: true, detectorEmptyStreak: 0 };
+  }
+  if (track.llmAnchored || label?.source !== "person_filter" || label.persons >= 1) {
+    return track;
+  }
+  const detectorEmptyStreak = track.detectorEmptyStreak + 1;
+  return {
+    ...track,
+    detectorEmptyStreak,
+    occupied: track.occupied && detectorEmptyStreak < DETECTOR_EMPTY_FRAMES,
+  };
 };

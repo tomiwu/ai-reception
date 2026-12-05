@@ -9,9 +9,11 @@ import {
 } from "../core/occupancy.ts";
 import { type ReceptionState, receptionStateOf } from "../core/receptionState.ts";
 import {
+  emptyStaffTrack,
   observeStaff,
   type StaffLabelObservation,
   type StaffOccupancySettings,
+  type StaffTrack,
 } from "../core/staffOccupancy.ts";
 import type { Zone } from "../core/zones.ts";
 import type { ZoneLabel } from "../label/Labeler.ts";
@@ -73,7 +75,7 @@ export class ReceptionStateService extends Context.Service<
 
 type Model = {
   readonly guestTrack: ZoneTrack;
-  readonly staff: boolean;
+  readonly staffTrack: StaffTrack;
   readonly guestWaitStart: number | undefined;
   readonly lastLabels: ReadonlyArray<ZoneLabel>;
   readonly recentChanges: ReadonlyArray<ZoneChangeEvent>;
@@ -85,12 +87,12 @@ type StepResult = {
 };
 
 const stateOf = (model: Model): ReceptionState =>
-  receptionStateOf({ guest: model.guestTrack.occupied, staff: model.staff });
+  receptionStateOf({ guest: model.guestTrack.occupied, staff: model.staffTrack.occupied });
 
 const snapshotOf = (model: Model): ReceptionSnapshot => ({
   state: stateOf(model),
   guest: model.guestTrack.occupied,
-  staff: model.staff,
+  staff: model.staffTrack.occupied,
   guestWaitStart: model.guestWaitStart,
   lastLabels: model.lastLabels,
   recentChanges: model.recentChanges,
@@ -110,18 +112,19 @@ const step = (
   const guestTrack =
     guest === undefined ? model.guestTrack : observe(model.guestTrack, guest, options.occupancy);
   // Without a staff zone, staff labels change nothing.
-  const staff =
-    options.hasStaffZone &&
-    observeStaff(
-      model.staff,
-      { label: freshLabel(labels, "staff"), staffBoxPresent },
-      options.staff,
-    );
-  const changed = { ...model, guestTrack, staff };
+  const staffTrack = options.hasStaffZone
+    ? observeStaff(
+        model.staffTrack,
+        { label: freshLabel(labels, "staff"), staffBoxPresent },
+        options.staff,
+      )
+    : model.staffTrack;
+  const staff = staffTrack.occupied;
+  const changed = { ...model, guestTrack, staffTrack };
   const state = stateOf(changed);
   const events: ReadonlyArray<ZoneChangeEvent> = [
     { zone: "guest" as const, before: model.guestTrack.occupied, after: guestTrack.occupied },
-    { zone: "staff" as const, before: model.staff, after: staff },
+    { zone: "staff" as const, before: model.staffTrack.occupied, after: staff },
   ]
     .filter(({ before, after }) => before !== after)
     .map(({ zone, after }) => ({ at, zone, change: after ? "occupied" : "empty", state }));
@@ -145,7 +148,7 @@ export const ReceptionStateServiceLive = (
       const zones: ReadonlyArray<Zone> = options.hasStaffZone ? ["guest", "staff"] : ["guest"];
       const modelRef = yield* Ref.make<Model>({
         guestTrack: emptyZoneTrack(),
-        staff: false,
+        staffTrack: emptyStaffTrack(),
         guestWaitStart: undefined,
         lastLabels: [],
         recentChanges: [],

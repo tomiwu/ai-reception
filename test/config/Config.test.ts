@@ -340,6 +340,38 @@ describe("loadSettings", () => {
     ),
   );
 
+  it.effect("gives the person detector defaults and reads its keys", () =>
+    Effect.gen(function* () {
+      const defaults = yield* loadSettings(validEnv);
+      expect(defaults.motionGate).toBe("off");
+      expect(defaults.personInputSize).toBe(640);
+      expect(defaults.personOnnxThreads).toBe(2);
+      expect(defaults.personStaffCropMargin).toBe(0.05);
+      expect(defaults.personMinConfidence).toBe(0.5);
+      expect(defaults.staffMinConfidence).toBe(0.2);
+      expect(defaults.llmSampleSeconds).toBe(900);
+
+      const settings = yield* loadSettings({
+        ...validEnv,
+        [`${PREFIX}_MOTION_GATE`]: "on",
+        [`${PREFIX}_PERSON_INPUT_SIZE`]: "416",
+        [`${PREFIX}_PERSON_ONNX_THREADS`]: "1",
+        [`${PREFIX}_PERSON_STAFF_CROP_MARGIN`]: "0.1",
+        [`${PREFIX}_LLM_SAMPLE_SECONDS`]: "600",
+      });
+      expect(settings.motionGate).toBe("on");
+      expect(settings.personInputSize).toBe(416);
+      expect(settings.personOnnxThreads).toBe(1);
+      expect(settings.personStaffCropMargin).toBe(0.1);
+      expect(settings.llmSampleSeconds).toBe(600);
+
+      const err = yield* Effect.flip(
+        loadSettings({ ...validEnv, [`${PREFIX}_PERSON_INPUT_SIZE`]: "600" }),
+      );
+      expect(ConfigError.is(err) && err.keys).toEqual([`${PREFIX}_PERSON_INPUT_SIZE`]);
+    }),
+  );
+
   it.effect("reads the occupancy keys and rejects a confidence over 1", () =>
     Effect.gen(function* () {
       const settings = yield* loadSettings({
@@ -350,7 +382,7 @@ describe("loadSettings", () => {
       });
       expect(settings.occupiedFrames).toBe(3);
       expect(settings.emptyFrames).toBe(4);
-      expect(settings.staffMinConfidence).toBe(0.3);
+      expect(settings.staffMinConfidence).toBe(0.2);
       expect(settings.minConfidence).toBe(0.7);
 
       const err = yield* Effect.flip(

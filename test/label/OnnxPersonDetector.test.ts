@@ -22,7 +22,7 @@ const settings = (overrides: Partial<Settings>): Settings => ({
 const detectError = (overrides: Partial<Settings>) =>
   Effect.gen(function* () {
     const detector = yield* PersonDetector;
-    expect(detector.modelName).toBe("yolox-nano-onnx");
+    expect(detector.modelName).toBe("yolox-s-onnx");
     return yield* detector.detect(tinyJpeg).pipe(Effect.flip);
   }).pipe(
     Effect.provide(

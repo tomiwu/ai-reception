@@ -111,6 +111,7 @@ export const makeGatedLabeler = () =>
       });
       // One call at a time, so the gate and the rate limit see each call.
       const lock = yield* Semaphore.make(1);
+      const motionGateEnabled = settings.motionGate === "on";
       const gateSettings = {
         motionThreshold: settings.motionThreshold ?? 6,
         maxLabelAgeSeconds: settings.maxLabelAgeSeconds ?? 60,
@@ -122,7 +123,7 @@ export const makeGatedLabeler = () =>
       const sampleIntervalMs = (settings.llmSampleSeconds ?? 900) * 1_000;
       const maxCallsPerDay = settings.llmMaxCallsPerDay ?? 500;
       const minConfidence = settings.personMinConfidence ?? 0.5;
-      const staffMinConfidence = settings.staffMinConfidence ?? 0.3;
+      const staffMinConfidence = settings.staffMinConfidence ?? 0.2;
       const staffZone = zones.find(({ zone }) => zone === "staff");
       const localOn = usesLocalForState(settings.localMode);
       const localMinConfidence = settings.localMinConfidence ?? 0.8;
@@ -163,6 +164,7 @@ export const makeGatedLabeler = () =>
                 boxes,
                 result: decidePersonFilter({
                   motionReason,
+                  motionGateEnabled,
                   boxes,
                   zones,
                   minConfidence,
@@ -230,11 +232,13 @@ export const makeGatedLabeler = () =>
                 : undefined;
 
             const motion = decide(state.gate, crops, now, gateSettings);
-            const gate = { reason: motion.reason };
             const llmCallTimes = trimLlmCallTimes(state.llmCallTimes, now);
             // The detector runs on each frame, also on a still scene.
             const filtered = yield* runFilter(input.frameJpeg, motion.reason, llmCallTimes, now);
             const filter = filtered?.result;
+            // Without detector boxes (filter off or detector error), the motion gate is the cost guard.
+            const motionGateOn = motionGateEnabled || filtered === undefined;
+            const gate = { reason: motionGateOn ? motion.reason : ("changed" as const) };
 
             const storeLabels = (labels: ReadonlyArray<GatedZoneLabel>, updateGate: boolean) =>
               Ref.update(stateRef, (current) => ({
@@ -261,7 +265,7 @@ export const makeGatedLabeler = () =>
             const filterCallsLlm = filter?.decision === "call_llm";
 
             // A still scene: fresh detector labels, or the last labels again without the detector.
-            if (fresh !== undefined && !motion.call && !filterCallsLlm) {
+            if (fresh !== undefined && motionGateOn && !motion.call && !filterCallsLlm) {
               return filtered === undefined
                 ? reusedOutcome(fresh, gate)
                 : yield* detectorOutcome(filtered.boxes);
@@ -346,11 +350,19 @@ export const makeGatedLabeler = () =>
               );
             }
 
+            const nextCallTimes = [...llmCallTimes, now];
+            const geminiCalls24h = trimLlmCallTimes(nextCallTimes, now).length;
+            yield* Effect.logInfo({
+              event: "gemini_frame_label",
+              geminiCalls24h,
+              periodicSample: filter?.periodicSample ?? false,
+              alertCandidate: filter?.decision === "call_llm" && !filter.periodicSample,
+            });
             // A failed call also uses the daily budget. Thus keep the time before the call.
             yield* Ref.update(stateRef, (current) => ({
               ...current,
               rateLimit: take.state,
-              llmCallTimes: [...llmCallTimes, now],
+              llmCallTimes: nextCallTimes,
             }));
             return yield* inner.label(llmCrops.value).pipe(
               Effect.map((labels) =>
