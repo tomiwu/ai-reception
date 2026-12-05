@@ -20,8 +20,6 @@ const label = (zone: Zone, persons: number, at: number, confidence = 0.9): ZoneL
 
 const defaultStaff = {
   minConfidence: 0.5,
-  emptyFrames: 4,
-  memoryMs: 45_000,
 } as const;
 
 const layer = (hasStaffZone: boolean) =>

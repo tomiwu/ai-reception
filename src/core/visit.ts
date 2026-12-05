@@ -298,44 +298,34 @@ const onCameraOk = (settings: VisitSettings, state: VisitState, at: number): Ste
   });
 };
 
-const stopReminders = (state: VisitState, visitId: string): OpenVisit | undefined => {
-  if (state._tag !== "Waiting" && state._tag !== "Leaving") {
-    return undefined;
-  }
-  if (state.visitId !== visitId || state.acknowledged) {
-    return undefined;
-  }
-  const next: OpenVisit = { ...state, acknowledged: true };
-  return next;
-};
+// The open visit that a button press can answer: the same visit, not answered before.
+const answerable = (state: VisitState, visitId: string): state is OpenVisit =>
+  (state._tag === "Waiting" || state._tag === "Leaving") &&
+  state.visitId === visitId &&
+  !state.acknowledged;
 
-const endOpenVisit = (state: OpenVisit, commands: ReadonlyArray<Command>): StepResult => ({
+// After "I am coming" or "False alarm": edit the alert and close the visit.
+// Thus the visit gets no "staff came" or "guest left" message.
+const editAndEnd = (edit: Extract<Command, { readonly _tag: "EditMessage" }>): StepResult => ({
   state: { _tag: "Idle" },
-  commands: [...commands, { _tag: "EndVisit", visitId: state.visitId }],
+  commands: [edit, { _tag: "EndVisit", visitId: edit.visitId }],
 });
 
-const onAcknowledge = (state: VisitState, visitId: string, by: string): StepResult => {
-  const next = stopReminders(state, visitId);
-  if (next === undefined) {
-    return stay(state);
-  }
-  return endOpenVisit(next, [{ _tag: "EditMessage", visitId, kind: "coming", by }]);
-};
+const onAcknowledge = (state: VisitState, visitId: string, by: string): StepResult =>
+  answerable(state, visitId)
+    ? editAndEnd({ _tag: "EditMessage", visitId, kind: "coming", by })
+    : stay(state);
 
 const onDismiss = (
   state: VisitState,
   input: Extract<VisitInput, { readonly _tag: "Dismiss" }>,
 ): StepResult => {
-  const next = stopReminders(state, input.visitId);
-  if (next === undefined) {
+  if (!answerable(state, input.visitId)) {
     return stay(state);
   }
-  if (input.reason === "false_alarm") {
-    return endOpenVisit(next, [
-      { _tag: "EditMessage", visitId: input.visitId, kind: "false_alarm" },
-    ]);
-  }
-  return { state: next, commands: [] };
+  return input.reason === "false_alarm"
+    ? editAndEnd({ _tag: "EditMessage", visitId: input.visitId, kind: "false_alarm" })
+    : stay({ ...state, acknowledged: true });
 };
 
 export const step = (settings: VisitSettings, state: VisitState, input: VisitInput): StepResult => {

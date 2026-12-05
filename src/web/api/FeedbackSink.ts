@@ -22,23 +22,29 @@ export class FeedbackSink extends Context.Service<FeedbackSink, FeedbackSinkServ
   "FeedbackSink",
 ) {}
 
-// The guest label of an alert frame after a press.
-// `false_alert` with a guest in the photo records staff-zone wrong, not guest persons=0.
+type HumanLabel = {
+  readonly zone: "guest" | "staff";
+  readonly verdict: "correct" | "wrong";
+  readonly persons: number;
+};
+
+// The human labels of one alert frame after a press.
+// `false_alert` on a frame with a guest: the error was staff presence, so the staff zone is wrong.
+// `false_alert` on a frame without a guest: the guest label is wrong.
 // `coming` and `correct_alert` confirm a guest only when the stored label has one or more.
-const guestLabelFor = (
+const humanLabelsFor = (
   action: ExplicitAction,
-  storedPersons: number | undefined,
-): { readonly verdict: "correct" | "wrong"; readonly persons: number } | undefined => {
+  guestPersons: number,
+): ReadonlyArray<HumanLabel> => {
   if (action === "false_alert") {
-    if ((storedPersons ?? 0) >= 1) {
-      return undefined;
-    }
-    return { verdict: "wrong", persons: 0 };
+    return guestPersons >= 1
+      ? [{ zone: "staff", verdict: "wrong", persons: 1 }]
+      : [{ zone: "guest", verdict: "wrong", persons: 0 }];
   }
-  if ((action === "coming" || action === "correct_alert") && (storedPersons ?? 0) >= 1) {
-    return { verdict: "correct", persons: storedPersons ?? 1 };
+  if ((action === "coming" || action === "correct_alert") && guestPersons >= 1) {
+    return [{ zone: "guest", verdict: "correct", persons: guestPersons }];
   }
-  return undefined;
+  return [];
 };
 
 export const FeedbackSinkLive: Layer.Layer<
@@ -60,24 +66,10 @@ export const FeedbackSinkLive: Layer.Layer<
         for (const frameId of frameIds) {
           const stored = yield* labelStore.read(frameId);
           const guest = stored?.find((label) => label.zone === "guest");
-          const guestLabel = guestLabelFor(press.action, guest?.persons);
-          if (guestLabel !== undefined) {
+          for (const label of humanLabelsFor(press.action, guest?.persons ?? 0)) {
             yield* labelStore.saveHuman({
               frameId,
-              zone: "guest",
-              ...guestLabel,
-              by: press.by,
-              source: "human_explicit",
-              channel: press.channel,
-              at: press.at,
-            });
-          }
-          if (press.action === "false_alert" && (guest?.persons ?? 0) >= 1) {
-            yield* labelStore.saveHuman({
-              frameId,
-              zone: "staff",
-              verdict: "wrong",
-              persons: 1,
+              ...label,
               by: press.by,
               source: "human_explicit",
               channel: press.channel,

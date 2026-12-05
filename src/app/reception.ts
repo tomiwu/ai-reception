@@ -1,4 +1,4 @@
-import { Clock, Effect, Option, Queue, Ref, Stream } from "effect";
+import { Clock, Duration, Effect, Option, Queue, Ref, Stream } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
 import type { Frame } from "../frames/FrameSource.ts";
 import {
@@ -43,17 +43,43 @@ const runNotify = (effect: Effect.Effect<void, TelegramError>) =>
     ),
   );
 
+type WaitCommand = Extract<Command, { readonly _tag: "SendWaitMessage" }>;
+
+type CommandDeps = {
+  readonly startedAtRef: Ref.Ref<Map<string, number>>;
+  readonly activeVisit: Ref.Ref<Option.Option<string>>;
+  readonly notifyGate: Ref.Ref<VisitState>;
+  readonly waitMs: number;
+  readonly clientApi: ClientApiEvents["Service"] | undefined;
+  readonly outcome: AlertOutcomeService["Service"] | undefined;
+  readonly alertFrames: AlertFrames["Service"] | undefined;
+  readonly alertConfirm: AlertPhotoConfirm["Service"] | undefined;
+  // Checks a blocked alert again after the retry time.
+  readonly retryLater: (command: WaitCommand) => Effect.Effect<void>;
+  readonly timeZone: string;
+};
+
+// A blocked alert is checked again only while its visit waits for staff.
+const stillWaits = (state: VisitState, visitId: string): boolean =>
+  (state._tag === "Waiting" || state._tag === "Leaving") &&
+  state.visitId === visitId &&
+  !state.served &&
+  !state.acknowledged;
+
 const handleCommand = (
   command: Command,
-  startedAtRef: Ref.Ref<Map<string, number>>,
-  activeVisit: Ref.Ref<Option.Option<string>>,
-  notifyGate: Ref.Ref<VisitState>,
-  waitMs: number,
-  clientApi: ClientApiEvents["Service"] | undefined,
-  outcome: AlertOutcomeService["Service"] | undefined,
-  alertFrames: AlertFrames["Service"] | undefined,
-  alertConfirm: AlertPhotoConfirm["Service"] | undefined,
-  timeZone: string,
+  {
+    startedAtRef,
+    activeVisit,
+    notifyGate,
+    waitMs,
+    clientApi,
+    outcome,
+    alertFrames,
+    alertConfirm,
+    retryLater,
+    timeZone,
+  }: CommandDeps,
 ) =>
   Effect.gen(function* () {
     const notifier = yield* Notifier;
@@ -85,31 +111,17 @@ const handleCommand = (
         return;
       }
       if (alertConfirm !== undefined && Option.isSome(photo)) {
-        const confirmed = yield* alertConfirm
-          .confirm(photo.value, command.visitId, command.startedAt)
-          .pipe(
-            Effect.catchTag("AlertPhotoConfirmError", (error) =>
-              Effect.gen(function* () {
-                yield* Effect.logWarning({
-                  event: "alert_confirm_fallback",
-                  visitId: command.visitId,
-                  reason: error.reason,
-                });
-                return { _tag: "Fallback" as const };
-              }),
-            ),
-          );
+        const confirmed = yield* alertConfirm.confirm(photo.value, command.visitId);
         if (confirmed._tag === "Blocked") {
-          yield* Effect.logInfo({
-            event: "alert_skipped_gemini_staff_present",
-            visitId: command.visitId,
-          });
+          yield* Effect.logInfo({ event: "alert_blocked_by_gemini", visitId: command.visitId });
+          yield* retryLater(command);
           return;
         }
         if (confirmed._tag === "Fallback") {
           yield* Effect.logWarning({
-            event: "alert_confirm_fallback_send",
+            event: "alert_confirm_fallback",
             visitId: command.visitId,
+            reason: confirmed.reason,
           });
         }
       }
@@ -234,21 +246,32 @@ export const runReception = (
       ),
       Effect.forkChild,
     );
-    yield* commandStream(commandQueue).pipe(
-      Stream.runForEach((command) =>
-        handleCommand(
-          command,
-          startedAtRef,
-          activeVisit,
-          notifyGate,
-          options.settings.waitMs,
-          clientApi,
-          outcome,
-          alertFrames,
-          alertConfirm,
-          timeZone,
+    const retryMs = (config.alertGeminiRetrySeconds ?? 120) * 1_000;
+    const retries = yield* Queue.unbounded<WaitCommand>();
+    const deps: CommandDeps = {
+      startedAtRef,
+      activeVisit,
+      notifyGate,
+      waitMs: options.settings.waitMs,
+      clientApi,
+      outcome,
+      alertFrames,
+      alertConfirm,
+      retryLater: (command) =>
+        Effect.sleep(Duration.millis(retryMs)).pipe(
+          Effect.andThen(Queue.offer(retries, command)),
+          Effect.forkChild,
+          Effect.asVoid,
         ),
+      timeZone,
+    };
+    const dueRetries = Stream.fromQueue(retries).pipe(
+      Stream.filterEffect((command) =>
+        Effect.map(Ref.get(notifyGate), (state) => stillWaits(state, command.visitId)),
       ),
+    );
+    yield* Stream.merge(commandStream(commandQueue), dueRetries).pipe(
+      Stream.runForEach((command) => handleCommand(command, deps)),
       Effect.forkChild,
     );
 

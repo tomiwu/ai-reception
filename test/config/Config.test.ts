@@ -350,8 +350,6 @@ describe("loadSettings", () => {
       });
       expect(settings.occupiedFrames).toBe(3);
       expect(settings.emptyFrames).toBe(4);
-      expect(settings.staffEmptyFrames).toBe(4);
-      expect(settings.staffMemorySeconds).toBe(45);
       expect(settings.staffMinConfidence).toBe(0.3);
       expect(settings.minConfidence).toBe(0.7);
 

@@ -85,7 +85,7 @@ const FrameRecordSchema = Schema.Struct({
   }),
   labels: Schema.Array(LlmStoredLabelSchema),
   gate: Schema.Struct({
-    reason: Schema.Literals(["first", "changed", "too_old", "unchanged", "alert_confirm"] as const),
+    reason: Schema.Literals(["first", "changed", "too_old", "unchanged"] as const),
   }),
   filter: Schema.optional(
     Schema.Struct({

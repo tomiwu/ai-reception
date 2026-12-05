@@ -1,22 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
-  emptyStaffOccupancy,
   observeStaff,
   PERSON_FILTER_EMPTY_CONFIDENCE,
   type StaffFrameObservation,
   type StaffLabelObservation,
-  type StaffOccupancySettings,
-  type StaffOccupancyState,
-  staffEffectiveOccupied,
 } from "../../src/core/staffOccupancy.ts";
 
-const settings: StaffOccupancySettings = { minConfidence: 0.5, emptyFrames: 4, memoryMs: 45_000 };
+const settings = { minConfidence: 0.5 };
 
 const llm = (persons: number, at: number): StaffLabelObservation => ({
   persons,
   confidence: 0.95,
   at,
   source: "llm",
+});
+
+const local = (persons: number, at: number): StaffLabelObservation => ({
+  ...llm(persons, at),
+  source: "local",
 });
 
 const filter = (persons: number, at: number): StaffLabelObservation => ({
@@ -27,59 +28,34 @@ const filter = (persons: number, at: number): StaffLabelObservation => ({
 });
 
 const frame = (
-  label: StaffLabelObservation,
+  label: StaffLabelObservation | undefined,
   staffBoxPresent = false,
-  reused = false,
-): StaffFrameObservation => ({
-  label: reused ? undefined : label,
-  staffBoxPresent,
-  at: label.at,
-});
+): StaffFrameObservation => ({ label, staffBoxPresent });
 
-const run = (frames: ReadonlyArray<StaffFrameObservation>, state = emptyStaffOccupancy()) =>
-  frames.reduce((track: StaffOccupancyState, input) => observeStaff(track, input, settings), state);
-
-const seen = run([frame(llm(1, 0), true)]);
+const run = (frames: ReadonlyArray<StaffFrameObservation>, occupied = false) =>
+  frames.reduce((track, input) => observeStaff(track, input, settings), occupied);
 
 describe("observeStaff", () => {
   it("marks staff present on one staff box or one confident staff=1 label", () => {
-    expect(seen).toEqual({ occupied: true, missStreak: 0, lastSeenAt: 0 });
-    expect(run([frame(llm(1, 0))])).toEqual(seen);
-    expect(run([frame(filter(0, 0), true)])).toEqual(seen);
+    expect(run([frame(llm(1, 0))])).toBe(true);
+    expect(run([frame(filter(0, 0), true)])).toBe(true);
+    expect(run([frame(filter(1, 0))])).toBe(true);
   });
 
-  it("clears staff and memory on a confident llm staff=0 label", () => {
-    const state = run([frame(llm(0, 1000))], seen);
-    expect(state).toEqual(emptyStaffOccupancy());
-    expect(staffEffectiveOccupied(state, 1000, settings)).toBe(false);
+  it("clears staff on a confident llm or local staff=0 label", () => {
+    expect(run([frame(llm(0, 1000))], true)).toBe(false);
+    expect(run([frame(local(0, 1000))], true)).toBe(false);
   });
 
-  it("does not clear staff on person_filter staff=0 frames alone", () => {
-    const state = run(
-      [2000, 4000, 6000, 8000, 50_000].map((at) => frame(filter(0, at))),
-      seen,
-    );
-    expect(state.occupied).toBe(true);
-    expect(staffEffectiveOccupied(state, 50_000, settings)).toBe(true);
-  });
-
-  it("refreshes staff on an llm staff=1 label between detector misses", () => {
-    const state = run(
-      [
-        frame(filter(0, 2000)),
-        frame(filter(0, 4000)),
-        frame(filter(0, 6000)),
-        frame(llm(1, 8000)),
-        frame(filter(0, 10_000)),
-      ],
-      seen,
-    );
-    expect(state).toEqual({ occupied: true, missStreak: 0, lastSeenAt: 8000 });
+  it("does not clear staff on person_filter staff=0 frames alone, however long", () => {
+    const misses = [2000, 4000, 6000, 8000, 50_000, 600_000].map((at) => frame(filter(0, at)));
+    expect(run(misses, true)).toBe(true);
   });
 
   it("ignores low confidence labels and frames without a fresh staff label", () => {
     const lowLlm: StaffLabelObservation = { ...llm(1, 2000), confidence: 0.3 };
-    expect(run([frame(lowLlm)])).toEqual(emptyStaffOccupancy());
-    expect(run([frame(llm(0, 2000), false, true)], seen)).toEqual(seen);
+    expect(run([frame(lowLlm)])).toBe(false);
+    expect(run([frame({ ...llm(0, 2000), confidence: 0.3 })], true)).toBe(true);
+    expect(run([frame(undefined)], true)).toBe(true);
   });
 });

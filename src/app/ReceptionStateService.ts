@@ -9,12 +9,9 @@ import {
 } from "../core/occupancy.ts";
 import { type ReceptionState, receptionStateOf } from "../core/receptionState.ts";
 import {
-  emptyStaffOccupancy,
   observeStaff,
   type StaffLabelObservation,
   type StaffOccupancySettings,
-  type StaffOccupancyState,
-  staffEffectiveOccupied,
 } from "../core/staffOccupancy.ts";
 import type { Zone } from "../core/zones.ts";
 import type { ZoneLabel } from "../label/Labeler.ts";
@@ -76,8 +73,6 @@ export class ReceptionStateService extends Context.Service<
 
 type Model = {
   readonly guestTrack: ZoneTrack;
-  readonly staffTrack: StaffOccupancyState;
-  // Staff presence after the memory rule, at the time of the last frame.
   readonly staff: boolean;
   readonly guestWaitStart: number | undefined;
   readonly lastLabels: ReadonlyArray<ZoneLabel>;
@@ -115,15 +110,14 @@ const step = (
   const guestTrack =
     guest === undefined ? model.guestTrack : observe(model.guestTrack, guest, options.occupancy);
   // Without a staff zone, staff labels change nothing.
-  const staffTrack = options.hasStaffZone
-    ? observeStaff(
-        model.staffTrack,
-        { label: freshLabel(labels, "staff"), staffBoxPresent, at },
-        options.staff,
-      )
-    : model.staffTrack;
-  const staff = options.hasStaffZone && staffEffectiveOccupied(staffTrack, at, options.staff);
-  const changed = { ...model, guestTrack, staffTrack, staff };
+  const staff =
+    options.hasStaffZone &&
+    observeStaff(
+      model.staff,
+      { label: freshLabel(labels, "staff"), staffBoxPresent },
+      options.staff,
+    );
+  const changed = { ...model, guestTrack, staff };
   const state = stateOf(changed);
   const events: ReadonlyArray<ZoneChangeEvent> = [
     { zone: "guest" as const, before: model.guestTrack.occupied, after: guestTrack.occupied },
@@ -151,7 +145,6 @@ export const ReceptionStateServiceLive = (
       const zones: ReadonlyArray<Zone> = options.hasStaffZone ? ["guest", "staff"] : ["guest"];
       const modelRef = yield* Ref.make<Model>({
         guestTrack: emptyZoneTrack(),
-        staffTrack: emptyStaffOccupancy(),
         staff: false,
         guestWaitStart: undefined,
         lastLabels: [],

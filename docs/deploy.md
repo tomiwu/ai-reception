@@ -74,9 +74,9 @@ At `AI_RECEPTION_FRAME_SECONDS=2` and `AI_RECEPTION_LABEL_STORE=all`, one day ke
 
 When `AI_RECEPTION_PERSON_FILTER=on`, place the ONNX file on the host (for example `/opt/models/yolox-nano.onnx`) and set `AI_RECEPTION_PERSON_MODEL_PATH`. See [models.md](models.md). Use a Debian slim base image so native bindings for `sharp` and `onnxruntime-node` work.
 
-Staff presence uses sticky rules so a missed seated receptionist does not start a guest wait. Defaults: `AI_RECEPTION_STAFF_MIN_CONFIDENCE=0.3`. The staff zone uses overlap, not only the box centre. One staff box or one confident LLM (or local classifier) staff=1 label is a staff sighting. Only a fresh LLM or local staff=0 label clears staff. Person-filter misses do not clear staff.
+Staff presence uses sticky rules so a missed seated receptionist does not start a guest wait. The detector staff threshold is `AI_RECEPTION_STAFF_MIN_CONFIDENCE` (default 0.3). The staff zone uses overlap, not only the box centre. One staff box or one confident LLM (or local classifier) staff=1 label is a staff sighting. Only a fresh LLM or local staff=0 label clears staff. Person-filter misses do not clear staff.
 
-Before each guest-wait Telegram alert, the service runs one extra Gemini call on the alert photo (face-blurred zone crops). The alert is sent only when that answer has a guest and no staff. If staff is present, there is no alert and the same wait is not checked again for `AI_RECEPTION_ALERT_GEMINI_RETRY_SECONDS` (default 120). When Gemini fails or the daily quota is exhausted, the service falls back to sending the alert and logs that fallback. `npm run label-stats` prints `alert_gemini_calls_24h` for these calls.
+Before each guest-wait Telegram alert, the service runs one extra Gemini call on the alert photo (face-blurred zone crops). The alert is sent only when that answer has a guest and no staff. Otherwise there is no alert. A staff=1 answer marks staff present. While the same visit still waits for staff, the service checks it again every `AI_RECEPTION_ALERT_GEMINI_RETRY_SECONDS` (default 120). When Gemini fails or the daily quota (`AI_RECEPTION_LLM_MAX_CALLS_PER_DAY`) for these calls is used, the service sends the alert as before and logs `alert_confirm_fallback`. Each call logs `alert_confirm` with `alertConfirmCalls24h`, the number of these calls in the last 24 hours.
 
 ## Retention
 

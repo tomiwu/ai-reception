@@ -1,0 +1,219 @@
+import { describe, expect, it } from "@effect/vitest";
+import { Duration, Effect, Fiber, Layer, Option, Redacted, Ref, Stream } from "effect";
+import { TestClock } from "effect/testing";
+import sharp from "sharp";
+import { AlertFrames, AlertFramesLive } from "../../src/app/AlertFrames.ts";
+import {
+  AlertPhotoConfirm,
+  AlertPhotoConfirmLive,
+  type AlertPhotoConfirmOutcome,
+} from "../../src/app/AlertPhotoConfirm.ts";
+import {
+  ReceptionStateService,
+  ReceptionStateServiceLive,
+} from "../../src/app/ReceptionStateService.ts";
+import { runReception } from "../../src/app/reception.ts";
+import { VisitNotifyGateLive } from "../../src/app/VisitNotifyGate.ts";
+import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import type { Occupancy } from "../../src/core/visit.ts";
+import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
+import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
+import {
+  type LabelScriptEntry,
+  LabelerTest,
+  LabelerTestRecorder,
+} from "../../src/label/LabelerTest.ts";
+import { LabelerTimeout, type ZoneLabel } from "../../src/label/Labeler.ts";
+import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
+import { Notifier, type NotifierService } from "../../src/notify/Notifier.ts";
+import { ReviewNoop } from "../../src/notify/Review.ts";
+import { TelegramClient, type TelegramClientService } from "../../src/notify/TelegramClient.ts";
+import { ActiveVisit, UpdatesLive } from "../../src/notify/Updates.ts";
+
+const settings: Settings = {
+  dahuaUrl: new URL("http://192.0.2.10/"),
+  dahuaUser: "service",
+  dahuaPassword: Redacted.make("example-password"),
+  telegramBotToken: Redacted.make("123456:example-token"),
+  telegramChatIds: [111111111],
+  guestZone: { _tag: "Rect", x: 0, y: 0, w: 0.5, h: 1 },
+  staffZone: { _tag: "Rect", x: 0.5, y: 0, w: 0.5, h: 1 },
+  geminiApiKey: Redacted.make("example-gemini-key"),
+  labelStore: "off",
+  tz: "UTC",
+};
+
+const grayJpeg = Effect.promise(() =>
+  sharp({ create: { width: 40, height: 30, channels: 3, background: { r: 90, g: 90, b: 90 } } })
+    .jpeg()
+    .toBuffer()
+    .then((buffer) => new Uint8Array(buffer)),
+);
+
+const answer = (guest: number, staff: number): ReadonlyArray<ZoneLabel> => [
+  { zone: "guest", persons: guest, confidence: 0.9, model: "gemini-test", at: 0 },
+  { zone: "staff", persons: staff, confidence: 0.9, model: "gemini-test", at: 0 },
+];
+
+const confirmLayer = (script: ReadonlyArray<LabelScriptEntry>, extra: Partial<Settings> = {}) => {
+  const config = Layer.succeed(SettingsConfig, { ...settings, ...extra });
+  const reception = ReceptionStateServiceLive({
+    occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
+    staff: { minConfidence: 0.5 },
+    hasStaffZone: true,
+  });
+  const labeler = LabelerTest(script);
+  return AlertPhotoConfirmLive.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(labeler, reception, FaceBlurNoop, PersonDetectorTest([]), ImageOpsLive),
+    ),
+    Layer.provide(config),
+  );
+};
+
+const confirmPhoto = Effect.gen(function* () {
+  const confirm = yield* AlertPhotoConfirm;
+  return yield* confirm.confirm({ jpeg: yield* grayJpeg, at: 5_000 }, "visit-10000");
+});
+
+describe("AlertPhotoConfirmLive", () => {
+  it.effect("sends when Gemini sees a guest and no staff on the photo", () =>
+    Effect.gen(function* () {
+      expect(yield* confirmPhoto).toEqual({ _tag: "Send" });
+      const crops = (yield* (yield* LabelerTestRecorder).crops)[0] ?? [];
+      expect(crops.map((crop) => crop.zone)).toEqual(["guest", "staff"]);
+      expect((yield* (yield* ReceptionStateService).current).staff).toBe(false);
+    }).pipe(Effect.provide(confirmLayer([answer(1, 0)]))),
+  );
+
+  it.effect("blocks when Gemini sees staff, and marks staff present", () =>
+    Effect.gen(function* () {
+      expect(yield* confirmPhoto).toEqual({ _tag: "Blocked" });
+      expect((yield* (yield* ReceptionStateService).current).staff).toBe(true);
+    }).pipe(Effect.provide(confirmLayer([answer(1, 1)]))),
+  );
+
+  it.effect("blocks when Gemini sees no guest", () =>
+    Effect.gen(function* () {
+      expect(yield* confirmPhoto).toEqual({ _tag: "Blocked" });
+    }).pipe(Effect.provide(confirmLayer([answer(0, 0)]))),
+  );
+
+  it.effect("falls back when Gemini fails", () =>
+    Effect.gen(function* () {
+      expect(yield* confirmPhoto).toEqual({ _tag: "Fallback", reason: "LabelerTimeout" });
+    }).pipe(Effect.provide(confirmLayer([new LabelerTimeout({})]))),
+  );
+
+  it.effect("falls back without a call when the daily quota is used", () =>
+    Effect.gen(function* () {
+      expect(yield* confirmPhoto).toEqual({ _tag: "Blocked" });
+      expect(yield* confirmPhoto).toEqual({ _tag: "Fallback", reason: "daily_quota" });
+      expect(yield* (yield* LabelerTestRecorder).callCount).toBe(1);
+    }).pipe(Effect.provide(confirmLayer([answer(1, 1)], { llmMaxCallsPerDay: 1 }))),
+  );
+});
+
+describe("runReception alert-photo retry", () => {
+  const telegram: TelegramClientService = {
+    sendMessage: () => Effect.succeed({ messageId: 1 }),
+    sendPhoto: () => Effect.succeed({ messageId: 1 }),
+    sendReply: () => Effect.void,
+    editMessageText: () => Effect.void,
+    editMessageCaption: () => Effect.void,
+    editMessageReplyMarkup: () => Effect.void,
+    answerCallbackQuery: () => Effect.void,
+    getUpdates: () => Effect.never,
+  };
+
+  // The guest waits from 0 s. The first alert is due at 10 s. The retry time is 30 s.
+  const run = (
+    outcomes: ReadonlyArray<AlertPhotoConfirmOutcome>,
+    occupancy: Stream.Stream<Occupancy>,
+  ) =>
+    Effect.gen(function* () {
+      const activeVisit = yield* Ref.make(Option.none<string>());
+      const confirmTimes = yield* Ref.make<ReadonlyArray<number>>([]);
+      const sentAt = yield* Ref.make<ReadonlyArray<number>>([]);
+      const config = Layer.succeed(SettingsConfig, { ...settings, alertGeminiRetrySeconds: 30 });
+      const notifier: NotifierService = {
+        sendWait: (visit) => Ref.update(sentAt, (items) => [...items, visit.startedAtMillis]),
+        sendReminder: () => Effect.void,
+        sendEventReply: () => Effect.void,
+        edit: () => Effect.void,
+      };
+      const confirm = Layer.succeed(AlertPhotoConfirm, {
+        confirm: () =>
+          Effect.gen(function* () {
+            const times = yield* Ref.updateAndGet(confirmTimes, (items) => [
+              ...items,
+              items.length,
+            ]);
+            return outcomes[times.length - 1] ?? { _tag: "Send" };
+          }),
+      });
+      const layers = Layer.mergeAll(
+        AlertFramesLive,
+        confirm,
+        VisitNotifyGateLive,
+        Layer.succeed(Notifier, notifier),
+        Layer.succeed(ActiveVisit, activeVisit),
+        ReviewNoop,
+        UpdatesLive.pipe(
+          Layer.provide(Layer.succeed(TelegramClient, telegram)),
+          Layer.provide(Layer.succeed(ActiveVisit, activeVisit)),
+          Layer.provide(ReviewNoop),
+        ),
+      ).pipe(Layer.provideMerge(config));
+      const jpeg = yield* grayJpeg;
+      const fiber = yield* Effect.gen(function* () {
+        yield* (yield* AlertFrames).noteAlertPhotoCandidate({ jpeg, at: 5_000 });
+        return yield* runReception({
+          settings: { waitMs: 10_000, emptyMs: 15_000, reminderMs: 600_000, maxReminders: 1 },
+          occupancy,
+          camera: Stream.never,
+        }).pipe(Effect.forkDetach);
+      }).pipe(Effect.provide(layers));
+
+      const checks: Array<{ confirms: number; sent: number }> = [];
+      for (const step of [10_000, 29_000, 1_000]) {
+        yield* TestClock.adjust(step);
+        for (let turn = 0; turn < 20; turn += 1) {
+          yield* Effect.yieldNow;
+        }
+        checks.push({
+          confirms: (yield* Ref.get(confirmTimes)).length,
+          sent: (yield* Ref.get(sentAt)).length,
+        });
+      }
+      yield* Fiber.interrupt(fiber);
+      return checks;
+    });
+
+  it.effect("checks a blocked visit again after the retry time, not before", () =>
+    Effect.gen(function* () {
+      const guestWaits = Stream.make({ guest: true, staff: false, at: 0 });
+      expect(yield* run([{ _tag: "Blocked" }, { _tag: "Send" }], guestWaits)).toEqual([
+        { confirms: 1, sent: 0 },
+        { confirms: 1, sent: 0 },
+        { confirms: 2, sent: 1 },
+      ]);
+    }),
+  );
+
+  it.effect("does not check a blocked visit again after staff came", () =>
+    Effect.gen(function* () {
+      const waits: Occupancy = { guest: true, staff: false, at: 0 };
+      const served: Occupancy = { guest: true, staff: true, at: 15_000 };
+      const staffCame = Stream.concat(
+        Stream.make(waits),
+        Stream.fromEffect(Effect.as(Effect.sleep(Duration.millis(15_000)), served)),
+      );
+      expect(yield* run([{ _tag: "Blocked" }], staffCame)).toEqual([
+        { confirms: 1, sent: 0 },
+        { confirms: 1, sent: 0 },
+        { confirms: 1, sent: 0 },
+      ]);
+    }),
+  );
+});
