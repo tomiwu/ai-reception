@@ -114,7 +114,12 @@ describe("LabelStore", () => {
         );
         yield* Effect.gen(function* () {
           const store = yield* LabelStore;
-          yield* store.save(saveInput(jpeg, [guestLabel(false), staffLabel(false)]));
+          yield* store.save(
+            saveInput(jpeg, [
+              { ...guestLabel(false), promptVersion: "prompt-v1" },
+              staffLabel(false),
+            ]),
+          );
         }).pipe(Effect.provide(layer));
 
         const dayDir = join(dir, "1970-01-01");
@@ -134,7 +139,7 @@ describe("LabelStore", () => {
           at: number;
           frame: string;
           crops: { guest: string; staff: string };
-          labels: Array<{ zone: string; reused: boolean; persons: number; model: string }>;
+          labels: Array<{ zone: string; reused: boolean; persons: number; promptVersion?: string }>;
           gate: { reason: string };
           zones: { guest: { _tag: string }; staff: { _tag: string } };
         };
@@ -149,6 +154,8 @@ describe("LabelStore", () => {
         expect(parsed.zones.guest._tag).toBe("Rect");
         expect(parsed.zones.staff._tag).toBe("Rect");
         expect(parsed.labels.map((label) => label.reused)).toEqual([false, false]);
+        expect(parsed.labels[0]?.promptVersion).toBe("prompt-v1");
+        expect(parsed.labels[1]).not.toHaveProperty("promptVersion");
       }),
     ),
   );

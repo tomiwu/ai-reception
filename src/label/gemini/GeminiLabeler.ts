@@ -1,7 +1,11 @@
-import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import { Cause, Clock, Duration, Effect, Layer, Redacted, Schedule, Schema } from "effect";
-import { SettingsConfig } from "../../config/Config.ts";
+import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING_LEVEL,
+  SettingsConfig,
+} from "../../config/Config.ts";
 import type { Zone } from "../../core/zones.ts";
 import type { ZoneCrop } from "../../frames/ImageOps.ts";
 import {
@@ -14,8 +18,6 @@ import {
   type ZoneLabel,
 } from "../Labeler.ts";
 import { LlmUsage } from "../LlmUsage.ts";
-
-export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite" as const;
 
 export const GEMINI_INSTRUCTION =
   "For each zone image, count persons and give a confidence from 0 to 1. In the guest zone, count only waiting guests: persons who wait for service at the reception counter. Do not count passers-by, persons who photograph a QR stand, or persons who look at a phone away from the counter. In the staff zone, count persons behind a counter or at a desk. Count only real persons, not pictures, reflections or mannequins.";
@@ -209,7 +211,7 @@ export const makeGeminiLabeler = (fetchImpl: FetchLike = (url, init) => fetch(ur
       const usage = yield* LlmUsage;
       const apiKey = Redacted.value(settings.geminiApiKey);
       const model = settings.geminiModel ?? DEFAULT_GEMINI_MODEL;
-      const thinkingLevel = settings.geminiThinkingLevel ?? "MINIMAL";
+      const thinkingLevel = settings.geminiThinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL;
       const baseUrl =
         settings.geminiBaseUrl ?? new URL("https://generativelanguage.googleapis.com");
       const timeoutSeconds = settings.llmTimeoutSeconds ?? 15;

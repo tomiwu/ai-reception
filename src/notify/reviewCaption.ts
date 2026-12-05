@@ -14,7 +14,7 @@ export const countText = (persons: number): string => (persons >= 2 ? "2+" : Str
 const personsText = (zone: Zone, persons: number): string =>
   zone === "guest" && persons === 1 ? "1 person" : countText(persons);
 
-// For example "Guest zone: 1 person (0.62, gemini-flash-lite-latest)".
+// For example "Guest zone: 1 person (0.62, gemini-3.5-flash-lite)".
 export const reviewCaption = (labels: ReadonlyArray<CaptionLabel>): string =>
   labels
     .map(

@@ -484,6 +484,36 @@ describe("loadSettings", () => {
     ),
   );
 
+  it.effect("reads a pinned Gemini model and a thinking level", () =>
+    loadSettings({
+      ...validEnv,
+      [`${PREFIX}_GEMINI_MODEL`]: "gemini-example-model",
+      [`${PREFIX}_GEMINI_THINKING_LEVEL`]: "LOW",
+    }).pipe(
+      Effect.tap((settings) =>
+        Effect.sync(() => {
+          expect(settings.geminiModel).toBe("gemini-example-model");
+          expect(settings.geminiThinkingLevel).toBe("LOW");
+        }),
+      ),
+    ),
+  );
+
+  it.effect("rejects an unknown Gemini thinking level", () =>
+    loadSettings({ ...validEnv, [`${PREFIX}_GEMINI_THINKING_LEVEL`]: "minimal" }).pipe(
+      Effect.flip,
+      Effect.tap((err) =>
+        Effect.sync(() => {
+          expect(ConfigError.is(err)).toBe(true);
+          if (!ConfigError.is(err)) {
+            return;
+          }
+          expect(err.keys).toEqual([`${PREFIX}_GEMINI_THINKING_LEVEL`]);
+        }),
+      ),
+    ),
+  );
+
   it.effect("reads the cost guard keys", () =>
     loadSettings({
       ...validEnv,

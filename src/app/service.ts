@@ -1,9 +1,8 @@
 import { Duration, Effect, Schedule, Stream } from "effect";
-import { type Settings, SettingsConfig } from "../config/Config.ts";
+import { DEFAULT_GEMINI_MODEL, type Settings, SettingsConfig } from "../config/Config.ts";
 import type { VisitSettings } from "../core/visit.ts";
 import { encodeZoneShape } from "../core/zones.ts";
 import { makeFrameStream } from "../frames/frameStream.ts";
-import { DEFAULT_GEMINI_MODEL } from "../label/gemini/GeminiLabeler.ts";
 import { labelStoreRetention } from "../label/LabelStore.ts";
 import { LlmUsage } from "../label/LlmUsage.ts";
 import { cameraStatusStream } from "./cameraStatus.ts";
