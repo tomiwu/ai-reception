@@ -8,6 +8,7 @@ import {
   SchemaIssue,
   SchemaTransformation,
 } from "effect";
+import { DecisionQuestionSchema } from "../core/decision1Questions.ts";
 import { encodeZoneShape, parseZoneShape, type ZoneShape } from "../core/zones.ts";
 
 export const PREFIX = "AI_RECEPTION" as const;
@@ -185,6 +186,25 @@ const settingsShape = {
     Schema.withDecodingDefaultType(
       Effect.succeed(new URL("https://generativelanguage.googleapis.com")),
     ),
+  ),
+  decision1Model: Schema.NonEmptyString.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("gemini-decision-1")),
+  ),
+  decision1MaxCallsPerMinute: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(30)),
+  ),
+  decision1MaxCallsPerDay: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(10_000)),
+  ),
+  decision1ImageResolution: Schema.Literals(["low", "medium", "high", "ultra_high"] as const).pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed("medium" as const)),
+  ),
+  decision1Questions: Schema.fromJsonString(Schema.Array(DecisionQuestionSchema)).pipe(
+    Schema.optional,
   ),
   llmTimeoutSeconds: positiveInt.pipe(
     Schema.optional,
@@ -364,6 +384,11 @@ const fieldSuffix = {
   geminiApiKey: "GEMINI_API_KEY",
   geminiModel: "GEMINI_MODEL",
   geminiBaseUrl: "GEMINI_BASE_URL",
+  decision1Model: "DECISION1_MODEL",
+  decision1MaxCallsPerMinute: "DECISION1_MAX_CALLS_PER_MINUTE",
+  decision1MaxCallsPerDay: "DECISION1_MAX_CALLS_PER_DAY",
+  decision1ImageResolution: "DECISION1_IMAGE_RESOLUTION",
+  decision1Questions: "DECISION1_QUESTIONS_JSON",
   llmTimeoutSeconds: "LLM_TIMEOUT_SECONDS",
   motionGate: "MOTION_GATE",
   motionThreshold: "MOTION_THRESHOLD",
