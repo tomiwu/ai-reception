@@ -149,7 +149,32 @@ describe("visit step", () => {
       ...waitingDefaults,
     };
     const { state, commands } = applyInput(leaving, tick(115_000));
-    expect(commands).toEqual([{ _tag: "EditMessage", visitId: "visit-10000", kind: "left" }]);
+    expect(commands).toEqual([
+      {
+        _tag: "SendEventReply",
+        visitId: "visit-10000",
+        kind: "guest_left",
+        atMillis: 115_000,
+        waitedSeconds: 105,
+      },
+      { _tag: "EndVisit", visitId: "visit-10000" },
+    ]);
+    expect(state).toEqual({ _tag: "Idle" });
+  });
+
+  it("does not send guest left when staff already served the guest", () => {
+    const leaving: VisitState = {
+      _tag: "Leaving",
+      visitId: "visit-10000",
+      startedAt: 10_000,
+      emptySince: 100_000,
+      remindersSent: 0,
+      acknowledged: false,
+      served: true,
+      ...waitingDefaults,
+    };
+    const { state, commands } = applyInput(leaving, tick(115_000));
+    expect(commands).toEqual([{ _tag: "EndVisit", visitId: "visit-10000" }]);
     expect(state).toEqual({ _tag: "Idle" });
   });
 
@@ -491,7 +516,9 @@ describe("visit step", () => {
     ]);
     expect(commands.filter((command) => command._tag === "SendReminder")).toEqual([]);
     expect(
-      commands.some((command) => command._tag === "EditMessage" && command.kind === "left"),
+      commands.some(
+        (command) => command._tag === "SendEventReply" && command.kind === "guest_left",
+      ),
     ).toBe(true);
     expect(state).toEqual({ _tag: "Idle" });
   });
@@ -514,7 +541,16 @@ describe("visit step", () => {
     expect(applyInput(stale.state, { _tag: "CameraStale", at: 106_000 }).commands).toEqual([]);
     expect(nextWakeUp(settings, stale.state)).toBe(115_000);
     const ended = applyInput(stale.state, tick(115_000));
-    expect(ended.commands).toEqual([{ _tag: "EditMessage", visitId: "visit-10000", kind: "left" }]);
+    expect(ended.commands).toEqual([
+      {
+        _tag: "SendEventReply",
+        visitId: "visit-10000",
+        kind: "guest_left",
+        atMillis: 115_000,
+        waitedSeconds: 105,
+      },
+      { _tag: "EndVisit", visitId: "visit-10000" },
+    ]);
   });
 
   it("does not send a reminder after the guest zone becomes empty", () => {
@@ -531,7 +567,7 @@ describe("visit step", () => {
     run(tick(70_000));
     run(tick(115_000));
     expect(commands.filter((c) => c._tag === "SendReminder")).toEqual([]);
-    expect(commands.some((c) => c._tag === "EditMessage" && c.kind === "left")).toBe(true);
+    expect(commands.some((c) => c._tag === "SendEventReply" && c.kind === "guest_left")).toBe(true);
   });
 
   it("starts a second visit after the first visit ends", () => {
@@ -633,7 +669,16 @@ describe("visit acknowledge guards", () => {
     const during = applyInput(acked.state, tick(110_000));
     expect(during.commands).toEqual([]);
     const ended = applyInput(during.state, tick(115_000));
-    expect(ended.commands).toEqual([{ _tag: "EditMessage", visitId: "visit-10000", kind: "left" }]);
+    expect(ended.commands).toEqual([
+      {
+        _tag: "SendEventReply",
+        visitId: "visit-10000",
+        kind: "guest_left",
+        atMillis: 115_000,
+        waitedSeconds: 105,
+      },
+      { _tag: "EndVisit", visitId: "visit-10000" },
+    ]);
     expect(ended.state).toEqual({ _tag: "Idle" });
   });
 
@@ -667,7 +712,13 @@ describe("visit acknowledge guards", () => {
       tick(500_000),
     ]);
     expect(commands).toEqual([
-      { _tag: "EditMessage", visitId: "visit-10000", kind: "serving", waitedSeconds: 45_000 },
+      {
+        _tag: "SendEventReply",
+        visitId: "visit-10000",
+        kind: "staff_came",
+        atMillis: 55_000,
+        waitedSeconds: 45,
+      },
     ]);
     expect(state).toMatchObject({ _tag: "Waiting", served: true });
     expect(nextWakeUp(settings, state)).toBeUndefined();
@@ -685,7 +736,13 @@ describe("visit acknowledge guards", () => {
     };
     const { commands } = applyInput(waiting, occ(true, 70_000, true));
     expect(commands).toEqual([
-      { _tag: "EditMessage", visitId: "visit-10000", kind: "serving", waitedSeconds: 60_000 },
+      {
+        _tag: "SendEventReply",
+        visitId: "visit-10000",
+        kind: "staff_came",
+        atMillis: 70_000,
+        waitedSeconds: 60,
+      },
     ]);
   });
 
@@ -702,7 +759,13 @@ describe("visit acknowledge guards", () => {
     };
     const { state, commands } = runAll(leaving, [occ(true, 55_000, true), tick(500_000)]);
     expect(commands).toEqual([
-      { _tag: "EditMessage", visitId: "visit-10000", kind: "serving", waitedSeconds: 45_000 },
+      {
+        _tag: "SendEventReply",
+        visitId: "visit-10000",
+        kind: "staff_came",
+        atMillis: 55_000,
+        waitedSeconds: 45,
+      },
     ]);
     expect(state).toMatchObject({ _tag: "Waiting", served: true });
   });

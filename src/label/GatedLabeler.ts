@@ -222,11 +222,8 @@ export const makeGatedLabeler = () =>
 
             const motion = decide(state.gate, crops, now, gateSettings);
             const gate = { reason: motion.reason };
-            if (fresh !== undefined && !motion.call) {
-              return reusedOutcome(fresh, gate);
-            }
-
             const llmCallTimes = trimLlmCallTimes(state.llmCallTimes, now);
+            // The detector runs on each frame, also on a still scene.
             const filtered = yield* runFilter(input.frameJpeg, motion.reason, llmCallTimes, now);
             const filter = filtered?.result;
 
@@ -238,11 +235,17 @@ export const makeGatedLabeler = () =>
                 labelerStatus: "ok" as const,
               }));
 
-            // A still scene reuses these labels on the next frame.
             const detectorOutcome = (boxes: ReadonlyArray<PersonBox>) => {
               const labels = detectorLabels(boxes, crops[0]?.at ?? now);
               return storeLabels(labels).pipe(Effect.as({ labels, gate, filter }));
             };
+
+            // A still scene: fresh detector labels, or the last labels again without the detector.
+            if (fresh !== undefined && !motion.call) {
+              return filtered === undefined
+                ? reusedOutcome(fresh, gate)
+                : yield* detectorOutcome(filtered.boxes);
+            }
 
             let pendingLocal:
               | {

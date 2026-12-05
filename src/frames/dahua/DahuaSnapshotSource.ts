@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { Cause, Duration, Effect, Layer, Option, Redacted, Ref } from "effect";
+import { Cause, Clock, Duration, Effect, Layer, Option, Redacted, Ref } from "effect";
 import { SettingsConfig } from "../../config/Config.ts";
 import {
   type Frame,
@@ -63,17 +63,15 @@ const mapFetchError = (error: unknown, password: string): FrameSourceError => {
   return new Network({ reason: raw.replaceAll(password, "[redacted]") });
 };
 
-const toFrame = (
-  response: SnapshotResponse,
-  at: number,
-): Effect.Effect<Frame, HttpStatus | NotAnImage> => {
+// The response body is already read. Thus `at` is the time the JPEG arrived.
+const toFrame = (response: SnapshotResponse): Effect.Effect<Frame, HttpStatus | NotAnImage> => {
   if (response.status !== 200) {
     return Effect.fail(new HttpStatus({ status: response.status }));
   }
   if (!isJpeg(response.body)) {
     return Effect.fail(new NotAnImage({}));
   }
-  return Effect.succeed({ jpeg: response.body, at });
+  return Effect.map(Clock.currentTimeMillis, (at) => ({ jpeg: response.body, at }));
 };
 
 const challengeFrom = (
@@ -136,7 +134,6 @@ export const makeDahuaSnapshotSource = (fetchImpl: FetchLike = (url, init) => fe
 
       const capture = (): Effect.Effect<Frame, FrameSourceError> =>
         Effect.gen(function* () {
-          const at = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
           const cached = yield* Ref.get(sessionRef);
           let challengeResponse: SnapshotResponse;
           let sentAuth = false;
@@ -149,7 +146,7 @@ export const makeDahuaSnapshotSource = (fetchImpl: FetchLike = (url, init) => fe
                 sessionRef,
                 Option.some({ challenge: session.challenge, nc: session.nc + 1 }),
               );
-              return yield* toFrame(response, at);
+              return yield* toFrame(response);
             }
             yield* Ref.set(sessionRef, Option.none());
             challengeResponse = response;
@@ -157,7 +154,7 @@ export const makeDahuaSnapshotSource = (fetchImpl: FetchLike = (url, init) => fe
           } else {
             challengeResponse = yield* request();
             if (challengeResponse.status !== 401) {
-              return yield* toFrame(challengeResponse, at);
+              return yield* toFrame(challengeResponse);
             }
           }
 
@@ -167,7 +164,7 @@ export const makeDahuaSnapshotSource = (fetchImpl: FetchLike = (url, init) => fe
             return yield* Effect.fail(new Unauthorized({}));
           }
           yield* Ref.set(sessionRef, Option.some({ challenge, nc: 2 }));
-          return yield* toFrame(retried, at);
+          return yield* toFrame(retried);
         });
 
       return { capture };

@@ -51,7 +51,7 @@ describe("Notifier", () => {
       fake.setScripts([
         { kind: "json", status: 200, body: { ok: true, result: { message_id: 100 } } },
         { kind: "json", status: 200, body: { ok: true, result: { message_id: 101 } } },
-        { kind: "json", status: 200, body: { ok: true, result: { message_id: 100 } } },
+        { kind: "json", status: 200, body: { ok: true, result: { message_id: 102 } } },
       ]);
       const settingsLayer = Layer.succeed(SettingsConfig, testSettings);
       const layers = NotifierLive.pipe(
@@ -66,9 +66,9 @@ describe("Notifier", () => {
       );
       yield* Effect.gen(function* () {
         const notifier = yield* Notifier;
-        yield* notifier.sendWait(visit);
+        yield* notifier.sendWait(visit, undefined);
         yield* notifier.sendReminder(visit, 2, 130);
-        yield* notifier.edit(visit, { _tag: "Serving", waitedSeconds: 45 });
+        yield* notifier.sendEventReply(visit, "Receptionist came at 11:04:10, guest waited 45 s.");
       }).pipe(Effect.provide(layers));
       const first = JSON.parse(fake.requests[0]?.body ?? "{}") as Record<string, unknown>;
       expect(first.chat_id).toBe(111111111);
@@ -87,10 +87,10 @@ describe("Notifier", () => {
       expect(reminder.text).toBe("Reminder 2/5: guest still waiting (2 min 10 s).");
       const markup = reminder.reply_markup as { inline_keyboard: Array<Array<{ text: string }>> };
       expect(markup.inline_keyboard[0]?.[0]?.text).toBe("I am coming");
-      const serving = JSON.parse(fake.requests[2]?.body ?? "{}") as Record<string, unknown>;
-      expect(serving.chat_id).toBe(111111111);
-      expect(serving.message_id).toBe(100);
-      expect(serving.text).toBe("Serving (waited 45 s).");
+      const reply = JSON.parse(fake.requests[2]?.body ?? "{}") as Record<string, unknown>;
+      expect(reply.chat_id).toBe(111111111);
+      expect(reply.reply_to_message_id).toBe(100);
+      expect(reply.text).toBe("Receptionist came at 11:04:10, guest waited 45 s.");
       yield* Effect.promise(() => fake.close());
     }),
   );
@@ -115,27 +115,25 @@ describe("Notifier", () => {
         { kind: "json", status: 200, body: { ok: true, result: { message_id: 20 } } },
         { kind: "json", status: 200, body: { ok: true, result: { message_id: 30 } } },
         { kind: "json", status: 200, body: { ok: true, result: { message_id: 40 } } },
-        { kind: "json", status: 200, body: { ok: true, result: { message_id: 10 } } },
-        { kind: "json", status: 200, body: { ok: true, result: { message_id: 20 } } },
+        { kind: "json", status: 200, body: { ok: true, result: { message_id: 50 } } },
+        { kind: "json", status: 200, body: { ok: true, result: { message_id: 60 } } },
       ]);
       yield* Effect.gen(function* () {
         const notifier = yield* Notifier;
-        yield* notifier.sendWait(visit);
+        yield* notifier.sendWait(visit, undefined);
         yield* notifier.sendReminder(visit, 1, 70);
-        yield* notifier.edit(visit, { _tag: "Serving", waitedSeconds: 70 });
+        yield* notifier.sendEventReply(visit, "Guest left at 11:04:10 after 70 s, nobody came.");
       }).pipe(Effect.provide(layers));
       const sends = fake.requests
         .filter((request) => request.method === "sendMessage")
         .map((request) => JSON.parse(request.body ?? "{}") as Record<string, unknown>);
-      expect(sends).toHaveLength(4);
+      expect(sends).toHaveLength(6);
       expect(sends.map((body) => body.chat_id).sort()).toEqual([
-        111111111, 111111111, 222222222, 222222222,
+        111111111, 111111111, 111111111, 222222222, 222222222, 222222222,
       ]);
-      const edits = fake.requests
-        .filter((request) => request.method === "editMessageText")
-        .map((request) => JSON.parse(request.body ?? "{}") as Record<string, unknown>);
-      expect(edits).toHaveLength(2);
-      expect(edits.map((body) => body.chat_id).sort()).toEqual([111111111, 222222222]);
+      const replies = sends.filter((body) => body.reply_to_message_id !== undefined);
+      expect(replies).toHaveLength(2);
+      expect(replies.map((body) => body.chat_id).sort()).toEqual([111111111, 222222222]);
       yield* Effect.promise(() => fake.close());
     }),
   );
@@ -166,7 +164,7 @@ describe("Notifier", () => {
       );
       yield* Effect.gen(function* () {
         const notifier = yield* Notifier;
-        yield* notifier.sendWait(visit);
+        yield* notifier.sendWait(visit, undefined);
       }).pipe(Effect.provide(layers));
       const sends = fake.requests
         .filter((request) => request.method === "sendMessage")
@@ -180,7 +178,7 @@ describe("Notifier", () => {
     Effect.gen(function* () {
       const notifier = yield* Notifier;
       const recorder = yield* NotifierTestRecorder;
-      yield* notifier.sendWait(visit);
+      yield* notifier.sendWait(visit, undefined);
       yield* notifier.sendReminder(visit, 1, 70);
       const calls = yield* recorder.calls;
       expect(calls).toHaveLength(2);

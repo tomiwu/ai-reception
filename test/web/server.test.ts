@@ -291,8 +291,9 @@ describe("dashboard HTTP server", () => {
           expect(first).toContain('"lastFrameAt":5000');
 
           const now = Date.now();
-          const rich = { ...label(1, now), reused: true, source: "llm" };
+          const rich = { ...label(1, now), reused: false, source: "llm" as const };
           yield* reception.observe([rich]);
+          yield* reception.observe([{ ...rich, at: now + 1 }]);
           const live = yield* waitForEvents(sse.chunks, 2);
           expect(live).not.toContain("reused");
           expect(live).not.toContain("source");
@@ -303,15 +304,14 @@ describe("dashboard HTTP server", () => {
           const decoded = decodeState(waiting.body);
           expect(decoded.state).toBe("GUEST_WAITING");
           expect(decoded.guest).toBe(true);
-          expect(decoded.since).toBe(now);
+          expect(decoded.since).toBeGreaterThanOrEqual(now);
           expect(decoded.waitSeconds).toBeLessThan(5);
           expect(decoded.recent.length).toBeGreaterThan(0);
-          expect(decoded.lastLabels[0]).toEqual({
+          expect(decoded.lastLabels[0]).toMatchObject({
             zone: "guest",
             persons: 1,
             confidence: 0.9,
             model: "test",
-            at: now,
           });
 
           sse.close();

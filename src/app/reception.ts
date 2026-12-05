@@ -1,4 +1,6 @@
 import { Clock, Effect, Option, Queue, Ref, Stream } from "effect";
+import { SettingsConfig } from "../config/Config.ts";
+import type { Frame } from "../frames/FrameSource.ts";
 import {
   acceptsReminder,
   type Command,
@@ -10,10 +12,12 @@ import { Notifier } from "../notify/Notifier.ts";
 import { Review } from "../notify/Review.ts";
 import type { TelegramError } from "../notify/TelegramClient.ts";
 import { ActiveVisit, type ButtonTap, Updates } from "../notify/Updates.ts";
+import { guestLeftReplyText, staffCameReplyText } from "../notify/messages.ts";
 import type { NotifierEditKind } from "../notify/Visit.ts";
 import { ClientApiEvents } from "../web/api/ClientApiEvents.ts";
 import { ClientFeedback } from "../web/api/ClientFeedback.ts";
 import { FeedbackSink } from "../web/api/FeedbackSink.ts";
+import { AlertFrames } from "./AlertFrames.ts";
 import { AlertOutcomeService } from "./AlertOutcomeService.ts";
 import {
   type AcknowledgeEvent,
@@ -46,6 +50,8 @@ const handleCommand = (
   waitMs: number,
   clientApi: ClientApiEvents["Service"] | undefined,
   outcome: AlertOutcomeService["Service"] | undefined,
+  alertFrames: AlertFrames["Service"] | undefined,
+  timeZone: string,
 ) =>
   Effect.gen(function* () {
     const notifier = yield* Notifier;
@@ -63,36 +69,61 @@ const handleCommand = (
         return;
       }
     }
+    if (command._tag === "SendWaitMessage") {
+      // The wait starts `waitMs` after the frame where the guest zone became occupied.
+      // The alert feedback buttons label that frame.
+      const waitSinceAt = command.startedAt - waitMs;
+      const photo =
+        alertFrames === undefined
+          ? Option.none<Frame>()
+          : yield* alertFrames.alertPhotoSince(waitSinceAt);
+      // No frame shows the waiting guest. Then there is no alert and no message for this visit.
+      if (alertFrames !== undefined && Option.isNone(photo)) {
+        yield* Effect.logInfo({ event: "alert_skipped_no_photo_frame", visitId: command.visitId });
+        return;
+      }
+      yield* Ref.update(startedAtRef, (items) =>
+        new Map(items).set(command.visitId, command.startedAt),
+      );
+      yield* Ref.set(activeVisit, Option.some(command.visitId));
+      yield* review.registerAlertFrame(command.visitId, String(waitSinceAt));
+      if (outcome !== undefined) {
+        yield* outcome.start(command.visitId, waitSinceAt, command.startedAt);
+      }
+      if (clientApi !== undefined) {
+        yield* clientApi.onCommand(command, now);
+      }
+      yield* runNotify(
+        notifier.sendWait(
+          { visitId: command.visitId, startedAtMillis: command.startedAt },
+          Option.getOrUndefined(photo),
+        ),
+      );
+      return;
+    }
+
+    // A visit without a first alert gets no later message and no bar app event.
+    const startedAtMillis = (yield* Ref.get(startedAtRef)).get(command.visitId);
+    if (startedAtMillis === undefined) {
+      return;
+    }
     // After the reminder check. Thus the bar app gets no reminder that Telegram does not get.
     if (clientApi !== undefined) {
       yield* clientApi.onCommand(command, now);
     }
 
-    if (command._tag === "SendWaitMessage") {
-      yield* Ref.update(startedAtRef, (items) =>
-        new Map(items).set(command.visitId, command.startedAt),
+    if (command._tag === "EndVisit") {
+      yield* Ref.update(activeVisit, (active) =>
+        Option.filter(active, (visitId) => visitId !== command.visitId),
       );
-      yield* Ref.set(activeVisit, Option.some(command.visitId));
-      // The wait starts `waitMs` after the frame where the guest zone became occupied.
-      // The alert feedback buttons label that frame.
-      const waitSinceAt = command.startedAt - waitMs;
-      yield* review.registerAlertFrame(command.visitId, String(waitSinceAt));
-      if (outcome !== undefined) {
-        yield* outcome.start(command.visitId, waitSinceAt, command.startedAt);
-      }
-      yield* runNotify(
-        notifier.sendWait({
-          visitId: command.visitId,
-          startedAtMillis: command.startedAt,
-        }),
-      );
+      yield* Ref.update(startedAtRef, (items) => {
+        const next = new Map(items);
+        next.delete(command.visitId);
+        return next;
+      });
       return;
     }
 
-    const startedAtMillis = (yield* Ref.get(startedAtRef)).get(command.visitId);
-    if (startedAtMillis === undefined) {
-      return;
-    }
     const visit = { visitId: command.visitId, startedAtMillis };
 
     if (command._tag === "SendReminder") {
@@ -102,37 +133,40 @@ const handleCommand = (
       return;
     }
 
-    const waitedSeconds = millisToSeconds(command.waitedSeconds ?? now - startedAtMillis);
+    if (command._tag === "SendEventReply") {
+      const text =
+        command.kind === "staff_came"
+          ? staffCameReplyText(command.atMillis, command.waitedSeconds, timeZone)
+          : guestLeftReplyText(command.atMillis, command.waitedSeconds, timeZone);
+      yield* runNotify(notifier.sendEventReply(visit, text));
+      return;
+    }
+
     const editKind: NotifierEditKind =
       command.kind === "coming"
         ? { _tag: "Coming", name: command.by ?? "Staff", atMillis: now }
         : command.kind === "false_alarm"
           ? { _tag: "FalseAlarm" }
-          : command.kind === "serving"
-            ? { _tag: "Serving", waitedSeconds }
-            : command.kind === "camera_unavailable"
-              ? { _tag: "CameraUnavailable" }
-              : { _tag: "GuestLeft", waitedSeconds };
+          : { _tag: "CameraUnavailable" };
     yield* runNotify(notifier.edit(visit, editKind));
-    if (command.kind === "left") {
-      yield* Ref.set(activeVisit, Option.none());
-      yield* Ref.update(startedAtRef, (items) => {
-        const next = new Map(items);
-        next.delete(command.visitId);
-        return next;
-      });
-    }
   });
 
 export const runReception = (
   options: ReceptionOptions,
-): Effect.Effect<void, never, ActiveVisit | Notifier | Review | Updates | VisitNotifyGate> =>
+): Effect.Effect<
+  void,
+  never,
+  ActiveVisit | Notifier | Review | Updates | VisitNotifyGate | SettingsConfig
+> =>
   Effect.gen(function* () {
     const commandQueue = yield* Queue.bounded<Command>(64);
     const updates = yield* Updates;
     const activeVisit = yield* ActiveVisit;
     const notifyGate = yield* VisitNotifyGate;
     const startedAtRef = yield* Ref.make(new Map<string, number>());
+    const config = yield* SettingsConfig;
+    const timeZone = config.tz ?? "Europe/Warsaw";
+    const alertFrames = Option.getOrUndefined(yield* Effect.serviceOption(AlertFrames));
     // The client API and the feedback services are optional. Tests of the visit flow run without them.
     const clientApi = Option.getOrUndefined(yield* Effect.serviceOption(ClientApiEvents));
     const barFeedback = Option.getOrUndefined(yield* Effect.serviceOption(ClientFeedback));
@@ -178,6 +212,8 @@ export const runReception = (
           options.settings.waitMs,
           clientApi,
           outcome,
+          alertFrames,
+          timeZone,
         ),
       ),
       Effect.forkChild,

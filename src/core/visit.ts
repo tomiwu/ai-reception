@@ -71,10 +71,18 @@ export type Command =
   | {
       readonly _tag: "EditMessage";
       readonly visitId: string;
-      readonly kind: "coming" | "left" | "serving" | "camera_unavailable" | "false_alarm";
+      readonly kind: "coming" | "camera_unavailable" | "false_alarm";
       readonly by?: string;
-      readonly waitedSeconds?: number;
-    };
+    }
+  | {
+      readonly _tag: "SendEventReply";
+      readonly visitId: string;
+      readonly kind: "staff_came" | "guest_left";
+      readonly atMillis: number;
+      readonly waitedSeconds: number;
+    }
+  // The visit is closed. Its message buttons do not work after this.
+  | { readonly _tag: "EndVisit"; readonly visitId: string };
 
 export type StepResult = {
   readonly state: VisitState;
@@ -174,6 +182,9 @@ const maybeStartWaiting = (
   };
 };
 
+const waitedSecondsAt = (startedAt: number, at: number): number =>
+  Math.max(0, Math.floor((at - startedAt) / 1_000));
+
 const onServed = (state: OpenVisit, at: number): StepResult => {
   if (state.served) {
     return stay(state);
@@ -182,10 +193,11 @@ const onServed = (state: OpenVisit, at: number): StepResult => {
     state: { ...state, served: true },
     commands: [
       {
-        _tag: "EditMessage",
+        _tag: "SendEventReply",
         visitId: state.visitId,
-        kind: "serving",
-        waitedSeconds: at - state.startedAt,
+        kind: "staff_came",
+        atMillis: at,
+        waitedSeconds: waitedSecondsAt(state.startedAt, at),
       },
     ],
   };
@@ -241,9 +253,23 @@ const onTick = (settings: VisitSettings, state: VisitState, now: number): StepRe
       if (now - state.emptySince < settings.emptyMs) {
         return stay(state);
       }
+      const end: Command = { _tag: "EndVisit", visitId: state.visitId };
+      // After "staff came", no "guest left" message.
+      if (state.served) {
+        return { state: { _tag: "Idle" }, commands: [end] };
+      }
       return {
         state: { _tag: "Idle" },
-        commands: [{ _tag: "EditMessage", visitId: state.visitId, kind: "left" }],
+        commands: [
+          {
+            _tag: "SendEventReply",
+            visitId: state.visitId,
+            kind: "guest_left",
+            atMillis: now,
+            waitedSeconds: waitedSecondsAt(state.startedAt, now),
+          },
+          end,
+        ],
       };
     }
   }

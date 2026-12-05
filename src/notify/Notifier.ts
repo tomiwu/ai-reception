@@ -1,6 +1,6 @@
 import { Context, Effect, Exit, Layer, Option, Ref } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
-import { FrameSource } from "../frames/FrameSource.ts";
+import { type Frame, FrameSource } from "../frames/FrameSource.ts";
 import { LatestFrame } from "../frames/LatestFrame.ts";
 import {
   ackCallbackData,
@@ -18,12 +18,13 @@ type StoredMessage = {
 };
 
 export interface NotifierService {
-  readonly sendWait: (visit: Visit) => Effect.Effect<void, TelegramError>;
+  readonly sendWait: (visit: Visit, photo: Frame | undefined) => Effect.Effect<void, TelegramError>;
   readonly sendReminder: (
     visit: Visit,
     reminderIndex: number,
     waitedSeconds: number,
   ) => Effect.Effect<void, TelegramError>;
+  readonly sendEventReply: (visit: Visit, text: string) => Effect.Effect<void, TelegramError>;
   readonly edit: (visit: Visit, kind: NotifierEditKind) => Effect.Effect<void, TelegramError>;
 }
 
@@ -84,7 +85,7 @@ export const NotifierLive: Layer.Layer<
       });
 
     return {
-      sendWait: (visit) =>
+      sendWait: (visit, photo) =>
         Effect.gen(function* () {
           const text = waitMessageText(visit.startedAtMillis, timeZone);
           if (!snapshotOn) {
@@ -92,7 +93,8 @@ export const NotifierLive: Layer.Layer<
             return;
           }
 
-          const stored = yield* Ref.get(latestFrame);
+          // Without a given photo, use the last frame, or capture one.
+          const stored = photo === undefined ? yield* Ref.get(latestFrame) : Option.some(photo);
           const frame = yield* (
             Option.isSome(stored) ? Effect.succeed(stored.value) : frames.capture()
           ).pipe(Effect.option);
@@ -122,6 +124,15 @@ export const NotifierLive: Layer.Layer<
             replyMarkup: waitMarkup(visit.visitId),
           })
           .pipe(Effect.asVoid),
+
+      sendEventReply: (visit, text) =>
+        Effect.gen(function* () {
+          const stored = (yield* Ref.get(messageIds)).get(visit.visitId);
+          if (stored === undefined) {
+            return;
+          }
+          yield* client.sendReply({ messageId: stored.messageId, text });
+        }),
 
       edit: (visit, kind) => editStored(visit.visitId, editMessageText(kind, timeZone)),
     };

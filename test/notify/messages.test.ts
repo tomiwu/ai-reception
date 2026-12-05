@@ -3,7 +3,9 @@ import {
   editMessageText,
   formatClockTime,
   formatWaitedDuration,
+  guestLeftReplyText,
   reminderMessageText,
+  staffCameReplyText,
   waitMessageText,
 } from "../../src/notify/messages.ts";
 
@@ -22,13 +24,17 @@ describe("notify messages", () => {
         "UTC",
       ),
     ).toBe("Coming: Owner (11:04:10).");
-    expect(editMessageText({ _tag: "GuestLeft", waitedSeconds: 65 }, "UTC")).toBe(
-      "Guest left (waited 1 min 5 s).",
-    );
     expect(editMessageText({ _tag: "CameraUnavailable" }, "UTC")).toBe("Camera not available.");
     expect(editMessageText({ _tag: "FalseAlarm" }, "UTC")).toBe("Marked as false alarm.");
-    expect(editMessageText({ _tag: "Serving", waitedSeconds: 45 }, "UTC")).toBe(
-      "Serving (waited 45 s).",
+  });
+
+  it("formats staff came and guest left reply text in Europe/Warsaw", () => {
+    const warsawWinter = Date.UTC(2026, 0, 15, 10, 30, 45);
+    expect(staffCameReplyText(warsawWinter, 65, "Europe/Warsaw")).toBe(
+      "Receptionist came at 11:30:45, guest waited 65 s.",
+    );
+    expect(guestLeftReplyText(warsawWinter, 120, "Europe/Warsaw")).toBe(
+      "Guest left at 11:30:45 after 120 s, nobody came.",
     );
   });
 });

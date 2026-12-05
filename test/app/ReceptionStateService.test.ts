@@ -132,6 +132,21 @@ describe("ReceptionStateService", () => {
     }).pipe(Effect.provide(layer(true))),
   );
 
+  it.effect("does not debounce occupancy when every label is reused", () =>
+    Effect.gen(function* () {
+      const service = yield* ReceptionStateService;
+      const { queue, fiber } = yield* collect<ZoneOccupancySnapshot>(service.occupancy);
+      const fresh = label("guest", 1, 0);
+      yield* service.observe([fresh]);
+      yield* service.observe([label("guest", 1, 2000)]);
+      yield* Queue.take(queue);
+      yield* service.observe([{ ...fresh, at: 3000, reused: true }]);
+      yield* service.observe([{ ...label("guest", 1, 4000), reused: true }]);
+      assert.strictEqual(yield* Queue.size(queue), 0);
+      yield* Fiber.interrupt(fiber);
+    }).pipe(Effect.provide(layer(false))),
+  );
+
   it.effect("emits debounced occupancy on the occupancy stream", () =>
     Effect.gen(function* () {
       const service = yield* ReceptionStateService;

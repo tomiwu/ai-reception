@@ -66,6 +66,7 @@ const scriptedClient = (
   return {
     sendMessage: () => Effect.succeed({ messageId: 1 }),
     sendPhoto: () => Effect.succeed({ messageId: 1 }),
+    sendReply: () => Effect.void,
     editMessageText: () => Effect.void,
     editMessageCaption: () => Effect.void,
     editMessageReplyMarkup: () => Effect.void,
@@ -283,6 +284,7 @@ describe("Updates", () => {
         const client: TelegramClientService = {
           sendMessage: () => Effect.succeed({ messageId: 1 }),
           sendPhoto: () => Effect.succeed({ messageId: 1 }),
+          sendReply: () => Effect.void,
           editMessageText: () => Effect.void,
           editMessageCaption: () => Effect.void,
           editMessageReplyMarkup: () => Effect.void,

@@ -151,7 +151,7 @@ describe("Telegram wait snapshot", () => {
   it.effect("when off, sendWait uses sendMessage and does not call Dahua", () =>
     Effect.gen(function* () {
       const { telegram, dahua, notifier } = yield* runWith("off", [okMessage(1)]);
-      yield* notifier.sendWait(visit);
+      yield* notifier.sendWait(visit, undefined);
       expect(methods(telegram)).toEqual(["sendMessage"]);
       expect(dahua.requests).toEqual([]);
       const text = JSON.parse(telegram.requests[0]?.body ?? "{}") as { text?: string };
@@ -162,7 +162,7 @@ describe("Telegram wait snapshot", () => {
   it.effect("when on and no frame is stored, sendWait captures from Dahua and sends a photo", () =>
     Effect.gen(function* () {
       const { telegram, dahua, notifier } = yield* runWith("on", [okMessage(2)]);
-      yield* notifier.sendWait(visit);
+      yield* notifier.sendWait(visit, undefined);
       expect(methods(telegram)).toEqual(["sendPhoto"]);
       expect(dahua.requests.some((request) => request.url.includes("/cgi-bin/snapshot.cgi"))).toBe(
         true,
@@ -182,7 +182,7 @@ describe("Telegram wait snapshot", () => {
       const { telegram, dahua, layers, latest } = yield* runWith("on", [okMessage(4)]);
       yield* Effect.gen(function* () {
         yield* Ref.set(yield* LatestFrame, Option.some({ jpeg: tinyJpeg, at: 1 }));
-        yield* (yield* Notifier).sendWait(visit);
+        yield* (yield* Notifier).sendWait(visit, undefined);
       }).pipe(Effect.provide(layers), Effect.provide(latest));
       expect(methods(telegram)).toEqual(["sendPhoto"]);
       expect(dahua.requests).toEqual([]);
@@ -193,7 +193,7 @@ describe("Telegram wait snapshot", () => {
   it.effect("when the Dahua capture fails, sendWait sends text and no photo", () =>
     Effect.gen(function* () {
       const { telegram, dahua, notifier } = yield* runWith("on", [okMessage(3)], 500);
-      yield* notifier.sendWait(visit);
+      yield* notifier.sendWait(visit, undefined);
       expect(methods(telegram)).toEqual(["sendMessage"]);
       expect(dahua.requests.length).toBeGreaterThan(0);
       const text = JSON.parse(telegram.requests[0]?.body ?? "{}") as { text?: string };
@@ -215,14 +215,18 @@ describe("Telegram wait snapshot", () => {
       yield* Effect.gen(function* () {
         yield* Ref.set(yield* LatestFrame, Option.some({ jpeg: tinyJpeg, at: 1 }));
         const notifier = yield* Notifier;
-        yield* notifier.sendWait(visit);
-        yield* notifier.edit(visit, { _tag: "Serving", waitedSeconds: 45 });
+        yield* notifier.sendWait(visit, undefined);
+        yield* notifier.edit(visit, {
+          _tag: "Coming",
+          name: "Anna",
+          atMillis: Date.UTC(2026, 10, 29, 11, 4, 10),
+        });
       }).pipe(Effect.provide(layers), Effect.provide(latest));
       expect(methods(telegram)).toEqual(["sendPhoto", "sendMessage", "editMessageText"]);
       const text = JSON.parse(telegram.requests[1]?.body ?? "{}") as { text?: string };
       expect(text.text).toBe("Guest waiting at the reception (since 11:03:05).");
       const edit = JSON.parse(telegram.requests[2]?.body ?? "{}") as { text?: string };
-      expect(edit.text).toBe("Serving (waited 45 s).");
+      expect(edit.text).toBe("Coming: Anna (11:04:10).");
     }),
   );
 
@@ -236,16 +240,16 @@ describe("Telegram wait snapshot", () => {
       yield* Effect.gen(function* () {
         yield* Ref.set(yield* LatestFrame, Option.some({ jpeg: tinyJpeg, at: 1 }));
         const notifier = yield* Notifier;
-        yield* notifier.sendWait(visit);
+        yield* notifier.sendWait(visit, undefined);
         yield* notifier.sendReminder(visit, 1, 70);
-        yield* notifier.edit(visit, { _tag: "Serving", waitedSeconds: 45 });
+        yield* notifier.sendEventReply(visit, "Receptionist came at 11:04:10, guest waited 45 s.");
       }).pipe(Effect.provide(layers), Effect.provide(latest));
-      expect(methods(telegram)).toEqual(["sendPhoto", "sendMessage", "editMessageCaption"]);
+      expect(methods(telegram)).toEqual(["sendPhoto", "sendMessage", "sendMessage"]);
       const reminder = JSON.parse(telegram.requests[1]?.body ?? "{}") as { text?: string };
       expect(reminder.text).toBe("Reminder 1/5: guest still waiting (1 min 10 s).");
       expect(telegram.requests[1]?.contentType).toContain("application/json");
-      const edit = JSON.parse(telegram.requests[2]?.body ?? "{}") as { caption?: string };
-      expect(edit.caption).toBe("Serving (waited 45 s).");
+      const reply = JSON.parse(telegram.requests[2]?.body ?? "{}") as { text?: string };
+      expect(reply.text).toBe("Receptionist came at 11:04:10, guest waited 45 s.");
     }),
   );
 
