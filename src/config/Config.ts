@@ -51,6 +51,13 @@ const onOff = Schema.Literals(["off", "on"]);
 
 const localMode = Schema.Literals(["off", "shadow", "on"] as const);
 
+export const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+
+// Values of generationConfig.thinkingConfig.thinkingLevel in the Gemini API.
+const geminiThinkingLevel = Schema.Literals(["MINIMAL", "LOW", "MEDIUM", "HIGH"] as const);
+
+export const DEFAULT_GEMINI_THINKING_LEVEL = "MINIMAL";
+
 const confidence = Schema.FiniteFromString.pipe(
   Schema.check(Schema.isBetween({ minimum: 0, maximum: 1 })),
 );
@@ -182,7 +189,11 @@ const settingsShape = {
   geminiApiKey: secret("geminiApiKey"),
   geminiModel: Schema.NonEmptyString.pipe(
     Schema.optional,
-    Schema.withDecodingDefaultType(Effect.succeed("gemini-flash-lite-latest")),
+    Schema.withDecodingDefaultType(Effect.succeed(DEFAULT_GEMINI_MODEL)),
+  ),
+  geminiThinkingLevel: geminiThinkingLevel.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(DEFAULT_GEMINI_THINKING_LEVEL)),
   ),
   geminiBaseUrl: httpUrl.pipe(
     Schema.optional,
@@ -384,6 +395,7 @@ const fieldSuffix = {
   cropMaxSide: "CROP_MAX_SIDE",
   geminiApiKey: "GEMINI_API_KEY",
   geminiModel: "GEMINI_MODEL",
+  geminiThinkingLevel: "GEMINI_THINKING_LEVEL",
   geminiBaseUrl: "GEMINI_BASE_URL",
   decision1Model: "DECISION1_MODEL",
   decision1MaxCallsPerMinute: "DECISION1_MAX_CALLS_PER_MINUTE",

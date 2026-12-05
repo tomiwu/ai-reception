@@ -1,6 +1,11 @@
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import { Cause, Clock, Duration, Effect, Layer, Redacted, Schedule, Schema } from "effect";
-import { SettingsConfig } from "../../config/Config.ts";
+import {
+  DEFAULT_GEMINI_MODEL,
+  DEFAULT_GEMINI_THINKING_LEVEL,
+  SettingsConfig,
+} from "../../config/Config.ts";
 import type { Zone } from "../../core/zones.ts";
 import type { ZoneCrop } from "../../frames/ImageOps.ts";
 import {
@@ -15,7 +20,12 @@ import {
 import { LlmUsage } from "../LlmUsage.ts";
 
 export const GEMINI_INSTRUCTION =
-  "Count the persons in each zone image. A person behind a counter or at a desk counts for the staff zone. A person in front of the counter counts for the guest zone. Count only real persons, not pictures, reflections or mannequins. Give a confidence from 0 to 1.";
+  "For each zone image, count persons and give a confidence from 0 to 1. In the guest zone, count only waiting guests: persons who wait for service at the reception counter. Do not count passers-by, persons who photograph a QR stand, or persons who look at a phone away from the counter. In the staff zone, count persons behind a counter or at a desk. Count only real persons, not pictures, reflections or mannequins.";
+
+export const GEMINI_PROMPT_VERSION_ID = createHash("sha256")
+  .update(GEMINI_INSTRUCTION)
+  .digest("hex")
+  .slice(0, 12);
 
 const LlmZoneEntrySchema = Schema.Struct({
   zone: Schema.Literals(["guest", "staff"] as const),
@@ -105,7 +115,7 @@ const responseSchemaForApi = {
   required: ["zones"],
 } as const;
 
-const buildRequestBody = (crops: ReadonlyArray<ZoneCrop>): unknown => {
+const buildRequestBody = (crops: ReadonlyArray<ZoneCrop>, thinkingLevel: string): unknown => {
   const parts: Array<Record<string, unknown>> = [{ text: GEMINI_INSTRUCTION }];
   for (const crop of crops) {
     parts.push({ text: `zone: ${crop.zone}` });
@@ -122,6 +132,7 @@ const buildRequestBody = (crops: ReadonlyArray<ZoneCrop>): unknown => {
       temperature: 0,
       responseMimeType: "application/json",
       responseSchema: responseSchemaForApi,
+      thinkingConfig: { thinkingLevel },
     },
   };
 };
@@ -150,6 +161,7 @@ const labelsFor = (
       confidence: entry.confidence,
       model,
       at,
+      promptVersion: GEMINI_PROMPT_VERSION_ID,
     });
   }
   return Effect.succeed(labels);
@@ -198,7 +210,8 @@ export const makeGeminiLabeler = (fetchImpl: FetchLike = (url, init) => fetch(ur
       const settings = yield* SettingsConfig;
       const usage = yield* LlmUsage;
       const apiKey = Redacted.value(settings.geminiApiKey);
-      const model = settings.geminiModel ?? "gemini-flash-lite-latest";
+      const model = settings.geminiModel ?? DEFAULT_GEMINI_MODEL;
+      const thinkingLevel = settings.geminiThinkingLevel ?? DEFAULT_GEMINI_THINKING_LEVEL;
       const baseUrl =
         settings.geminiBaseUrl ?? new URL("https://generativelanguage.googleapis.com");
       const timeoutSeconds = settings.llmTimeoutSeconds ?? 15;
@@ -209,7 +222,7 @@ export const makeGeminiLabeler = (fetchImpl: FetchLike = (url, init) => fetch(ur
       ): Effect.Effect<ReadonlyArray<ZoneLabel>, LabelerError> =>
         Effect.gen(function* () {
           const startedAt = yield* Clock.currentTimeMillis;
-          const body = JSON.stringify(buildRequestBody(crops));
+          const body = JSON.stringify(buildRequestBody(crops, thinkingLevel));
           const response = yield* Effect.tryPromise({
             try: async (signal) => {
               const raw = await fetchImpl(endpoint.href, {

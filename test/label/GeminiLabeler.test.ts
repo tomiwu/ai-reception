@@ -3,14 +3,19 @@ import { Clock, Effect, Fiber, Layer, Logger, Redacted, References } from "effec
 import { TestClock } from "effect/testing";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import type { ZoneCrop } from "../../src/frames/ImageOps.ts";
-import { GEMINI_INSTRUCTION, makeGeminiLabeler } from "../../src/label/gemini/GeminiLabeler.ts";
+import {
+  GEMINI_INSTRUCTION,
+  GEMINI_PROMPT_VERSION_ID,
+  makeGeminiLabeler,
+} from "../../src/label/gemini/GeminiLabeler.ts";
 import { Labeler, LabelerRateLimited } from "../../src/label/Labeler.ts";
 import { LlmUsageLive } from "../../src/label/LlmUsage.ts";
 import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
 import { type FakeGeminiServer, startFakeGeminiServer } from "./fakeGeminiServer.ts";
 
 const secretKey = "example-gemini-key";
-const model = "gemini-flash-lite-latest";
+const model = "gemini-3.5-flash-lite";
+const thinkingLevel = "MINIMAL";
 const tinyJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
 
 const baseSettings = (geminiBaseUrl: string, overrides: Partial<Settings> = {}): Settings => ({
@@ -33,6 +38,7 @@ const baseSettings = (geminiBaseUrl: string, overrides: Partial<Settings> = {}):
   cropMaxSide: 512,
   geminiApiKey: Redacted.make(secretKey),
   geminiModel: model,
+  geminiThinkingLevel: thinkingLevel,
   geminiBaseUrl: new URL(geminiBaseUrl),
   llmTimeoutSeconds: 5,
   motionThreshold: 6,
@@ -196,6 +202,7 @@ describe("GeminiLabeler", () => {
             temperature: number;
             responseMimeType: string;
             responseSchema: { required?: ReadonlyArray<string> };
+            thinkingConfig: { thinkingLevel: string };
           };
         };
         const parts = body.contents[0]?.parts ?? [];
@@ -209,6 +216,7 @@ describe("GeminiLabeler", () => {
         expect(body.generationConfig.temperature).toBe(0);
         expect(body.generationConfig.responseMimeType).toBe("application/json");
         expect(body.generationConfig.responseSchema.required).toEqual(["zones"]);
+        expect(body.generationConfig.thinkingConfig).toEqual({ thinkingLevel });
       }),
     ),
   );
@@ -238,6 +246,7 @@ describe("GeminiLabeler", () => {
         assert.strictEqual(labels[1]?.confidence, 0);
         assert.strictEqual(labels[1]?.model, model);
         assert.strictEqual(labels[1]?.at, at);
+        assert.strictEqual(labels[0]?.promptVersion, GEMINI_PROMPT_VERSION_ID);
       }),
     ),
   );

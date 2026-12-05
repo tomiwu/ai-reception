@@ -1,5 +1,5 @@
 import { Duration, Effect, Schedule, Stream } from "effect";
-import { type Settings, SettingsConfig } from "../config/Config.ts";
+import { DEFAULT_GEMINI_MODEL, type Settings, SettingsConfig } from "../config/Config.ts";
 import type { VisitSettings } from "../core/visit.ts";
 import { encodeZoneShape } from "../core/zones.ts";
 import { makeFrameStream } from "../frames/frameStream.ts";
@@ -26,7 +26,7 @@ const logStartup = (settings: Settings) =>
     frameSeconds: settings.frameSeconds ?? 2,
     guestZone: encodeZoneShape(settings.guestZone),
     staffZone: settings.staffZone === undefined ? undefined : encodeZoneShape(settings.staffZone),
-    geminiModel: settings.geminiModel ?? "gemini-flash-lite-latest",
+    geminiModel: settings.geminiModel ?? DEFAULT_GEMINI_MODEL,
     llmMaxCallsPerMinute: settings.llmMaxCallsPerMinute ?? 12,
     waitSeconds: settings.waitSeconds ?? 10,
     emptySeconds: settings.emptySeconds ?? 15,
