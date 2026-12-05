@@ -20,8 +20,6 @@ const label = (zone: Zone, persons: number, at: number, confidence = 0.9): ZoneL
 
 const defaultStaff = {
   minConfidence: 0.5,
-  emptyFrames: 4,
-  memoryMs: 45_000,
 } as const;
 
 const layer = (hasStaffZone: boolean) =>
@@ -140,7 +138,7 @@ describe("ReceptionStateService", () => {
     }).pipe(Effect.provide(layer(true))),
   );
 
-  it.effect("streams staff empty when the staff memory ends", () =>
+  it.effect("streams staff empty only on a confident staff=0 label", () =>
     Effect.gen(function* () {
       const service = yield* ReceptionStateService;
       const { queue, fiber } = yield* collect<ZoneOccupancySnapshot>(service.occupancy);
@@ -153,14 +151,15 @@ describe("ReceptionStateService", () => {
         staffBoxPresent: true,
       });
       assert.deepStrictEqual(yield* Queue.take(queue), { guest: false, staff: true, at: 0 });
-      for (const at of [2000, 4000, 6000, 8000, 44_000]) {
+      for (const at of [2000, 4000, 6000, 8000, 46_000]) {
         yield* miss(at);
       }
       assert.strictEqual(yield* Queue.size(queue), 0);
       expect((yield* service.current).staff).toBe(true);
 
-      yield* miss(46_000);
-      assert.deepStrictEqual(yield* Queue.take(queue), { guest: false, staff: false, at: 46_000 });
+      yield* service.observe([label("guest", 0, 48_000), label("staff", 0, 48_000)]);
+      yield* service.observe([label("guest", 0, 50_000), label("staff", 0, 50_000)]);
+      assert.deepStrictEqual(yield* Queue.take(queue), { guest: false, staff: false, at: 48_000 });
       expect((yield* service.current).state).toBe("EMPTY");
       yield* Fiber.interrupt(fiber);
     }).pipe(Effect.provide(layer(true))),

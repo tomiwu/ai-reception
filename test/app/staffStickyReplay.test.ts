@@ -17,7 +17,7 @@ type FrameRow = readonly [number, Source, boolean];
 
 const receptionLayer = ReceptionStateServiceLive({
   occupancy: { occupiedFrames: 2, emptyFrames: 2, minConfidence: 0.5 },
-  staff: { minConfidence: 0.5, emptyFrames: 4, memoryMs: 45_000 },
+  staff: { minConfidence: 0.5 },
   hasStaffZone: true,
 });
 
@@ -49,6 +49,8 @@ const replayVisitCommands = (rows: ReadonlyArray<FrameRow>) =>
     yield* Effect.yieldNow;
     for (const [index, [staff, source, staffBoxPresent]] of rows.entries()) {
       const at = index * 2000;
+      // The visit machine checks the wait time on the clock. Keep the clock at the frame time.
+      yield* TestClock.setTime(at);
       yield* reception.observe([label("guest", 1, at, source), label("staff", staff, at, source)], {
         staffBoxPresent,
       });
@@ -116,6 +118,13 @@ const cases: ReadonlyArray<{
       llmStaff,
       filterMiss,
     ],
+    commands: [],
+  },
+  {
+    // Last Gemini staff=1, then only person_filter misses for 60 s. The old 45 s staff memory
+    // ended 53 s after that sighting and the wait started.
+    name: "17:21:25 sequence produces no alert",
+    rows: [[1, "llm", true], filterStaff, ...Array.from({ length: 30 }, () => filterMiss)],
     commands: [],
   },
   {

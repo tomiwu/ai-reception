@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Fiber, Layer, Logger, Option, Ref, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { AlertFrames, AlertFramesLive, qualifiesAlertPhoto } from "../../src/app/AlertFrames.ts";
+import { AlertPhotoConfirmPassLive } from "../../src/app/AlertPhotoConfirm.ts";
 import { runReception } from "../../src/app/reception.ts";
 import { VisitNotifyGateLive } from "../../src/app/VisitNotifyGate.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
@@ -59,6 +60,7 @@ describe("runReception alert photo", () => {
   const layers = (activeVisit: Ref.Ref<Option.Option<string>>, notifier: NotifierService) =>
     Layer.mergeAll(
       AlertFramesLive,
+      AlertPhotoConfirmPassLive,
       VisitNotifyGateLive,
       Layer.succeed(Notifier, notifier),
       Layer.succeed(ActiveVisit, activeVisit),

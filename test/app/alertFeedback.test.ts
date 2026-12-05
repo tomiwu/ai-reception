@@ -252,18 +252,31 @@ describe("FeedbackSink", () => {
     }),
   );
 
-  it.effect("false_alert writes guest 0 for each alert frame", () =>
+  it.effect("false_alert records staff present when the photo has a guest", () =>
     Effect.gen(function* () {
       const written = yield* press("false_alert", "bar_app", 2);
-      expect(written.human.map((row) => row.frameId)).toEqual(frameIds);
-      for (const row of written.human) {
-        expect(row).toMatchObject({
-          zone: "guest",
+      expect(written.human.map((row) => row.frameId).sort()).toEqual([...frameIds].sort());
+      for (const frameId of frameIds) {
+        expect(written.human).toContainEqual({
+          frameId,
+          zone: "staff",
           verdict: "wrong",
-          persons: 0,
+          persons: 1,
+          by: "staff",
           source: "human_explicit",
           channel: "bar_app",
+          at: ALERT_AT + 1_000,
         });
+      }
+      expect(written.human.some((row) => row.zone === "guest")).toBe(false);
+    }),
+  );
+
+  it.effect("false_alert still writes guest 0 when the photo has no guest", () =>
+    Effect.gen(function* () {
+      const written = yield* press("false_alert", "bar_app", 0);
+      for (const row of written.human) {
+        expect(row).toMatchObject({ zone: "guest", verdict: "wrong", persons: 0 });
       }
     }),
   );

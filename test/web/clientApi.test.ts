@@ -20,6 +20,7 @@ import {
   Stream,
 } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
+import { AlertPhotoConfirmPassLive } from "../../src/app/AlertPhotoConfirm.ts";
 import { runReception } from "../../src/app/reception.ts";
 import { ReceptionStateServiceLive } from "../../src/app/ReceptionStateService.ts";
 import { visitSettingsFrom } from "../../src/app/service.ts";
@@ -110,8 +111,6 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
       occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
       staff: {
         minConfidence: 0.5,
-        emptyFrames: 4,
-        memoryMs: 45_000,
       },
       hasStaffZone: false,
     }),
@@ -129,6 +128,7 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
     ClientFeedbackLive,
     FeedbackSinkLogLive,
     NotifierTestLive,
+    AlertPhotoConfirmPassLive,
     ReviewNoop,
     UpdatesLive.pipe(
       Layer.provide(Layer.mergeAll(Layer.succeed(TelegramClient, telegramSilent), ReviewNoop)),
@@ -377,14 +377,9 @@ describe("client API", () => {
 
           const again = yield* firstState(origin);
           expect(again.state).toBe("EMPTY");
-          expect(again.alert).toMatchObject({
-            alertId: alert.alertId,
-            acknowledgedBy: "bar-staff-pc",
-          });
+          expect(again.alert).toBeNull();
 
           yield* reception.guest(false);
-          const ends = yield* waitForEvent(sse, "alert-end", 2);
-          expect(ends[1]?.data).toMatchObject({ alertId: alert.alertId, reason: "left", by: null });
           expect((yield* firstState(origin)).alert).toBeNull();
 
           const ids = parseSse(sse.text()).map((item) => Number(item.id.split("-").at(-1)));

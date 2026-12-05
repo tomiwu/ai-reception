@@ -80,7 +80,7 @@ describe("service e2e", () => {
           httpPort: 0,
           clientToken: Redacted.make("example-bar-api-token-24chars-min"),
         };
-        const labeler = LabelerTest([guestLabel(1), guestLabel(0)]);
+        const labeler = LabelerTest([guestLabel(1), guestLabel(1), guestLabel(0)]);
         const layers = Layer.mergeAll(
           makeServiceLayers({ telegramApiBase: telegram.baseUrl, labelerLayer: labeler }),
           labeler,
@@ -126,20 +126,17 @@ describe("service e2e", () => {
           // More than one reminder interval: no new reminder after the tap.
           yield* Effect.sleep(Duration.millis(600));
           assert.strictEqual(bodies("sendMessage").length, 2);
-          // Many frames, but the frame did not change: one LLM call only.
+          // Many frames on a still scene: one label call and one alert-confirm call.
           assert.isAtLeast(dahua.requests.length, 10);
-          assert.strictEqual(yield* recorder.callCount, 1);
+          assert.strictEqual(yield* recorder.callCount, 2);
 
           dahua.setJpeg(emptyFrame);
-          yield* waitUntil(() =>
-            texts("sendMessage").some((text) => /^Guest left at/.test(String(text))),
+          yield* Effect.sleep(Duration.millis(600));
+          assert.strictEqual(yield* recorder.callCount, 3);
+          assert.strictEqual(bodies("sendMessage").length, 2);
+          assert.isUndefined(
+            bodies("sendMessage").find((body) => /^Guest left at/.test(String(body.text))),
           );
-          assert.strictEqual(yield* recorder.callCount, 2);
-          assert.strictEqual(bodies("sendMessage").length, 3);
-          const guestLeft = bodies("sendMessage").find((body) =>
-            /^Guest left at/.test(String(body.text)),
-          );
-          assert.strictEqual(guestLeft?.reply_to_message_id, 1);
         });
 
         // The service runs until the checks end or fail.

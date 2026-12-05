@@ -264,8 +264,9 @@ describe("visit step", () => {
         kind: "coming",
         by: "staff-a",
       },
+      { _tag: "EndVisit", visitId: "visit-10000" },
     ]);
-    expect(state).toMatchObject({ acknowledged: true });
+    expect(state).toEqual({ _tag: "Idle" });
     const afterAck = applyInput(state, tick(500_000));
     expect(afterAck.commands).toEqual([]);
   });
@@ -288,8 +289,46 @@ describe("visit step", () => {
     });
     expect(commands).toEqual([
       { _tag: "EditMessage", visitId: "visit-10000", kind: "false_alarm" },
+      { _tag: "EndVisit", visitId: "visit-10000" },
     ]);
-    expect(state).toMatchObject({ acknowledged: true });
+    expect(state).toEqual({ _tag: "Idle" });
+  });
+
+  it("sends no staff_came after I am coming when staff arrives", () => {
+    const waiting: VisitState = {
+      _tag: "Waiting",
+      visitId: "visit-10000",
+      startedAt: 10_000,
+      remindersSent: 0,
+      acknowledged: false,
+      served: false,
+      ...waitingDefaults,
+    };
+    const afterAck = applyInput(waiting, ack("visit-10000", "staff-a")).state;
+    const { state, commands } = applyInput(afterAck, occ(true, 20_000, true));
+    expect(commands).toEqual([]);
+    expect(state._tag).toBe("Present");
+  });
+
+  it("sends no staff_came after false_alarm when staff arrives", () => {
+    const waiting: VisitState = {
+      _tag: "Waiting",
+      visitId: "visit-10000",
+      startedAt: 10_000,
+      remindersSent: 0,
+      acknowledged: false,
+      served: false,
+      ...waitingDefaults,
+    };
+    const afterDismiss = applyInput(waiting, {
+      _tag: "Dismiss",
+      visitId: "visit-10000",
+      by: "owner",
+      reason: "false_alarm",
+    }).state;
+    const { state, commands } = applyInput(afterDismiss, occ(true, 20_000, true));
+    expect(commands).toEqual([]);
+    expect(state._tag).toBe("Present");
   });
 
   it("stops reminders on dismiss without a coming edit", () => {
@@ -665,20 +704,13 @@ describe("visit acknowledge guards", () => {
         kind: "coming",
         by: "staff-a",
       },
+      { _tag: "EndVisit", visitId: "visit-10000" },
     ]);
+    expect(acked.state).toEqual({ _tag: "Idle" });
     const during = applyInput(acked.state, tick(110_000));
     expect(during.commands).toEqual([]);
     const ended = applyInput(during.state, tick(115_000));
-    expect(ended.commands).toEqual([
-      {
-        _tag: "SendEventReply",
-        visitId: "visit-10000",
-        kind: "guest_left",
-        atMillis: 115_000,
-        waitedSeconds: 105,
-      },
-      { _tag: "EndVisit", visitId: "visit-10000" },
-    ]);
+    expect(ended.commands).toEqual([]);
     expect(ended.state).toEqual({ _tag: "Idle" });
   });
 

@@ -16,6 +16,7 @@ import {
 import { TestClock } from "effect/testing";
 import { cameraStatusStream } from "../../src/app/cameraStatus.ts";
 import { AlertOutcomeService } from "../../src/app/AlertOutcomeService.ts";
+import { AlertPhotoConfirmPassLive } from "../../src/app/AlertPhotoConfirm.ts";
 import { runReception } from "../../src/app/reception.ts";
 import { VisitNotifyGateLive } from "../../src/app/VisitNotifyGate.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
@@ -102,6 +103,7 @@ const receptionLayer = (
 ) =>
   Layer.mergeAll(
     NotifierTestLive,
+    AlertPhotoConfirmPassLive,
     VisitNotifyGateLive,
     updatesLayer(activeVisit, client),
     Layer.succeed(SettingsConfig, chatSettings),
@@ -369,7 +371,7 @@ describe("reception", () => {
           yield* TestClock.adjust(30_000);
           calls = yield* recorder.calls;
           const left = calls.find((call) => call._tag === "sendEventReply");
-          assert(left !== undefined);
+          assert(left === undefined);
           assert.deepStrictEqual(reminderSeconds(calls), [60]);
 
           yield* Queue.offer(batches, [callbackUpdate(4, mainChatId, "ack:visit-10000")]);

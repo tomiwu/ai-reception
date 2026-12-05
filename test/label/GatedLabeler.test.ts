@@ -515,18 +515,8 @@ describe("GatedLabeler", () => {
       expect(skipped.filter?.decision).toBe("skip_empty");
       yield* TestClock.adjust(2_000);
       const still = yield* labeler.label(labelInput([crop("guest", thumb(10))]));
-      expect(still.gate.reason).toBe("unchanged");
-      expect(still.labels).toEqual([
-        {
-          zone: "guest",
-          persons: 0,
-          confidence: 1,
-          model: "yolox-nano-onnx",
-          at: 0,
-          reused: false,
-          source: "person_filter",
-        },
-      ]);
+      // person_filter labels do not refresh motion-gate labeledAt, so the scene is too_old again.
+      expect(still.gate.reason).toBe("too_old");
       expect(yield* recorder.callCount).toBe(1);
     }).pipe(Effect.provide(testLayer([guestLabels(0)], baseSettings({ personFilter: "on" })))),
   );
@@ -792,7 +782,7 @@ describe("GatedLabeler", () => {
       expect(skipped.labels[0]?.persons).toBe(0);
       yield* TestClock.adjust(2_000);
       const reused = yield* labeler.label(labelInput([crop("guest", thumb(70), 122_000)]));
-      expect(reused.labels[0]?.reused).toBe(false);
+      expect(reused.gate.reason).toBe("too_old");
       expect(reused.labels[0]?.source).toBe("person_filter");
       expect(reused.chosen).toBeUndefined();
       expect(yield* recorder.callCount).toBe(1);
@@ -800,6 +790,7 @@ describe("GatedLabeler", () => {
       Effect.provide(
         localLayer(
           [
+            new LocalClassifierError({ reason: "broken" }),
             new LocalClassifierError({ reason: "broken" }),
             new LocalClassifierError({ reason: "broken" }),
           ],

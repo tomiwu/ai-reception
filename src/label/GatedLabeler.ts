@@ -236,10 +236,10 @@ export const makeGatedLabeler = () =>
             const filtered = yield* runFilter(input.frameJpeg, motion.reason, llmCallTimes, now);
             const filter = filtered?.result;
 
-            const storeLabels = (labels: ReadonlyArray<GatedZoneLabel>) =>
+            const storeLabels = (labels: ReadonlyArray<GatedZoneLabel>, updateGate: boolean) =>
               Ref.update(stateRef, (current) => ({
                 ...current,
-                gate: remember(current.gate, crops, now),
+                gate: updateGate ? remember(current.gate, crops, now) : current.gate,
                 last: { labels, at: now },
                 labelerStatus: "ok" as const,
               }));
@@ -253,11 +253,15 @@ export const makeGatedLabeler = () =>
 
             const detectorOutcome = (boxes: ReadonlyArray<PersonBox>) => {
               const labels = detectorLabels(boxes, crops[0]?.at ?? now);
-              return storeLabels(labels).pipe(Effect.as({ labels, gate, filter, staffBoxPresent }));
+              return storeLabels(labels, false).pipe(
+                Effect.as({ labels, gate, filter, staffBoxPresent }),
+              );
             };
 
+            const filterCallsLlm = filter?.decision === "call_llm";
+
             // A still scene: fresh detector labels, or the last labels again without the detector.
-            if (fresh !== undefined && !motion.call) {
+            if (fresh !== undefined && !motion.call && !filterCallsLlm) {
               return filtered === undefined
                 ? reusedOutcome(fresh, gate)
                 : yield* detectorOutcome(filtered.boxes);
@@ -304,7 +308,7 @@ export const makeGatedLabeler = () =>
                       source: "local",
                     }),
                   );
-                  yield* storeLabels(labels);
+                  yield* storeLabels(labels, true);
                   return attachStaffBox({ labels, gate, filter, local, chosen: "local" });
                 }
                 pendingLocal = { local, chosen: "llm" };
@@ -352,7 +356,7 @@ export const makeGatedLabeler = () =>
               Effect.map((labels) =>
                 labels.map((item) => ({ ...item, reused: false, source: "llm" as const })),
               ),
-              Effect.tap(storeLabels),
+              Effect.tap((labels) => storeLabels(labels, true)),
               Effect.map(
                 (labels): GatedLabelOutcome =>
                   attachStaffBox(

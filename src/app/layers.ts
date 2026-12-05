@@ -23,6 +23,7 @@ import { ClientApiEventsLive } from "../web/api/ClientApiEvents.ts";
 import { ClientFeedbackLive } from "../web/api/ClientFeedback.ts";
 import { FeedbackSinkLive, FeedbackSinkLogLive } from "../web/api/FeedbackSink.ts";
 import { AlertFramesLive } from "./AlertFrames.ts";
+import { AlertPhotoConfirmLive } from "./AlertPhotoConfirm.ts";
 import { AlertOutcomeServiceLive, AlertOutcomeServiceNoop } from "./AlertOutcomeService.ts";
 import { ReceptionStateServiceLive } from "./ReceptionStateService.ts";
 import { VisitNotifyGateLive } from "./VisitNotifyGate.ts";
@@ -37,11 +38,7 @@ const ReceptionStateLive = Layer.unwrap(
         emptyFrames: settings.emptyFrames ?? 2,
         minConfidence: settings.minConfidence ?? 0.5,
       },
-      staff: {
-        minConfidence: settings.minConfidence ?? 0.5,
-        emptyFrames: settings.staffEmptyFrames ?? 4,
-        memoryMs: (settings.staffMemorySeconds ?? 45) * 1_000,
-      },
+      staff: { minConfidence: settings.minConfidence ?? 0.5 },
       hasStaffZone: settings.staffZone !== undefined,
     }),
   ),
@@ -82,15 +79,18 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
   const faceBlurStack = makeFaceBlur().pipe(
     Layer.provide(Layer.mergeAll(ImageOpsLive, makeOnnxYuNetFaceDetector())),
   );
+  // One layer value for each shared model, so the model loads one time.
+  const labelLayers = Layer.mergeAll(
+    options.labelerLayer ?? GeminiLabelerLive,
+    makeOnnxPersonDetector(),
+    faceBlurStack,
+  );
   const gatedLabelerLayer = GatedLabelerLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        options.labelerLayer ?? GeminiLabelerLive,
-        makeOnnxPersonDetector(),
-        faceBlurStack,
-      ),
-    ),
+    Layer.provide(labelLayers),
     Layer.provideMerge(localClassifierLayer),
+  );
+  const alertPhotoConfirmLayer = AlertPhotoConfirmLive.pipe(
+    Layer.provide(Layer.mergeAll(labelLayers, ImageOpsLive)),
   );
   return Layer.mergeAll(
     ImageOpsLive,
@@ -106,5 +106,6 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     ClientFeedbackLive,
     feedbackServices,
     ClientApiEventsLive,
+    alertPhotoConfirmLayer,
   ).pipe(Layer.provideMerge(shared));
 };

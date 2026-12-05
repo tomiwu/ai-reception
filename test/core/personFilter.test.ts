@@ -46,9 +46,15 @@ describe("decidePersonFilter", () => {
     readonly periodicSample: boolean;
   }> = [
     {
-      name: "motion unchanged",
-      input: base({ motionReason: "unchanged", boxes: [box(0.35, 0.35, 0.9)] }),
+      name: "motion unchanged without a guest",
+      input: base({ motionReason: "unchanged", boxes: [] }),
       decision: "reuse",
+      periodicSample: false,
+    },
+    {
+      name: "motion unchanged with a guest in the zone",
+      input: base({ motionReason: "unchanged", boxes: [box(0.45, 0.45, 0.8)] }),
+      decision: "call_llm",
       periodicSample: false,
     },
     {

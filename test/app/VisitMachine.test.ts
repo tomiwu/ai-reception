@@ -142,15 +142,18 @@ describe("VisitMachine", () => {
         yield* TestClock.adjust(10_000);
         yield* Queue.take(commandQueue);
         yield* TestClock.adjust(500);
-        const coming = yield* Queue.take(commandQueue);
+        const afterAck = yield* Queue.takeAll(commandQueue);
         yield* Fiber.interrupt(machine);
 
-        assert.deepStrictEqual(coming, {
-          _tag: "EditMessage",
-          visitId: "visit-10000",
-          kind: "coming",
-          by: "staff-b",
-        });
+        assert.deepStrictEqual(afterAck, [
+          {
+            _tag: "EditMessage",
+            visitId: "visit-10000",
+            kind: "coming",
+            by: "staff-b",
+          },
+          { _tag: "EndVisit", visitId: "visit-10000" },
+        ]);
 
         yield* TestClock.adjust(120_000);
         const extra = yield* Queue.poll(commandQueue);
@@ -507,8 +510,6 @@ const staffArrivesDuringWait = (hasStaffZone: boolean) =>
           occupancy: { occupiedFrames: 2, emptyFrames: 2, minConfidence: 0.5 },
           staff: {
             minConfidence: 0.5,
-            emptyFrames: 4,
-            memoryMs: 45_000,
           },
           hasStaffZone,
         }),
