@@ -27,6 +27,8 @@ const motionThreshold = nonNegativeInt.pipe(
   Schema.check(Schema.isBetween({ minimum: 0, maximum: 255 })),
 );
 
+// The YOLOX grid has stride 32. Another input size gives an output that does not decode.
+const yoloxInputSize = positiveInt.pipe(Schema.check(Schema.isMultipleOf(32)));
 const httpPort = positiveInt.pipe(Schema.check(Schema.isBetween({ minimum: 1, maximum: 65535 })));
 
 const httpUrl = Schema.URLFromString.pipe(
@@ -261,7 +263,7 @@ const settingsShape = {
     Schema.withDecodingDefaultType(Effect.succeed("off" as const)),
   ),
   personModelPath: Schema.NonEmptyString.pipe(Schema.optional),
-  personInputSize: positiveInt.pipe(
+  personInputSize: yoloxInputSize.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(640)),
   ),

@@ -74,7 +74,9 @@ At `AI_RECEPTION_FRAME_SECONDS=2` and `AI_RECEPTION_LABEL_STORE=all`, one day ke
 
 When `AI_RECEPTION_PERSON_FILTER=on`, place the ONNX file on the host (for example `/opt/models/yolox-s.onnx`) and set `AI_RECEPTION_PERSON_MODEL_PATH`. See [models.md](models.md). Defaults: input size 640, guest threshold 0.5 (`AI_RECEPTION_PERSON_MIN_CONFIDENCE`), staff threshold 0.2 (`AI_RECEPTION_STAFF_MIN_CONFIDENCE`), ONNX threads 2 (`AI_RECEPTION_PERSON_ONNX_THREADS`). Use a Debian slim base image so native bindings for `sharp` and `onnxruntime-node` work.
 
-The detector runs on every frame. The motion gate is off by default (`AI_RECEPTION_MOTION_GATE=off`). Gemini labels alert candidates (guest in zone, no staff in zone) and the periodic training sample (`AI_RECEPTION_LLM_SAMPLE_SECONDS`, default 900). On alert candidates only, the service may run a second detector pass on the staff-zone crop. The service logs `person_detector_frame` with `inference_ms` and `gemini_frame_label` with `geminiCalls24h`.
+Download YOLOX-S (Apache-2.0) from `https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_s.onnx`. Its SHA-256 is `c5c2d13e59ae883e6af3b45daea64af4833a4951c92d116ec270d9ddbe998063`. Do not commit the model file.
+
+The detector runs on every frame. The motion gate is off by default (`AI_RECEPTION_MOTION_GATE=off`). When the person filter is off, or the detector fails on a frame, the motion gate is the cost guard again. Gemini labels alert candidates (guest in zone, no staff in zone) and the periodic training sample (`AI_RECEPTION_LLM_SAMPLE_SECONDS`, default 900). On alert candidates only, the service may run a second detector pass on the staff-zone crop. The service logs `person_detector_frame` with `inference_ms` and `gemini_frame_label` with `geminiCalls24h`.
 
 Staff presence stays sticky after a Gemini staff=1 label until Gemini sees staff=0. Without that anchor, staff clears after two consecutive detector frames with no staff box. The staff zone uses overlap, not only the box centre.
 

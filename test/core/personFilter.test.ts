@@ -56,6 +56,21 @@ describe("isAlertCandidate", () => {
       ),
     ).toBe(false);
   });
+
+  it("is true without a staff zone and false without a guest", () => {
+    expect(isAlertCandidate([guestRect], [box(0.35, 0.35, 0.8)], 0.5, 0.2)).toBe(true);
+    expect(isAlertCandidate([guestRect, staffRect], [], 0.5, 0.2)).toBe(false);
+  });
+
+  it("is false when the staff-zone crop pass finds a low-score staff box", () => {
+    const guest = box(0.35, 0.35, 0.8);
+    // The crop is the staff zone plus a margin: 0-30% of a 1000 x 500 frame.
+    const crop = { left: 0, top: 0, width: 300, height: 150 };
+    const fromCrop = cropBoxesToFrame([box(0.1, 0.1, 0.3, 0.3, 0.5)], crop, 1000, 500);
+    const zones = [guestRect, staffRect];
+    expect(isAlertCandidate(zones, [guest], 0.5, 0.2)).toBe(true);
+    expect(isAlertCandidate(zones, [guest, ...fromCrop], 0.5, 0.2)).toBe(false);
+  });
 });
 
 describe("cropBoxesToFrame", () => {

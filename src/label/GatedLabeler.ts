@@ -231,14 +231,14 @@ export const makeGatedLabeler = () =>
                 ? state.last.labels
                 : undefined;
 
-            const motion = motionGateEnabled
-              ? decide(state.gate, crops, now, gateSettings)
-              : ({ call: true, reason: "changed" } as const);
-            const gate = { reason: motion.reason };
+            const motion = decide(state.gate, crops, now, gateSettings);
             const llmCallTimes = trimLlmCallTimes(state.llmCallTimes, now);
             // The detector runs on each frame, also on a still scene.
             const filtered = yield* runFilter(input.frameJpeg, motion.reason, llmCallTimes, now);
             const filter = filtered?.result;
+            // Without detector boxes (filter off or detector error), the motion gate is the cost guard.
+            const motionGateOn = motionGateEnabled || filtered === undefined;
+            const gate = { reason: motionGateOn ? motion.reason : ("changed" as const) };
 
             const storeLabels = (labels: ReadonlyArray<GatedZoneLabel>, updateGate: boolean) =>
               Ref.update(stateRef, (current) => ({
@@ -265,7 +265,7 @@ export const makeGatedLabeler = () =>
             const filterCallsLlm = filter?.decision === "call_llm";
 
             // A still scene: fresh detector labels, or the last labels again without the detector.
-            if (fresh !== undefined && !motion.call && !filterCallsLlm) {
+            if (fresh !== undefined && motionGateOn && !motion.call && !filterCallsLlm) {
               return filtered === undefined
                 ? reusedOutcome(fresh, gate)
                 : yield* detectorOutcome(filtered.boxes);
@@ -356,7 +356,7 @@ export const makeGatedLabeler = () =>
               event: "gemini_frame_label",
               geminiCalls24h,
               periodicSample: filter?.periodicSample ?? false,
-              alertCandidate: filter?.decision === "call_llm" && filter.periodicSample !== true,
+              alertCandidate: filter?.decision === "call_llm" && !filter.periodicSample,
             });
             // A failed call also uses the daily budget. Thus keep the time before the call.
             yield* Ref.update(stateRef, (current) => ({

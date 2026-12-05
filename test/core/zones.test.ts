@@ -75,6 +75,24 @@ describe("boundingBox", () => {
     });
   });
 
+  it("adds a margin on each side and cuts it at the image edges", () => {
+    expect(boundingBox(rect, 100, 80, 0.1)).toEqual({ left: 15, top: 32, width: 70, height: 36 });
+    const polygon: ZoneShape = {
+      _tag: "Polygon",
+      points: [
+        { x: 0.05, y: 0.2 },
+        { x: 0.5, y: 0.2 },
+        { x: 0.3, y: 0.6 },
+      ],
+    };
+    expect(boundingBox(polygon, 100, 100, 0.1)).toEqual({
+      left: 0,
+      top: 10,
+      width: 60,
+      height: 60,
+    });
+  });
+
   it("clamps when the box would extend past the image edge", () => {
     const wide: ZoneShape = { _tag: "Rect", x: 0.9, y: 0.9, w: 0.2, h: 0.2 };
     const box = boundingBox(wide, 100, 100);

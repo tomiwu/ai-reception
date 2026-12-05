@@ -2,9 +2,14 @@ import { Clock, Effect, Layer, Ref } from "effect";
 import type { InferenceSession } from "onnxruntime-node";
 import sharp from "sharp";
 import { SettingsConfig } from "../config/Config.ts";
-import { cropBoxesToFrame, isAlertCandidate, type PersonBox } from "../core/personFilter.ts";
+import {
+  cropBoxesToFrame,
+  detectorMinConfidence,
+  isAlertCandidate,
+  type PersonBox,
+} from "../core/personFilter.ts";
 import { decodeYolox, YOLOX_DEFAULT_INPUT_SIZE, YOLOX_PAD, yoloxInput } from "../core/yolox.ts";
-import { boundingBox, configuredZones, expandPixelBox, type ZoneShape } from "../core/zones.ts";
+import { boundingBox, configuredZones, type PixelBox } from "../core/zones.ts";
 import { PersonDetector, PersonDetectorError } from "./PersonDetector.ts";
 
 // Same licence as in docs/models.md.
@@ -45,11 +50,13 @@ const loadModel = (path: string, threads: number): Effect.Effect<Model, PersonDe
     }),
   );
 
-const runModelOnJpeg = (
+// Gives boxes in 0-1 coordinates of the region. Without a region, the region is the full frame.
+const runModel = (
   model: Model,
   jpeg: Uint8Array,
   minConfidence: number,
   inputSize: number,
+  region?: PixelBox,
 ): Effect.Effect<
   { readonly boxes: ReadonlyArray<PersonBox>; readonly width: number; readonly height: number },
   PersonDetectorError
@@ -57,10 +64,8 @@ const runModelOnJpeg = (
   Effect.tryPromise({
     try: async () => {
       const image = sharp(jpeg);
-      const { width, height } = await image.metadata();
-      const frameWidth = width ?? 0;
-      const frameHeight = height ?? 0;
-      const rgb = await image
+      const { width = 0, height = 0 } = region ?? (await image.metadata());
+      const rgb = await (region === undefined ? image : image.extract(region))
         .resize(inputSize, inputSize, {
           fit: "contain",
           position: "left top",
@@ -76,50 +81,20 @@ const runModelOnJpeg = (
         inputSize,
       ]);
       const result = await model.session.run({ [model.input]: tensor });
-      return { data: result[model.output]?.data, frameWidth, frameHeight };
+      return { data: result[model.output]?.data, width, height };
     },
     catch: errorFrom("onnx_inference_failed"),
   }).pipe(
-    Effect.flatMap(({ data, frameWidth, frameHeight }) => {
+    Effect.flatMap(({ data, width, height }) => {
       const boxes =
         data instanceof Float32Array
-          ? decodeYolox(data, {
-              imageWidth: frameWidth,
-              imageHeight: frameHeight,
-              minConfidence,
-              inputSize,
-            })
+          ? decodeYolox(data, { imageWidth: width, imageHeight: height, minConfidence, inputSize })
           : undefined;
       return boxes === undefined
         ? Effect.fail(detectorError("onnx_unexpected_output"))
-        : Effect.succeed({ boxes, width: frameWidth, height: frameHeight });
+        : Effect.succeed({ boxes, width, height });
     }),
   );
-
-const extractCropJpeg = (
-  jpeg: Uint8Array,
-  crop: {
-    readonly left: number;
-    readonly top: number;
-    readonly width: number;
-    readonly height: number;
-  },
-): Effect.Effect<Uint8Array, PersonDetectorError> =>
-  Effect.tryPromise({
-    try: async () => {
-      const buffer = await sharp(jpeg)
-        .extract({
-          left: crop.left,
-          top: crop.top,
-          width: crop.width,
-          height: crop.height,
-        })
-        .jpeg()
-        .toBuffer();
-      return new Uint8Array(buffer);
-    },
-    catch: errorFrom("staff_crop_extract_failed"),
-  });
 
 const modelNameFor = (inputSize: number): string =>
   inputSize === 416 ? "yolox-nano-onnx" : "yolox-s-onnx";
@@ -132,6 +107,7 @@ export const makeOnnxPersonDetector = () =>
       const modelPath = settings.personModelPath;
       const minConfidence = settings.personMinConfidence ?? 0.5;
       const staffMinConfidence = settings.staffMinConfidence ?? 0.2;
+      const decodeMinConfidence = detectorMinConfidence(minConfidence, staffMinConfidence);
       const inputSize = settings.personInputSize ?? YOLOX_DEFAULT_INPUT_SIZE;
       const threads = settings.personOnnxThreads ?? 2;
       const staffCropMargin = settings.personStaffCropMargin ?? 0.05;
@@ -148,13 +124,6 @@ export const makeOnnxPersonDetector = () =>
             : Effect.succeed(cached),
         );
 
-      const staffCropOf = (shape: ZoneShape, frameWidth: number, frameHeight: number) => {
-        const box = boundingBox(shape, frameWidth, frameHeight);
-        const marginX = staffCropMargin * frameWidth;
-        const marginY = staffCropMargin * frameHeight;
-        return expandPixelBox(box, marginX, marginY, frameWidth, frameHeight);
-      };
-
       const detect = (frameJpeg: Uint8Array) =>
         Effect.gen(function* () {
           if (settings.personFilter !== "on") {
@@ -165,7 +134,7 @@ export const makeOnnxPersonDetector = () =>
           }
           const model = yield* loadOnce(modelPath);
           const started = yield* Clock.currentTimeMillis;
-          const full = yield* runModelOnJpeg(model, frameJpeg, minConfidence, inputSize);
+          const full = yield* runModel(model, frameJpeg, decodeMinConfidence, inputSize);
           let boxes: ReadonlyArray<PersonBox> = full.boxes;
           let inferenceMs = (yield* Clock.currentTimeMillis) - started;
 
@@ -173,10 +142,9 @@ export const makeOnnxPersonDetector = () =>
             staffZone !== undefined &&
             isAlertCandidate(zones, boxes, minConfidence, staffMinConfidence);
           if (needsStaffPass) {
-            const crop = staffCropOf(staffZone.shape, full.width, full.height);
-            const cropJpeg = yield* extractCropJpeg(frameJpeg, crop);
+            const crop = boundingBox(staffZone.shape, full.width, full.height, staffCropMargin);
             const passStarted = yield* Clock.currentTimeMillis;
-            const cropped = yield* runModelOnJpeg(model, cropJpeg, minConfidence, inputSize);
+            const cropped = yield* runModel(model, frameJpeg, decodeMinConfidence, inputSize, crop);
             inferenceMs += (yield* Clock.currentTimeMillis) - passStarted;
             const mapped = cropBoxesToFrame(cropped.boxes, crop, full.width, full.height);
             boxes = [...boxes, ...mapped];

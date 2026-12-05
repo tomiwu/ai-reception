@@ -73,31 +73,31 @@ export const zonePersons = (
     ? staffPersonsInZone(boxes, shape, staffMinConfidence)
     : personsInZone(boxes, shape, minConfidence);
 
+// The detector must keep boxes down to the lower threshold. Else the staff threshold has no effect.
+// zonePersons then applies the threshold of each zone.
+export const detectorMinConfidence = (minConfidence: number, staffMinConfidence: number): number =>
+  Math.min(minConfidence, staffMinConfidence);
+
 export const trimLlmCallTimes = (
   llmCallTimes: ReadonlyArray<number>,
   now: number,
 ): ReadonlyArray<number> => llmCallTimes.filter((at) => now - at < DAY_MS);
 
+// Guest>=1 and staff=0 on the detector boxes.
 export const isAlertCandidate = (
   zones: ReadonlyArray<NamedZoneShape>,
   boxes: ReadonlyArray<PersonBox>,
   minConfidence: number,
   staffMinConfidence: number,
 ): boolean => {
-  const guestZone = zones.find((zone) => zone.zone === "guest");
-  if (guestZone === undefined) {
-    return false;
-  }
-  const guest = zonePersons(guestZone, boxes, minConfidence, staffMinConfidence);
-  if (guest < 1) {
-    return false;
-  }
-  const staffZone = zones.find((zone) => zone.zone === "staff");
-  if (staffZone === undefined) {
-    return true;
-  }
-  const staff = zonePersons(staffZone, boxes, minConfidence, staffMinConfidence);
-  return staff < 1;
+  const persons = (zone: NamedZoneShape["zone"]) =>
+    zones
+      .filter((named) => named.zone === zone)
+      .reduce(
+        (sum, named) => sum + zonePersons(named, boxes, minConfidence, staffMinConfidence),
+        0,
+      );
+  return persons("guest") >= 1 && persons("staff") < 1;
 };
 
 // Map normalised boxes from a crop back to the full frame.
