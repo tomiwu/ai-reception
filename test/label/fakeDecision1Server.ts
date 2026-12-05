@@ -1,8 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
-export type FakeDecision1Script =
-  | { readonly kind: "json"; readonly status: number; readonly body: unknown }
-  | { readonly kind: "hang" };
+export type FakeDecision1Script = { readonly status: number; readonly body: unknown };
 
 export type RecordedDecision1Request = {
   readonly method: string;
@@ -68,13 +66,7 @@ export const startFakeDecision1Server = (): Promise<FakeDecision1Server> =>
           response.end(JSON.stringify({ answers: {}, usage: { total_input_tokens: 0 } }));
           return;
         }
-        if (script.kind === "hang") {
-          return;
-        }
         response.statusCode = script.status;
-        if (script.status === 429) {
-          response.setHeader("retry-after", "2");
-        }
         response.setHeader("content-type", "application/json");
         response.end(JSON.stringify(script.body));
       })();

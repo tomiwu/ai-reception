@@ -8,7 +8,10 @@ import {
   SchemaIssue,
   SchemaTransformation,
 } from "effect";
-import { DecisionQuestionSchema } from "../core/decision1Questions.ts";
+import {
+  Decision1ImageResolutionSchema,
+  DecisionQuestionsSchema,
+} from "../core/decision1Questions.ts";
 import { encodeZoneShape, parseZoneShape, type ZoneShape } from "../core/zones.ts";
 
 export const PREFIX = "AI_RECEPTION" as const;
@@ -199,13 +202,11 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(10_000)),
   ),
-  decision1ImageResolution: Schema.Literals(["low", "medium", "high", "ultra_high"] as const).pipe(
+  decision1ImageResolution: Decision1ImageResolutionSchema.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed("medium" as const)),
   ),
-  decision1Questions: Schema.fromJsonString(Schema.Array(DecisionQuestionSchema)).pipe(
-    Schema.optional,
-  ),
+  decision1Questions: Schema.fromJsonString(DecisionQuestionsSchema).pipe(Schema.optional),
   llmTimeoutSeconds: positiveInt.pipe(
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(15)),

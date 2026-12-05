@@ -112,6 +112,40 @@ describe("FaceBlur", () => {
     }).pipe(Effect.provide(Layer.merge(faceBlurLayer([[faceBox]], baseSettings()), ImageOpsLive))),
   );
 
+  it.effect("gives a full frame with the face region blurred", () =>
+    Effect.gen(function* () {
+      const frameJpeg = yield* faceFrame;
+      const blurred = yield* (yield* FaceBlur).llmFrameJpeg({
+        frameJpeg,
+        crops: [],
+        personBoxes: undefined,
+      });
+      const change = yield* Effect.promise(async () => {
+        const box = { left: 60, top: 50, width: 80, height: 80 };
+        const pixels = (jpeg: Uint8Array) => sharp(jpeg).extract(box).raw().toBuffer();
+        const [left, right] = await Promise.all([pixels(frameJpeg), pixels(blurred)]);
+        return (
+          left.reduce((sum, value, index) => sum + Math.abs(value - (right[index] ?? 0)), 0) /
+          left.length
+        );
+      });
+      expect((yield* Effect.promise(() => sharp(blurred).metadata())).width).toBe(200);
+      expect(change).toBeGreaterThan(5);
+    }).pipe(Effect.provide(faceBlurLayer([[faceBox]], baseSettings()))),
+  );
+
+  it.effect("gives the frame unchanged when FACE_BLUR is off", () =>
+    Effect.gen(function* () {
+      const frameJpeg = yield* faceFrame;
+      const out = yield* (yield* FaceBlur).llmFrameJpeg({
+        frameJpeg,
+        crops: [],
+        personBoxes: undefined,
+      });
+      expect(out).toBe(frameJpeg);
+    }).pipe(Effect.provide(faceBlurLayer([[faceBox]], baseSettings({ faceBlur: "off" })))),
+  );
+
   it.effect("gives the crops unchanged when FACE_BLUR is off", () =>
     Effect.gen(function* () {
       const crop = yield* guestCrop(yield* faceFrame);

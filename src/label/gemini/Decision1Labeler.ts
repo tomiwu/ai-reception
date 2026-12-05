@@ -3,10 +3,10 @@ import {
   Cause,
   Clock,
   Context,
+  Data,
   Duration,
   Effect,
   Layer,
-  Option,
   Redacted,
   Ref,
   Schema,
@@ -15,15 +15,11 @@ import { SettingsConfig } from "../../config/Config.ts";
 import { decision1CostUsd } from "../../core/decision1Cost.ts";
 import {
   buildDecision1Request,
-  type DecisionQuestion,
   DEFAULT_DECISION1_QUESTIONS,
-  enabledDecision1Questions,
-  type Decision1ImageResolution,
 } from "../../core/decision1Questions.ts";
-import { emptyRateLimitState, tryTake } from "../../core/rateLimit.ts";
 import { trimLlmCallTimes } from "../../core/personFilter.ts";
-import type { LlmCropInput } from "../FaceBlur.ts";
-import { FaceBlur } from "../FaceBlur.ts";
+import { emptyRateLimitState, type RateLimitState, tryTake } from "../../core/rateLimit.ts";
+import { FaceBlur, type LlmCropInput } from "../FaceBlur.ts";
 
 export type Decision1Answer = {
   readonly id: string;
@@ -52,23 +48,23 @@ export type Decision1BlurredImage = {
   readonly faceBlurred: true;
 };
 
-const NoulAnswerSchema = Schema.Struct({
-  noul: Schema.Number,
-  confidence: Schema.Number,
-});
+class Decision1CallError extends Data.TaggedError("Decision1CallError")<{
+  readonly reason: string;
+}> {}
 
-const Decision1ResponseSchema = Schema.Struct({
-  answers: Schema.Record(Schema.String, NoulAnswerSchema),
-  usage: Schema.optional(
+const callError = (reason: string) => new Decision1CallError({ reason });
+
+const decodeDecision1Response = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
     Schema.Struct({
-      total_input_tokens: Schema.optional(Schema.Number),
-      total_output_tokens: Schema.optional(Schema.Number),
+      answers: Schema.Record(
+        Schema.String,
+        Schema.Struct({ noul: Schema.Number, confidence: Schema.Number }),
+      ),
+      usage: Schema.optional(Schema.Struct({ total_input_tokens: Schema.optional(Schema.Number) })),
     }),
   ),
-});
-
-const decodeDecision1Response = Schema.decodeUnknownEffect(Decision1ResponseSchema);
-const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+);
 
 type FetchLike = (
   url: string,
@@ -91,26 +87,24 @@ const decisionsUrl = (base: URL): URL => {
   return url;
 };
 
-const failure = (reason: string): Decision1LabelFailure => ({ ok: false, reason });
+const mapFetchError = (error: unknown): Decision1CallError =>
+  callError(
+    error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")
+      ? "timeout"
+      : "http_error",
+  );
 
-const mapFetchError = (error: unknown): string =>
-  error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")
-    ? "timeout"
-    : "http_error";
+// Logs the reason and gives a failed outcome. The caller never sees an error.
+const failed = (reason: string): Effect.Effect<Decision1LabelOutcome> =>
+  Effect.logWarning({ event: "decision1_call_failed", reason }).pipe(
+    Effect.as<Decision1LabelOutcome>({ ok: false, reason }),
+  );
 
-export const buildDecision1RequestBody = (input: {
-  readonly model: string;
-  readonly imageJpeg: Uint8Array;
-  readonly questions: ReadonlyArray<DecisionQuestion>;
-  readonly resolution: Decision1ImageResolution;
-}): ReturnType<typeof buildDecision1Request> =>
-  buildDecision1Request({
-    model: input.model,
-    imageBase64: Buffer.from(input.imageJpeg).toString("base64"),
-    questions: input.questions,
-    resolution: input.resolution,
-  });
+const httpErrorReason = (status: number): string =>
+  status === 429 ? "rate_limited_remote" : status === 400 ? "bad_request" : `http_${status}`;
 
+// Asks the yes/no questions about one face-blurred image.
+// Never fails: an error gives { ok: false, reason }, so the live path does not stop.
 export class Decision1Labeler extends Context.Service<
   Decision1Labeler,
   {
@@ -121,8 +115,8 @@ export class Decision1Labeler extends Context.Service<
   }
 >()("Decision1Labeler") {}
 
-type AdapterState = {
-  readonly rateLimit: ReturnType<typeof emptyRateLimitState>;
+type CallBudget = {
+  readonly rateLimit: RateLimitState;
   readonly callTimes: ReadonlyArray<number>;
 };
 
@@ -132,135 +126,93 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
       const faceBlur = yield* FaceBlur;
-      const stateRef = yield* Ref.make<AdapterState>({
+      const budgetRef = yield* Ref.make<CallBudget>({
         rateLimit: emptyRateLimitState(),
         callTimes: [],
       });
 
       const apiKey = Redacted.value(settings.geminiApiKey);
       const model = settings.decision1Model ?? "gemini-decision-1";
-      const baseUrl =
-        settings.geminiBaseUrl ?? new URL("https://generativelanguage.googleapis.com");
-      const endpoint = decisionsUrl(baseUrl);
+      const endpoint = decisionsUrl(
+        settings.geminiBaseUrl ?? new URL("https://generativelanguage.googleapis.com"),
+      );
       const timeoutSeconds = settings.llmTimeoutSeconds ?? 15;
       const maxCallsPerMinute = settings.decision1MaxCallsPerMinute ?? 30;
       const maxCallsPerDay = settings.decision1MaxCallsPerDay ?? 10_000;
       const resolution = settings.decision1ImageResolution ?? "medium";
-      const questions = settings.decision1Questions ?? DEFAULT_DECISION1_QUESTIONS;
+      const enabled = (settings.decision1Questions ?? DEFAULT_DECISION1_QUESTIONS).filter(
+        (question) => question.enabled,
+      );
+
+      // Takes one call from the day cap and the minute cap. Gives a reason when no call is free.
+      const takeCall = (budget: CallBudget, now: number): [string | undefined, CallBudget] => {
+        const callTimes = trimLlmCallTimes(budget.callTimes, now);
+        if (callTimes.length >= maxCallsPerDay) {
+          return ["daily_quota", budget];
+        }
+        const take = tryTake(budget.rateLimit, now, maxCallsPerMinute);
+        if (!take.allowed) {
+          return ["rate_limited", budget];
+        }
+        return [undefined, { rateLimit: take.state, callTimes: [...callTimes, now] }];
+      };
+
+      const post = (body: string) =>
+        Effect.tryPromise({
+          try: async (signal) => {
+            const raw = await fetchImpl(endpoint.href, {
+              method: "POST",
+              headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+              body,
+              signal,
+            });
+            return { status: raw.status, bodyText: await raw.text() };
+          },
+          catch: mapFetchError,
+        }).pipe(
+          Effect.timeoutOrElse({
+            duration: Duration.seconds(timeoutSeconds),
+            orElse: () => Effect.fail(callError("timeout")),
+          }),
+        );
 
       const callApi = (imageJpeg: Uint8Array) =>
         Effect.gen(function* () {
-          const enabled = enabledDecision1Questions(questions);
           if (enabled.length === 0) {
-            return failure("no_enabled_questions");
+            return yield* Effect.fail(callError("no_enabled_questions"));
           }
-
           const now = yield* Clock.currentTimeMillis;
-          const state = yield* Ref.get(stateRef);
-          const callTimes = trimLlmCallTimes(state.callTimes, now);
-          if (callTimes.length >= maxCallsPerDay) {
-            yield* Effect.logWarning({
-              event: "decision1_daily_quota",
-              calls24h: callTimes.length,
-            });
-            return failure("daily_quota");
+          const refused = yield* Ref.modify(budgetRef, (budget) => takeCall(budget, now));
+          if (refused !== undefined) {
+            return yield* Effect.fail(callError(refused));
           }
-
-          const take = tryTake(state.rateLimit, now, maxCallsPerMinute);
-          if (!take.allowed) {
-            yield* Effect.logWarning({ event: "decision1_rate_limited" });
-            return failure("rate_limited");
-          }
-
-          yield* Ref.set(stateRef, { rateLimit: take.state, callTimes: [...callTimes, now] });
 
           const startedAt = yield* Clock.currentTimeMillis;
-          const body = JSON.stringify(
-            buildDecision1RequestBody({ model, imageJpeg, questions, resolution }),
-          );
-
-          const response = yield* Effect.tryPromise({
-            try: async (signal) => {
-              const raw = await fetchImpl(endpoint.href, {
-                method: "POST",
-                headers: {
-                  "content-type": "application/json",
-                  "x-goog-api-key": apiKey,
-                },
-                body,
-                signal,
-              });
-              return { status: raw.status, bodyText: await raw.text() };
-            },
-            catch: (error) => mapFetchError(error),
-          }).pipe(
-            Effect.timeout(Duration.seconds(timeoutSeconds)),
-            Effect.matchEffect({
-              onFailure: (error) => {
-                const reason =
-                  typeof error === "string"
-                    ? error
-                    : Cause.isTimeoutError(error)
-                      ? "timeout"
-                      : "http_error";
-                return Effect.gen(function* () {
-                  yield* Effect.logWarning({ event: "decision1_call_failed", reason });
-                  return failure(reason);
-                });
-              },
-              onSuccess: (value) => Effect.succeed(value),
-            }),
-          );
-
-          if (!("status" in response)) {
-            return response;
-          }
-
-          if (response.status === 429) {
-            yield* Effect.logWarning({ event: "decision1_http_429" });
-            return failure("rate_limited_remote");
-          }
-
-          if (response.status === 400) {
-            yield* Effect.logWarning({ event: "decision1_http_400" });
-            return failure("bad_request");
-          }
-
+          const body = buildDecision1Request({
+            model,
+            imageBase64: Buffer.from(imageJpeg).toString("base64"),
+            questions: enabled,
+            resolution,
+          });
+          const response = yield* post(JSON.stringify(body));
           if (response.status < 200 || response.status >= 300) {
-            yield* Effect.logWarning({ event: "decision1_http_error", status: response.status });
-            return failure(`http_${response.status}`);
+            return yield* Effect.fail(callError(httpErrorReason(response.status)));
           }
-
-          const jsonOption = yield* decodeJson(response.bodyText).pipe(Effect.option);
-          if (Option.isNone(jsonOption)) {
-            yield* Effect.logWarning({ event: "decision1_bad_json" });
-            return failure("bad_response");
-          }
-
-          const parsedOption = yield* decodeDecision1Response(jsonOption.value).pipe(Effect.option);
-          if (Option.isNone(parsedOption)) {
-            yield* Effect.logWarning({ event: "decision1_bad_shape" });
-            return failure("bad_response");
-          }
-
-          const parsed = parsedOption.value;
-          const finishedAt = yield* Clock.currentTimeMillis;
-          const latencyMs = finishedAt - startedAt;
+          const parsed = yield* decodeDecision1Response(response.bodyText).pipe(
+            Effect.mapError(() => callError("bad_response")),
+          );
+          const latencyMs = (yield* Clock.currentTimeMillis) - startedAt;
           const inputTokens = parsed.usage?.total_input_tokens ?? 0;
           const costUsd = decision1CostUsd(inputTokens);
 
           const answers: Array<Decision1Answer> = [];
-          for (const question of enabled) {
-            const entry = parsed.answers[question.id];
+          for (const { id } of enabled) {
+            const entry = parsed.answers[id];
             if (entry === undefined) {
-              yield* Effect.logWarning({
-                event: "decision1_missing_answer",
-                questionId: question.id,
-              });
-              return failure("missing_answer");
+              return yield* Effect.fail(callError("missing_answer"));
             }
             answers.push({
-              id: question.id,
+              id,
               noul: entry.noul,
               confidence: entry.confidence,
               latencyMs,
@@ -272,21 +224,28 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
           yield* Effect.logDebug({
             event: "decision1_label",
             model,
-            questionIds: enabled.map((item) => item.id),
+            questionIds: answers.map((answer) => answer.id),
             inputTokens,
             latencyMs,
           });
+          const success: Decision1LabelSuccess = { ok: true, answers, model };
+          return success;
+        }).pipe(
+          Effect.catchCause((cause) => {
+            const error = Cause.squash(cause);
+            return failed(error instanceof Decision1CallError ? error.reason : "unexpected");
+          }),
+        );
 
-          return { ok: true as const, answers, model };
-        }).pipe(Effect.catchCause(() => Effect.succeed(failure("unexpected"))));
-
-      const labelBlurredImage = (image: Decision1BlurredImage) =>
-        image.faceBlurred ? callApi(image.jpeg) : Effect.succeed(failure("face_blur_required"));
+      const labelBlurredImage = (
+        image: Decision1BlurredImage,
+      ): Effect.Effect<Decision1LabelOutcome> =>
+        image.faceBlurred ? callApi(image.jpeg) : failed("face_blur_required");
 
       const labelFromFrame = (input: LlmCropInput) =>
         faceBlur.llmFrameJpeg(input).pipe(
           Effect.matchEffect({
-            onFailure: () => Effect.succeed(failure("face_blur_failed")),
+            onFailure: () => failed("face_blur_failed"),
             onSuccess: (jpeg) => labelBlurredImage({ jpeg, faceBlurred: true }),
           }),
         );

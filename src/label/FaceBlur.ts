@@ -100,17 +100,13 @@ export const makeFaceBlur = () =>
         });
 
       const llmCrops = (input: LlmCropInput) =>
-        Effect.gen(function* () {
-          const blurred = yield* blurredFrame(input);
-          if (settings.faceBlur === "off") {
-            return input.crops;
-          }
-          return yield* Effect.forEach(input.crops, (crop) => recrop(blurred, crop));
-        });
+        settings.faceBlur === "off"
+          ? Effect.succeed(input.crops)
+          : Effect.flatMap(blurredFrame(input), (blurred) =>
+              Effect.forEach(input.crops, (crop) => recrop(blurred, crop)),
+            );
 
-      const llmFrameJpeg = (input: LlmCropInput) => blurredFrame(input);
-
-      return { llmCrops, llmFrameJpeg };
+      return { llmCrops, llmFrameJpeg: blurredFrame };
     }),
   );
 
