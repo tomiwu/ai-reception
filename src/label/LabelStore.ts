@@ -112,6 +112,7 @@ export class LabelStore extends Context.Service<
     readonly saveHuman: (input: LabelStoreHumanInput) => Effect.Effect<void>;
     readonly saveFeedback: (input: StoredFeedback) => Effect.Effect<void>;
     readonly read: (frameId: string) => Effect.Effect<ReadonlyArray<MergedZoneLabel> | undefined>;
+    readonly readFrameJpeg: (frameId: string) => Effect.Effect<Uint8Array | undefined>;
     readonly list: (
       day: string,
     ) => Effect.Effect<
@@ -505,6 +506,34 @@ export const makeLabelStore = (fs: LabelStoreFs = labelStoreFs) =>
         );
       };
 
+      const readFrameJpeg = (frameId: string) => {
+        const at = Number(frameId);
+        if (!Number.isFinite(at)) {
+          return Effect.succeed(undefined);
+        }
+        return lock.withPermit(
+          Effect.gen(function* () {
+            const folder = dayDir(at);
+            const frames = yield* orBad(readRows(fs, labelsPath(folder), decodeFrameLine));
+            if (frames._tag === "Bad") {
+              return undefined;
+            }
+            const record = frames.rows.find((row) => row.frameId === frameId);
+            if (record === undefined) {
+              return undefined;
+            }
+            const path = safeChild(folder, record.frame);
+            if (path === undefined) {
+              return undefined;
+            }
+            return yield* Effect.tryPromise({
+              try: async () => new Uint8Array(await readFile(path)),
+              catch: writeError,
+            }).pipe(Effect.catchTag("LabelStoreWriteError", () => Effect.succeed(undefined)));
+          }),
+        );
+      };
+
       const list = (day: string) => {
         if (!isDayName(day)) {
           return Effect.succeed([]);
@@ -689,7 +718,7 @@ export const makeLabelStore = (fs: LabelStoreFs = labelStoreFs) =>
 
       const runRetention = () => lock.withPermit(retain);
 
-      return { save, saveHuman, saveFeedback, read, list, runRetention };
+      return { save, saveHuman, saveFeedback, read, readFrameJpeg, list, runRetention };
     }),
   );
 

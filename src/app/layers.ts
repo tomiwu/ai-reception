@@ -19,6 +19,7 @@ import { makeOnnxYuNetFaceDetector } from "../label/OnnxYuNetFaceDetector.ts";
 import { makeOnnxPersonDetector } from "../label/OnnxPersonDetector.ts";
 import { Decision1LabelerLive } from "../label/gemini/Decision1Labeler.ts";
 import { EvaluationStoreLive } from "../label/EvaluationStore.ts";
+import { EvaluationRatingsStoreLive } from "../label/EvaluationRatingsStore.ts";
 import { ShadowEvaluationLive } from "../label/ShadowEvaluation.ts";
 import { ShadowStoreLive } from "../label/ShadowStore.ts";
 import { NotifierLive } from "../notify/Notifier.ts";
@@ -74,7 +75,10 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
         return Layer.mergeAll(AlertFramesLive, AlertOutcomeServiceNoop, FeedbackSinkLogLive);
       }
       const outcome = AlertOutcomeServiceLive.pipe(Layer.provideMerge(AlertFramesLive));
-      return FeedbackSinkLive.pipe(Layer.provideMerge(outcome), Layer.provide(LabelStoreLive));
+      return FeedbackSinkLive.pipe(
+        Layer.provideMerge(outcome),
+        Layer.provide(Layer.mergeAll(LabelStoreLive, EvaluationRatingsStoreLive)),
+      );
     }),
   );
   const localClassifierLayer = Layer.unwrap(
@@ -105,6 +109,7 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
   );
   return Layer.mergeAll(
     ImageOpsLive,
+    faceBlurStack,
     LabelStoreLive,
     ShadowStoreLive,
     LatestFrameLive,
@@ -115,6 +120,7 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     LiveOperatorSettingsLive,
     DashboardSessionsLive,
     DashboardLoginGuardLive,
+    EvaluationRatingsStoreLive,
     reviewLayer,
     NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),
     UpdatesLive.pipe(Layer.provide(reviewLayer)),
