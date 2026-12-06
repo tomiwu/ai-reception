@@ -36,7 +36,7 @@
     "sharp": "0.35.6"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.9",
+    "@biomejs/biome": "2.6.10",
     "@effect/vitest": "4.1.7",
     "@types/node": "24.19.4",
     "@vitest/coverage-v8": "5.1.2",
