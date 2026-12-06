@@ -3,6 +3,7 @@ import { assert, describe, expect, it } from "@effect/vitest";
 import { Effect, Fiber, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import { LiveOperatorSettingsFromConfig } from "../../src/config/LiveOperatorSettings.ts";
 import { decision1CostUsd } from "../../src/core/decision1Cost.ts";
 import {
   DEFAULT_DECISION1_QUESTIONS,
@@ -63,6 +64,7 @@ const withDecision1 = (baseUrl: string, options: Options = {}) => {
           config,
           LlmReplayBudgetLive.pipe(Layer.provide(config)),
           options.faceBlur ?? FaceBlurNoop,
+          LiveOperatorSettingsFromConfig.pipe(Layer.provide(config)),
         ),
       ),
     ),
@@ -78,6 +80,7 @@ const withEvaluateDecision1 = (options: Options = {}) => {
           config,
           LlmReplayBudgetLive.pipe(Layer.provide(config)),
           options.faceBlur ?? FaceBlurNoop,
+          LiveOperatorSettingsFromConfig.pipe(Layer.provide(config)),
         ),
       ),
     ),

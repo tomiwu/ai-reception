@@ -1,10 +1,16 @@
 import { Clock, Context, Effect, Layer, Ref } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
+import { LiveOperatorSettings, type OperatorSettingsView } from "../config/LiveOperatorSettings.ts";
+import {
+  decision1AlertDecision,
+  LIVE_ALERT_EVALUATOR_DECISION1,
+} from "../core/operatorSettings.ts";
 import { trimLlmCallTimes } from "../core/personFilter.ts";
 import { configuredZones } from "../core/zones.ts";
 import type { Frame } from "../frames/FrameSource.ts";
 import { ImageOps } from "../frames/ImageOps.ts";
 import { FaceBlur } from "../label/FaceBlur.ts";
+import { Decision1Labeler } from "../label/gemini/Decision1Labeler.ts";
 import { Labeler, type ZoneLabel } from "../label/Labeler.ts";
 import { LlmReplayBudget } from "../label/LlmReplayBudget.ts";
 import { PersonDetector } from "../label/PersonDetector.ts";
@@ -32,6 +38,8 @@ export const AlertPhotoConfirmLive: Layer.Layer<
   AlertPhotoConfirm,
   never,
   | SettingsConfig
+  | LiveOperatorSettings
+  | Decision1Labeler
   | Labeler
   | FaceBlur
   | PersonDetector
@@ -43,6 +51,8 @@ export const AlertPhotoConfirmLive: Layer.Layer<
   Effect.gen(function* () {
     const settings = yield* SettingsConfig;
     const budget = yield* LlmReplayBudget;
+    const liveOperator = yield* LiveOperatorSettings;
+    const decision1 = yield* Decision1Labeler;
     const labeler = yield* Labeler;
     const faceBlur = yield* FaceBlur;
     const detector = yield* PersonDetector;
@@ -69,8 +79,33 @@ export const AlertPhotoConfirmLive: Layer.Layer<
         return yield* faceBlur.llmCrops({ frameJpeg: photo.jpeg, crops, personBoxes: boxes });
       });
 
+    // Decision 1 is live: only alert_gate questions decide. A Decision 1 error blocks the alert.
+    const confirmWithDecision1 = (photo: Frame, visitId: string, operator: OperatorSettingsView) =>
+      Effect.gen(function* () {
+        const boxes = yield* detector
+          .detect(photo.jpeg)
+          .pipe(Effect.catchTag("PersonDetectorError", () => Effect.succeed([])));
+        const result = yield* decision1.evaluate(photo.jpeg, boxes);
+        const decision = result.ok
+          ? decision1AlertDecision(operator.decision1Questions, result.answers, operator.thresholds)
+          : "error";
+        if (decision === "send") {
+          return { _tag: "Send" } as const;
+        }
+        yield* Effect.logInfo({
+          event: "alert_blocked_by_decision1",
+          visitId,
+          reason: result.ok ? decision : result.reason,
+        });
+        return { _tag: "Blocked" } as const;
+      });
+
     const confirm = (photo: Frame, visitId: string) =>
       Effect.gen(function* () {
+        const operator = yield* liveOperator.snapshot();
+        if (operator.liveAlertEvaluator === LIVE_ALERT_EVALUATOR_DECISION1) {
+          return yield* confirmWithDecision1(photo, visitId, operator);
+        }
         const now = yield* Clock.currentTimeMillis;
         const callTimes = trimLlmCallTimes(yield* Ref.get(callTimesRef), now);
         if (callTimes.length >= maxCallsPerDay) {

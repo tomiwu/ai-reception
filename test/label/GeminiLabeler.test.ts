@@ -2,6 +2,7 @@ import { assert, describe, expect, it } from "@effect/vitest";
 import { Clock, Effect, Fiber, Layer, Logger, Redacted, References } from "effect";
 import { TestClock } from "effect/testing";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import { LiveOperatorSettingsTest } from "../../src/config/LiveOperatorSettings.ts";
 import type { ZoneCrop } from "../../src/frames/ImageOps.ts";
 import {
   GEMINI_INSTRUCTION,
@@ -80,6 +81,7 @@ const withLabeler = (baseUrl: string, overrides: Partial<Settings> = {}) =>
         Layer.mergeAll(
           Layer.succeed(SettingsConfig, baseSettings(baseUrl, overrides)),
           LlmUsageLive,
+          LiveOperatorSettingsTest,
         ),
       ),
     ),
@@ -92,6 +94,7 @@ const withFetch = (fetchImpl: Parameters<typeof makeGeminiLabeler>[0]) =>
         Layer.mergeAll(
           Layer.succeed(SettingsConfig, baseSettings("http://192.0.2.30/")),
           LlmUsageLive,
+          LiveOperatorSettingsTest,
         ),
       ),
     ),

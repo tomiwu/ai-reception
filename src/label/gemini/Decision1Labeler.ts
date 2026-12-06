@@ -12,10 +12,10 @@ import {
   Schema,
 } from "effect";
 import { DEFAULT_DECISION1_MODEL, SettingsConfig } from "../../config/Config.ts";
+import { LiveOperatorSettings } from "../../config/LiveOperatorSettings.ts";
 import { decision1CostUsd } from "../../core/decision1Cost.ts";
 import {
   buildDecision1Request,
-  DEFAULT_DECISION1_QUESTIONS,
   type DecisionQuestion,
   decision1QuestionListVersionId,
 } from "../../core/decision1Questions.ts";
@@ -177,6 +177,7 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
     Decision1Labeler,
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
+      const liveOperator = yield* LiveOperatorSettings;
       const faceBlur = yield* FaceBlur;
       const budget = yield* LlmReplayBudget;
 
@@ -187,9 +188,8 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
       );
       const timeoutSeconds = settings.llmTimeoutSeconds ?? 15;
       const resolution = settings.decision1ImageResolution ?? "medium";
-      const allQuestions = settings.decision1Questions ?? DEFAULT_DECISION1_QUESTIONS;
-      const enabled = allQuestions.filter((question) => question.enabled);
-      const questionListVersionId = decision1QuestionListVersionId(allQuestions);
+      const readQuestions = () =>
+        liveOperator.snapshot().pipe(Effect.map((operator) => operator.decision1Questions));
 
       const takeShared = (now: number) =>
         budget.tryLiveCall("decision1", now).pipe(
@@ -220,6 +220,8 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
 
       const callApi = (imageJpeg: Uint8Array) =>
         Effect.gen(function* () {
+          const allQuestions = yield* readQuestions();
+          const enabled = allQuestions.filter((question) => question.enabled);
           if (enabled.length === 0) {
             return yield* Effect.fail(callError("no_enabled_questions"));
           }
@@ -284,6 +286,9 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
         startedAt: number,
       ): Effect.Effect<Decision1Success, string> =>
         Effect.gen(function* () {
+          const allQuestions = yield* readQuestions();
+          const enabled = allQuestions.filter((question) => question.enabled);
+          const questionListVersionId = decision1QuestionListVersionId(allQuestions);
           if (enabled.length === 0) {
             return yield* Effect.fail("no_enabled_questions");
           }

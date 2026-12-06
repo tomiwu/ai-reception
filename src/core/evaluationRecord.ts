@@ -1,9 +1,10 @@
 import { Schema } from "effect";
+import { LIVE_ALERT_EVALUATOR_FLASH_LITE, LiveAlertEvaluatorSchema } from "./operatorSettings.ts";
 import { isAlertCandidate, type PersonBox, zonePersons } from "./personFilter.ts";
 import type { NamedZoneShape } from "./zones.ts";
 
-// The evaluator that decides the alert. The other evaluators are recorded only.
-export const LIVE_EVALUATOR_ID = "flash_lite" as const;
+// The default evaluator that decides the alert. The operator settings can change it.
+export const LIVE_EVALUATOR_ID = LIVE_ALERT_EVALUATOR_FLASH_LITE;
 
 // USD per one million input tokens (Decision 1 paid rate).
 export const DECISION1_INPUT_USD_PER_MILLION = 0.1;
@@ -33,7 +34,7 @@ export const EvaluationRecordSchema = Schema.Struct({
   frameId: Schema.String,
   at: Schema.Number,
   trigger: Schema.Literals(["alert_candidate", "periodic_sample"] as const),
-  liveEvaluator: Schema.Literal(LIVE_EVALUATOR_ID),
+  liveEvaluator: LiveAlertEvaluatorSchema,
   yolox: evaluator({
     modelId: Schema.String,
     guestCount: Schema.Int,
