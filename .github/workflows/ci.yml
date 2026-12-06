@@ -136,7 +136,7 @@ jobs:
             Where-Object { $_.name -eq 'bar-app' } | Select-Object -ExpandProperty version
           echo "BAR_APP_VERSION=$version" >> $env:GITHUB_ENV
           makensis "/DAPP_VERSION=$version" bar-app.nsi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bar-app-windows
           if-no-files-found: error
