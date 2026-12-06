@@ -18,6 +18,8 @@ import {
 } from "./dashboardState.ts";
 import { ModelReportSchema } from "../core/shadowReport.ts";
 import { dashboardPageHtml } from "./dashboardPage.ts";
+import { evaluationPageHtml } from "./evaluationPage.ts";
+import { EvaluationRoutes } from "./evaluationApi.ts";
 
 const healthJson = HttpServerResponse.schemaJson(HealthResponseSchema);
 const stateJson = HttpServerResponse.schemaJson(DashboardStateSchema);
@@ -55,9 +57,11 @@ const eventsResponse = Effect.gen(function* () {
 });
 
 const dashboardHtml = HttpServerResponse.html(dashboardPageHtml);
+const evaluationHtml = HttpServerResponse.html(evaluationPageHtml);
 
 export const DashboardRoutes = Layer.mergeAll(
   HttpRouter.add("GET", "/", dashboardHtml),
+  HttpRouter.add("GET", "/evaluation", evaluationHtml),
   HttpRouter.add("GET", "/healthz", Effect.flatMap(buildHealthResponse, healthJson)),
   HttpRouter.add("GET", "/api/state", Effect.flatMap(buildDashboardState, stateJson)),
   HttpRouter.add(
@@ -78,7 +82,7 @@ export const DashboardRoutes = Layer.mergeAll(
 );
 
 // The client API paths give 404 when `AI_RECEPTION_CLIENT_TOKEN` is not set.
-export const AllRoutes = Layer.mergeAll(DashboardRoutes, ClientApiRoutes);
+export const AllRoutes = Layer.mergeAll(DashboardRoutes, EvaluationRoutes, ClientApiRoutes);
 
 export const dashboardServerLayer = (port: number) =>
   HttpRouter.serve(AllRoutes).pipe(

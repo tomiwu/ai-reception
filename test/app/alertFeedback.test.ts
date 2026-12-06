@@ -55,6 +55,7 @@ const fakeStore = (written: Written, llmGuest: number) =>
         },
       ]),
     list: () => Effect.succeed([]),
+    readFrameJpeg: () => Effect.succeed(undefined),
     runRetention: () => Effect.void,
   });
 

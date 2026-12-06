@@ -1,8 +1,12 @@
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Layer, Option } from "effect";
 import { AlertFrames } from "../../app/AlertFrames.ts";
 import { AlertOutcomeService } from "../../app/AlertOutcomeService.ts";
 import type { ExplicitAction } from "../../core/alertOutcome.ts";
 import type { FeedbackChannel } from "../../core/feedback.ts";
+import { buildEvaluatorMarks, humanTruthFromTelegram } from "../../core/evaluationView.ts";
+import { EvaluationRatingsStore } from "../../label/EvaluationRatingsStore.ts";
+import { findEvaluationRecord } from "../../label/EvaluationStore.ts";
+import { SettingsConfig } from "../../config/Config.ts";
 import { LabelStore } from "../../label/LabelStore.ts";
 
 // One alert answer from a person. Telegram and the bar app give the same shape.
@@ -50,13 +54,42 @@ const humanLabelsFor = (
 export const FeedbackSinkLive: Layer.Layer<
   FeedbackSink,
   never,
-  LabelStore | AlertFrames | AlertOutcomeService
+  LabelStore | AlertFrames | AlertOutcomeService | SettingsConfig
 > = Layer.effect(
   FeedbackSink,
   Effect.gen(function* () {
     const labelStore = yield* LabelStore;
     const alertFrames = yield* AlertFrames;
     const outcome = yield* AlertOutcomeService;
+    const ratingsStore = yield* Effect.serviceOption(EvaluationRatingsStore);
+    const settings = yield* SettingsConfig;
+    const dataDir = settings.dataDir ?? "./data";
+
+    const saveEvaluationRating = (press: FeedbackPress, frameId: string, guestPersons: number) =>
+      Effect.gen(function* () {
+        if (Option.isNone(ratingsStore)) {
+          return;
+        }
+        if (press.action !== "coming" && press.action !== "false_alert") {
+          return;
+        }
+        const record = yield* findEvaluationRecord(dataDir, frameId).pipe(
+          Effect.catchTag("EvaluationStoreWriteError", () => Effect.succeed(undefined)),
+        );
+        if (record === undefined) {
+          return;
+        }
+        const truth = humanTruthFromTelegram(press.action, guestPersons);
+        yield* ratingsStore.value.save({
+          frameId,
+          at: press.at,
+          truth,
+          evaluators: buildEvaluatorMarks(record, truth),
+          channel: press.channel,
+          by: press.by,
+          source: "human_explicit",
+        });
+      });
 
     const record = (press: FeedbackPress) =>
       Effect.gen(function* () {
@@ -66,7 +99,8 @@ export const FeedbackSinkLive: Layer.Layer<
         for (const frameId of frameIds) {
           const stored = yield* labelStore.read(frameId);
           const guest = stored?.find((label) => label.zone === "guest");
-          for (const label of humanLabelsFor(press.action, guest?.persons ?? 0)) {
+          const guestPersons = guest?.persons ?? 0;
+          for (const label of humanLabelsFor(press.action, guestPersons)) {
             yield* labelStore.saveHuman({
               frameId,
               ...label,
@@ -76,6 +110,7 @@ export const FeedbackSinkLive: Layer.Layer<
               at: press.at,
             });
           }
+          yield* saveEvaluationRating(press, frameId, guestPersons);
         }
       });
 

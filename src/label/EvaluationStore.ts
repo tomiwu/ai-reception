@@ -145,6 +145,49 @@ export const makeEvaluationStore = () =>
 
 export const EvaluationStoreLive = makeEvaluationStore();
 
+const evaluationPath = (dataDir: string, day: string) => join(dataDir, day, FILE_NAME);
+
+export const findEvaluationRecord = (
+  dataDir: string,
+  frameId: string,
+): Effect.Effect<EvaluationRecord | undefined, EvaluationStoreWriteError> => {
+  const at = Number(frameId);
+  if (!Number.isFinite(at)) {
+    return Effect.succeed(undefined);
+  }
+  const day = utcDayKey(at);
+  return readEvaluationRecords(dataDir, day, day).pipe(
+    Effect.map((rows) => rows.find((row) => row.frameId === frameId)),
+  );
+};
+
+export const readEvaluationRecords = (
+  dataDir: string,
+  fromDay?: string,
+  toDay?: string,
+): Effect.Effect<ReadonlyArray<EvaluationRecord>, EvaluationStoreWriteError> =>
+  Effect.gen(function* () {
+    const names = yield* fsRead(() => readdir(dataDir), []);
+    const days = names
+      .filter((name) => DAY_NAME.test(name))
+      .filter((day) => {
+        if (fromDay !== undefined && day < fromDay) {
+          return false;
+        }
+        if (toDay !== undefined && day > toDay) {
+          return false;
+        }
+        return true;
+      })
+      .sort();
+    const rows: Array<EvaluationRecord> = [];
+    for (const day of days) {
+      const text = yield* fsRead(() => readFile(evaluationPath(dataDir, day), "utf8"), "");
+      rows.push(...parseLines(text));
+    }
+    return rows;
+  });
+
 export const evaluationStoreRetention = Effect.gen(function* () {
   const store = yield* EvaluationStore;
   yield* store.runRetention();
