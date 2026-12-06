@@ -64,7 +64,20 @@ The keys `AI_RECEPTION_DAHUA_CODES` and `AI_RECEPTION_DETECTION_MODE` come from 
 4. Adjust `AI_RECEPTION_GUEST_ZONE` and `AI_RECEPTION_STAFF_ZONE` in `.env` until the crops match the desk layout.
 5. Run `npm run probe -- --label` once to print one LLM label and token count. It sends no Telegram messages.
 
-Run `npm run evaluation:replay -- --help` (via `--` and bad args) for test-set replay after human ratings exist. The evaluation page has the same replay action on the LAN dashboard.
+## Test-set replay
+
+Replay runs one Flash-Lite prompt or one Decision 1 question list on every human-rated frame. It stores the new answers. It does not change the live evaluator.
+
+`npm run evaluation:replay -- --help` prints the command.
+
+```
+npm run evaluation:replay -- --evaluator flash_lite --draft-prompt "Count only waiting guests."
+npm run evaluation:replay -- --evaluator flash_lite --prompt-version <id> --model <gemini model id>
+npm run evaluation:replay -- --evaluator decision1 --question-version <id>
+npm run evaluation:replay -- --evaluator decision1 --draft-questions '<json array>'
+```
+
+The evaluation page has the same actions. Omit `--question-version` to use the configured Decision 1 list.
 
 ## Run
 

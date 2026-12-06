@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { EvaluationRating } from "../../src/core/evaluationRating.ts";
 import { buildEvaluationTestSet } from "../../src/core/evaluationTestSet.ts";
+import { humanTruthFromTelegram } from "../../src/core/evaluationView.ts";
 
 const rating = (frameId: string): EvaluationRating => ({
   frameId,
@@ -25,6 +26,27 @@ describe("buildEvaluationTestSet", () => {
     expect([...testSet.frameIds].sort()).toEqual(["100", "200", "300"]);
     expect(testSet.rows).toHaveLength(3);
     expect(testSet.rows[0]?.truth.waitingGuest).toBe(true);
+  });
+
+  it("includes Telegram false alarm and I am coming ratings", () => {
+    const coming = humanTruthFromTelegram("coming", 1);
+    const falseAlarm = humanTruthFromTelegram("false_alert", 0);
+    const ratings = new Map<string, EvaluationRating>([
+      ["1", { ...rating("1"), truth: coming, channel: "telegram" }],
+      ["2", { ...rating("2"), truth: falseAlarm, channel: "telegram" }],
+    ]);
+
+    const testSet = buildEvaluationTestSet(ratings);
+
+    expect(testSet.rows.map((row) => row.frameId).sort()).toEqual(["1", "2"]);
+    expect(testSet.rows.find((row) => row.frameId === "1")?.truth).toEqual({
+      waitingGuest: true,
+      staffPresent: false,
+    });
+    expect(testSet.rows.find((row) => row.frameId === "2")?.truth).toEqual({
+      waitingGuest: false,
+      staffPresent: false,
+    });
   });
 
   it("is empty when there are no ratings", () => {

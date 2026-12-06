@@ -18,12 +18,13 @@ import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import type { Occupancy } from "../../src/core/visit.ts";
 import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
+import { LabelerTimeout, type ZoneLabel } from "../../src/label/Labeler.ts";
 import {
-  type LabelScriptEntry,
   LabelerTest,
   LabelerTestRecorder,
+  type LabelScriptEntry,
 } from "../../src/label/LabelerTest.ts";
-import { LabelerTimeout, type ZoneLabel } from "../../src/label/Labeler.ts";
+import { LlmReplayBudgetLive } from "../../src/label/LlmReplayBudget.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
 import { Notifier, type NotifierService } from "../../src/notify/Notifier.ts";
 import { ReviewNoop } from "../../src/notify/Review.ts";
@@ -65,7 +66,14 @@ const confirmLayer = (script: ReadonlyArray<LabelScriptEntry>, extra: Partial<Se
   const labeler = LabelerTest(script);
   return AlertPhotoConfirmLive.pipe(
     Layer.provideMerge(
-      Layer.mergeAll(labeler, reception, FaceBlurNoop, PersonDetectorTest([]), ImageOpsLive),
+      Layer.mergeAll(
+        labeler,
+        reception,
+        FaceBlurNoop,
+        PersonDetectorTest([]),
+        ImageOpsLive,
+        LlmReplayBudgetLive.pipe(Layer.provide(config)),
+      ),
     ),
     Layer.provide(config),
   );

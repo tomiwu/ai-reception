@@ -14,6 +14,7 @@ import {
   Decision1Labeler,
   makeDecision1Labeler,
 } from "../../src/label/gemini/Decision1Labeler.ts";
+import { LlmReplayBudgetLive } from "../../src/label/LlmReplayBudget.ts";
 import { type FakeDecision1Server, startFakeDecision1Server } from "./fakeDecision1Server.ts";
 
 const secretKey = "example-gemini-key";
@@ -53,29 +54,35 @@ type Options = {
   readonly fetchImpl?: Parameters<typeof makeDecision1Labeler>[0];
 };
 
-const withDecision1 = (baseUrl: string, options: Options = {}) =>
-  Effect.provide(
+const withDecision1 = (baseUrl: string, options: Options = {}) => {
+  const config = Layer.succeed(SettingsConfig, baseSettings(baseUrl, options.settings));
+  return Effect.provide(
     makeDecision1Labeler(options.fetchImpl).pipe(
       Layer.provide(
         Layer.mergeAll(
-          Layer.succeed(SettingsConfig, baseSettings(baseUrl, options.settings)),
+          config,
+          LlmReplayBudgetLive.pipe(Layer.provide(config)),
           options.faceBlur ?? FaceBlurNoop,
         ),
       ),
     ),
   );
+};
 
-const withEvaluateDecision1 = (options: Options = {}) =>
-  Effect.provide(
+const withEvaluateDecision1 = (options: Options = {}) => {
+  const config = Layer.succeed(SettingsConfig, evaluateSettings(options.settings));
+  return Effect.provide(
     makeDecision1Labeler(options.fetchImpl).pipe(
       Layer.provide(
         Layer.mergeAll(
-          Layer.succeed(SettingsConfig, evaluateSettings(options.settings)),
+          config,
+          LlmReplayBudgetLive.pipe(Layer.provide(config)),
           options.faceBlur ?? FaceBlurNoop,
         ),
       ),
     ),
   );
+};
 
 const withFake = <A, E, R>(use: (fake: FakeDecision1Server) => Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(

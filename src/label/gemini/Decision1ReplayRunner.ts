@@ -20,6 +20,7 @@ import {
 } from "../../core/evaluationRecord.ts";
 import type { PersonBox } from "../../core/personFilter.ts";
 import { FaceBlur } from "../FaceBlur.ts";
+import { PersonDetector } from "../PersonDetector.ts";
 
 class Decision1ReplayError extends Data.TaggedError("Decision1ReplayError")<{
   readonly reason: string;
@@ -86,6 +87,7 @@ export const makeDecision1ReplayRunner = (fetchImpl: FetchLike = (url, init) => 
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
       const faceBlur = yield* FaceBlur;
+      const detector = yield* PersonDetector;
       const apiKey = Redacted.value(settings.geminiApiKey);
       const defaultModel = settings.decision1Model ?? DEFAULT_DECISION1_MODEL;
       const endpoint = decisionsUrl(
@@ -107,8 +109,13 @@ export const makeDecision1ReplayRunner = (fetchImpl: FetchLike = (url, init) => 
           }
           const startedAt = yield* Clock.currentTimeMillis;
           const model = input.modelId ?? defaultModel;
+          const personBoxes =
+            input.personBoxes ??
+            (yield* detector
+              .detect(input.frameJpeg)
+              .pipe(Effect.catchTag("PersonDetectorError", () => Effect.succeed([]))));
           const blurred = yield* faceBlur
-            .llmFrameJpeg({ frameJpeg: input.frameJpeg, personBoxes: input.personBoxes })
+            .llmFrameJpeg({ frameJpeg: input.frameJpeg, personBoxes })
             .pipe(
               Effect.mapError(
                 (error) =>

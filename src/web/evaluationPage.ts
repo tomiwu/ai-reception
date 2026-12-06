@@ -40,12 +40,17 @@ export const evaluationPageHtml = `<!DOCTYPE html>
     <div class="scoreboard" id="scoreboard"></div>
     <h2>Test-set replay</h2>
     <p id="test-set-summary" class="empty-state">Loading test set…</p>
-  <div class="toolbar">
+    <div class="toolbar">
       <label style="min-width: 20rem;">Draft Flash-Lite prompt
         <textarea id="draft-prompt" rows="3" style="width: 100%; font: inherit;"></textarea>
       </label>
       <button type="button" id="replay-live-prompt">Replay live Flash-Lite prompt</button>
       <button type="button" id="replay-draft-prompt">Replay draft prompt</button>
+      <label style="min-width: 20rem;">Draft Decision 1 questions (JSON)
+        <textarea id="draft-questions" rows="3" style="width: 100%; font: inherit;"></textarea>
+      </label>
+      <button type="button" id="replay-live-questions">Replay live Decision 1 questions</button>
+      <button type="button" id="replay-draft-questions">Replay draft questions</button>
     </div>
     <div id="replay-comparison" class="scoreboard"></div>
     <h2>Frames</h2>
@@ -145,6 +150,7 @@ export const evaluationPageHtml = `<!DOCTYPE html>
       root.replaceChildren();
       const section = el("section");
       section.append(el("h2", "Replay vs live"));
+      if (comparison.quotaStopped) section.append(emptyState(comparison.quotaStopped));
       section.append(el("p", comparison.live.label + " vs " + comparison.replay.label));
       const table = metricsTable([
         { label: comparison.live.label, metrics: comparison.live.metrics },
@@ -197,6 +203,24 @@ export const evaluationPageHtml = `<!DOCTYPE html>
         return;
       }
       runReplay({ evaluator: "flash_lite", draftPrompt: draft });
+    });
+    document.getElementById("replay-live-questions").addEventListener("click", () => {
+      runReplay({ evaluator: "decision1" });
+    });
+    document.getElementById("replay-draft-questions").addEventListener("click", () => {
+      const draft = document.getElementById("draft-questions").value.trim();
+      if (!draft) {
+        document.getElementById("replay-comparison").replaceChildren(emptyState("Enter draft questions first."));
+        return;
+      }
+      let questions;
+      try {
+        questions = JSON.parse(draft);
+      } catch {
+        document.getElementById("replay-comparison").replaceChildren(emptyState("Draft questions are not valid JSON."));
+        return;
+      }
+      runReplay({ evaluator: "decision1", draftQuestions: questions });
     });
 
     const evaluatorHtml = (name, view) => {

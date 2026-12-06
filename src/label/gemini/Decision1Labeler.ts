@@ -9,7 +9,6 @@ import {
   Layer,
   Option,
   Redacted,
-  Ref,
   Schema,
 } from "effect";
 import { DEFAULT_DECISION1_MODEL, SettingsConfig } from "../../config/Config.ts";
@@ -17,16 +16,16 @@ import { decision1CostUsd } from "../../core/decision1Cost.ts";
 import {
   buildDecision1Request,
   DEFAULT_DECISION1_QUESTIONS,
-  decision1QuestionListVersionId,
   type DecisionQuestion,
+  decision1QuestionListVersionId,
 } from "../../core/decision1Questions.ts";
 import {
   DECISION1_INPUT_USD_PER_MILLION,
   usdFromInputTokens,
 } from "../../core/evaluationRecord.ts";
-import { type PersonBox, trimLlmCallTimes } from "../../core/personFilter.ts";
-import { emptyRateLimitState, type RateLimitState, tryTake } from "../../core/rateLimit.ts";
+import type { PersonBox } from "../../core/personFilter.ts";
 import { FaceBlur, type LlmCropInput } from "../FaceBlur.ts";
+import { LlmReplayBudget } from "../LlmReplayBudget.ts";
 
 export type Decision1EvalAnswer = {
   readonly questionId: string;
@@ -173,21 +172,13 @@ export class Decision1Labeler extends Context.Service<
   }
 >()("Decision1Labeler") {}
 
-type CallBudget = {
-  readonly rateLimit: RateLimitState;
-  readonly callTimes: ReadonlyArray<number>;
-};
-
 export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch(url, init)) =>
   Layer.effect(
     Decision1Labeler,
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
       const faceBlur = yield* FaceBlur;
-      const budgetRef = yield* Ref.make<CallBudget>({
-        rateLimit: emptyRateLimitState(),
-        callTimes: [],
-      });
+      const budget = yield* LlmReplayBudget;
 
       const apiKey = Redacted.value(settings.geminiApiKey);
       const model = settings.decision1Model ?? DEFAULT_DECISION1_MODEL;
@@ -195,42 +186,36 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
         settings.geminiBaseUrl ?? new URL("https://generativelanguage.googleapis.com"),
       );
       const timeoutSeconds = settings.llmTimeoutSeconds ?? 15;
-      const maxCallsPerMinute = settings.decision1MaxCallsPerMinute ?? 30;
-      const maxCallsPerDay = settings.decision1MaxCallsPerDay ?? 10_000;
       const resolution = settings.decision1ImageResolution ?? "medium";
       const allQuestions = settings.decision1Questions ?? DEFAULT_DECISION1_QUESTIONS;
       const enabled = allQuestions.filter((question) => question.enabled);
       const questionListVersionId = decision1QuestionListVersionId(allQuestions);
 
-      const takeCall = (budget: CallBudget, now: number): [string | undefined, CallBudget] => {
-        const callTimes = trimLlmCallTimes(budget.callTimes, now);
-        if (callTimes.length >= maxCallsPerDay) {
-          return ["daily_quota", budget];
-        }
-        const take = tryTake(budget.rateLimit, now, maxCallsPerMinute);
-        if (!take.allowed) {
-          return ["rate_limited", budget];
-        }
-        return [undefined, { rateLimit: take.state, callTimes: [...callTimes, now] }];
-      };
+      const takeShared = (now: number) =>
+        budget.tryLiveCall("decision1", now).pipe(
+          Effect.as(undefined),
+          Effect.catchTag("ReplayQuotaError", (error) => Effect.succeed(error.reason)),
+        );
 
       const post = (body: string) =>
-        Effect.tryPromise({
-          try: async (signal) => {
-            const raw = await fetchImpl(endpoint.href, {
-              method: "POST",
-              headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
-              body,
-              signal,
-            });
-            return { status: raw.status, bodyText: await raw.text() };
-          },
-          catch: mapFetchError,
-        }).pipe(
-          Effect.timeoutOrElse({
-            duration: Duration.seconds(timeoutSeconds),
-            orElse: () => Effect.fail(callError("timeout")),
-          }),
+        budget.withLiveSlot(
+          Effect.tryPromise({
+            try: async (signal) => {
+              const raw = await fetchImpl(endpoint.href, {
+                method: "POST",
+                headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+                body,
+                signal,
+              });
+              return { status: raw.status, bodyText: await raw.text() };
+            },
+            catch: mapFetchError,
+          }).pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.seconds(timeoutSeconds),
+              orElse: () => Effect.fail(callError("timeout")),
+            }),
+          ),
         );
 
       const callApi = (imageJpeg: Uint8Array) =>
@@ -239,7 +224,7 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
             return yield* Effect.fail(callError("no_enabled_questions"));
           }
           const now = yield* Clock.currentTimeMillis;
-          const refused = yield* Ref.modify(budgetRef, (budget) => takeCall(budget, now));
+          const refused = yield* takeShared(now);
           if (refused !== undefined) {
             return yield* Effect.fail(callError(refused));
           }
@@ -303,7 +288,7 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
             return yield* Effect.fail("no_enabled_questions");
           }
           const now = yield* Clock.currentTimeMillis;
-          const refused = yield* Ref.modify(budgetRef, (budget) => takeCall(budget, now));
+          const refused = yield* takeShared(now);
           if (refused !== undefined) {
             return yield* Effect.fail(refused);
           }

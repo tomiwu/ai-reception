@@ -6,6 +6,7 @@ import type { Frame } from "../frames/FrameSource.ts";
 import { ImageOps } from "../frames/ImageOps.ts";
 import { FaceBlur } from "../label/FaceBlur.ts";
 import { Labeler, type ZoneLabel } from "../label/Labeler.ts";
+import { LlmReplayBudget } from "../label/LlmReplayBudget.ts";
 import { PersonDetector } from "../label/PersonDetector.ts";
 import { ReceptionStateService } from "./ReceptionStateService.ts";
 
@@ -30,11 +31,18 @@ const personsIn = (labels: ReadonlyArray<ZoneLabel>, zone: ZoneLabel["zone"]): n
 export const AlertPhotoConfirmLive: Layer.Layer<
   AlertPhotoConfirm,
   never,
-  SettingsConfig | Labeler | FaceBlur | PersonDetector | ReceptionStateService | ImageOps
+  | SettingsConfig
+  | Labeler
+  | FaceBlur
+  | PersonDetector
+  | ReceptionStateService
+  | ImageOps
+  | LlmReplayBudget
 > = Layer.effect(
   AlertPhotoConfirm,
   Effect.gen(function* () {
     const settings = yield* SettingsConfig;
+    const budget = yield* LlmReplayBudget;
     const labeler = yield* Labeler;
     const faceBlur = yield* FaceBlur;
     const detector = yield* PersonDetector;
@@ -71,7 +79,10 @@ export const AlertPhotoConfirmLive: Layer.Layer<
         const crops = yield* llmCropsOf(photo);
         // A failed call also uses the daily budget.
         yield* Ref.set(callTimesRef, [...callTimes, now]);
-        const labels = (yield* labeler.label(crops)).map((item) => ({ ...item, at: photo.at }));
+        const labels = (yield* budget.withLiveSlot(labeler.label(crops))).map((item) => ({
+          ...item,
+          at: photo.at,
+        }));
         const guest = personsIn(labels, "guest");
         const staff = personsIn(labels, "staff");
         yield* Effect.logInfo({

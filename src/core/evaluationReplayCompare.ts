@@ -4,9 +4,9 @@ import type { ReplayEvaluator, ReplayFrameOutcome } from "./evaluationReplay.ts"
 import { evaluationMetricsForEvaluator, type ScoreboardMetrics } from "./evaluationScoreboard.ts";
 import {
   decision1Triplet,
+  type EvaluatorTriplet,
   flashLiteTriplet,
   tripletMatchesTruth,
-  type EvaluatorTriplet,
 } from "./evaluationView.ts";
 
 export type ReplayDisagreementRow = {
@@ -30,6 +30,7 @@ export type ReplayComparison = {
     readonly metrics: ScoreboardMetrics;
   };
   readonly disagreements: ReadonlyArray<ReplayDisagreementRow>;
+  readonly quotaStopped: string | undefined;
 };
 
 const tripletFor = (evaluator: ReplayEvaluator, record: EvaluationRecord): EvaluatorTriplet =>
@@ -45,9 +46,9 @@ const mergeReplay = (
     return undefined;
   }
   if (outcome.evaluator === "flash_lite") {
-    return { ...record, flashLite: outcome.result as EvaluationRecord["flashLite"] };
+    return { ...record, flashLite: outcome.result };
   }
-  return { ...record, decision1: outcome.result as EvaluationRecord["decision1"] };
+  return { ...record, decision1: outcome.result };
 };
 
 const tripletDiffers = (left: EvaluatorTriplet, right: EvaluatorTriplet): boolean =>
@@ -65,36 +66,28 @@ export const buildReplayComparison = (input: {
   readonly replayOutcomes: ReadonlyArray<ReplayFrameOutcome>;
   readonly replayLabel?: string;
   readonly liveLabel?: string;
+  readonly quotaStopped?: string;
 }): ReplayComparison => {
-  const liveRows = [...input.ratings.keys()]
-    .map((frameId) => input.records.get(frameId))
-    .filter((row): row is EvaluationRecord => row !== undefined);
-
   const replayByFrame = new Map(
     input.replayOutcomes.map((outcome) => [outcome.frameId, outcome] as const),
   );
-
-  const replayRows = liveRows.flatMap((record) => {
-    const outcome = replayByFrame.get(record.frameId);
-    if (outcome === undefined) {
+  const compared = [...input.ratings.keys()].flatMap((frameId) => {
+    const record = input.records.get(frameId);
+    const outcome = replayByFrame.get(frameId);
+    if (record === undefined || outcome === undefined) {
       return [];
     }
     const merged = mergeReplay(record, outcome);
-    return merged === undefined ? [] : [merged];
+    return merged === undefined ? [] : [{ record, merged }];
   });
 
   const disagreements: Array<ReplayDisagreementRow> = [];
-  for (const record of liveRows) {
+  for (const { record, merged } of compared) {
     const truth = input.ratings.get(record.frameId)?.truth;
-    const outcome = replayByFrame.get(record.frameId);
-    if (truth === undefined || outcome === undefined || outcome.status !== "ok") {
+    if (truth === undefined) {
       continue;
     }
     const liveTriplet = tripletFor(input.evaluator, record);
-    const merged = mergeReplay(record, outcome);
-    if (merged === undefined) {
-      continue;
-    }
     const replayTriplet = tripletFor(input.evaluator, merged);
     const liveMatches = tripletMatchesTruth(liveTriplet, truth);
     const replayMatches = tripletMatchesTruth(replayTriplet, truth);
@@ -115,6 +108,8 @@ export const buildReplayComparison = (input: {
     }
   }
 
+  const liveRows = compared.map((row) => row.record);
+  const replayRows = compared.map((row) => row.merged);
   return {
     evaluator: input.evaluator,
     live: {
@@ -126,5 +121,6 @@ export const buildReplayComparison = (input: {
       metrics: evaluationMetricsForEvaluator(input.evaluator, replayRows, input.ratings),
     },
     disagreements,
+    quotaStopped: input.quotaStopped,
   };
 };

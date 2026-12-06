@@ -1,4 +1,4 @@
-import { Clock, Context, Duration, Effect, Layer, Option, Ref, Semaphore } from "effect";
+import { Clock, Context, Duration, Effect, Layer, Option, Ref, Result, Semaphore } from "effect";
 import { SettingsConfig, usesLocalForState } from "../config/Config.ts";
 import { decideLocalSwitch } from "../core/localSwitch.ts";
 import {
@@ -16,7 +16,6 @@ import {
   zonePersons,
 } from "../core/personFilter.ts";
 import { PERSON_FILTER_EMPTY_CONFIDENCE } from "../core/staffOccupancy.ts";
-import { emptyRateLimitState, type RateLimitState, tryTake } from "../core/rateLimit.ts";
 import { configuredZones } from "../core/zones.ts";
 import type { ZoneCrop } from "../frames/ImageOps.ts";
 import { FaceBlur } from "./FaceBlur.ts";
@@ -27,6 +26,7 @@ import {
   LabelerRateLimited,
   type ZoneLabel,
 } from "./Labeler.ts";
+import { LlmReplayBudget } from "./LlmReplayBudget.ts";
 import { LocalClassifier } from "./LocalClassifier.ts";
 import { PersonDetector } from "./PersonDetector.ts";
 import { ShadowEvaluation } from "./ShadowEvaluation.ts";
@@ -66,15 +66,12 @@ export type GatedLabelInput = {
 
 type GatedState = {
   readonly gate: GateState;
-  readonly rateLimit: RateLimitState;
   readonly last:
     | { readonly labels: ReadonlyArray<GatedZoneLabel>; readonly at: number }
     | undefined;
   readonly lastRateLimitWarnAt: number | undefined;
   readonly lastDetectorWarnAt: number | undefined;
   readonly lastLocalWarnAt: number | undefined;
-  // Start times of LLM calls in the last 24 hours, oldest first.
-  readonly llmCallTimes: ReadonlyArray<number>;
   readonly labelerStatus: "ok" | "failing";
 };
 
@@ -96,6 +93,7 @@ export const makeGatedLabeler = () =>
     GatedLabeler,
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
+      const budget = yield* LlmReplayBudget;
       const inner = yield* Labeler;
       const shadowEvaluation = yield* ShadowEvaluation;
       const faceBlur = yield* FaceBlur;
@@ -103,12 +101,10 @@ export const makeGatedLabeler = () =>
       const localClassifier = yield* LocalClassifier;
       const stateRef = yield* Ref.make<GatedState>({
         gate: emptyGateState(),
-        rateLimit: emptyRateLimitState(),
         last: undefined,
         lastRateLimitWarnAt: undefined,
         lastDetectorWarnAt: undefined,
         lastLocalWarnAt: undefined,
-        llmCallTimes: [],
         labelerStatus: "ok",
       });
       // One call at a time, so the gate and the rate limit see each call.
@@ -118,7 +114,6 @@ export const makeGatedLabeler = () =>
         motionThreshold: settings.motionThreshold ?? 6,
         maxLabelAgeSeconds: settings.maxLabelAgeSeconds ?? 60,
       };
-      const maxCallsPerMinute = settings.llmMaxCallsPerMinute ?? 12;
       const maxAgeMs = gateSettings.maxLabelAgeSeconds * 1_000;
       const filterOn = settings.personFilter === "on";
       const zones = configuredZones(settings);
@@ -236,7 +231,7 @@ export const makeGatedLabeler = () =>
                 : undefined;
 
             const motion = decide(state.gate, crops, now, gateSettings);
-            const llmCallTimes = trimLlmCallTimes(state.llmCallTimes, now);
+            const llmCallTimes = trimLlmCallTimes(yield* budget.callTimes("flash_lite"), now);
             // The detector runs on each frame, also on a still scene.
             const filtered = yield* runFilter(input.frameJpeg, motion.reason, llmCallTimes, now);
             const filter = filtered?.result;
@@ -325,8 +320,8 @@ export const makeGatedLabeler = () =>
               return yield* detectorOutcome(filtered.boxes);
             }
 
-            const take = tryTake(state.rateLimit, now, maxCallsPerMinute);
-            if (!take.allowed) {
+            const reserved = yield* Effect.result(budget.tryLiveCall("flash_lite", now));
+            if (Result.isFailure(reserved)) {
               yield* warnOncePerMinute("lastRateLimitWarnAt", now, { event: "label_rate_limited" });
               if (fresh === undefined) {
                 yield* setLabelerStatus("failing");
@@ -334,7 +329,7 @@ export const makeGatedLabeler = () =>
               return yield* reuseOrFail(fresh, new LabelerRateLimited({}), gate);
             }
 
-            // Blur before the budget is used. A frame that is not sent does not use the budget.
+            // A frame that is not sent gives the slot back.
             const llmCrops = yield* faceBlur
               .llmCrops({ frameJpeg: input.frameJpeg, crops, personBoxes: filtered?.boxes })
               .pipe(
@@ -344,6 +339,7 @@ export const makeGatedLabeler = () =>
                 Effect.option,
               );
             if (Option.isNone(llmCrops)) {
+              yield* budget.releaseLiveCall("flash_lite", now);
               if (fresh === undefined) {
                 yield* setLabelerStatus("failing");
               }
@@ -354,21 +350,18 @@ export const makeGatedLabeler = () =>
               );
             }
 
-            const nextCallTimes = [...llmCallTimes, now];
-            const geminiCalls24h = trimLlmCallTimes(nextCallTimes, now).length;
+            const geminiCalls24h = trimLlmCallTimes(
+              yield* budget.callTimes("flash_lite"),
+              now,
+            ).length;
             yield* Effect.logInfo({
               event: "gemini_frame_label",
               geminiCalls24h,
               periodicSample: filter?.periodicSample ?? false,
               alertCandidate: filter?.decision === "call_llm" && !filter.periodicSample,
             });
-            // A failed call also uses the daily budget. Thus keep the time before the call.
-            yield* Ref.update(stateRef, (current) => ({
-              ...current,
-              rateLimit: take.state,
-              llmCallTimes: nextCallTimes,
-            }));
-            const live = inner.label(llmCrops.value);
+            // A failed call also uses the daily budget. The slot stays taken.
+            const live = budget.withLiveSlot(inner.label(llmCrops.value));
             // Alert candidates and periodic samples also go to the shadow evaluation log.
             const logged =
               filtered !== undefined && filterCallsLlm
@@ -414,9 +407,10 @@ export const makeGatedLabeler = () =>
       const health = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const state = yield* Ref.get(stateRef);
+        const times = yield* budget.callTimes("flash_lite");
         return {
           status: state.labelerStatus,
-          llmCallsLastHour: llmCallsLastHour(state.llmCallTimes, now),
+          llmCallsLastHour: llmCallsLastHour(times, now),
         };
       });
 

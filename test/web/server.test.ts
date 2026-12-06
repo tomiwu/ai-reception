@@ -31,12 +31,13 @@ import {
 import { makeFrameStream } from "../../src/frames/frameStream.ts";
 import type { ZoneCrop } from "../../src/frames/ImageOps.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
-import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
-import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { LabelerBadResponse, type ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
+import { LlmReplayBudgetLive } from "../../src/label/LlmReplayBudget.ts";
+import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
+import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { DashboardStateSchema } from "../../src/web/dashboardState.ts";
 import { DashboardRoutes } from "../../src/web/server.ts";
 
@@ -137,6 +138,9 @@ const serverLayer = (
           Layer.provide(
             Layer.mergeAll(
               Layer.succeed(SettingsConfig, serviceSettings),
+              LlmReplayBudgetLive.pipe(
+                Layer.provide(Layer.succeed(SettingsConfig, serviceSettings)),
+              ),
               LabelerTest(labels),
               PersonDetectorTest([]),
               LocalClassifierNoop,

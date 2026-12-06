@@ -10,9 +10,9 @@ import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import type { EvaluationRecord } from "../../src/core/evaluationRecord.ts";
 import { utcDayKey } from "../../src/core/utcDay.ts";
 import { EvaluationRatingsStoreLive } from "../../src/label/EvaluationRatingsStore.ts";
+import { EvaluationReplayNoop } from "../../src/label/EvaluationReplay.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
 import { makeLabelStore } from "../../src/label/LabelStore.ts";
-import { EvaluationReplayNoop } from "../../src/label/EvaluationReplay.ts";
 import { EvaluationRoutes } from "../../src/web/evaluationApi.ts";
 import { evaluationPageHtml } from "../../src/web/evaluationPage.ts";
 
@@ -203,6 +203,9 @@ describe("evaluation API", () => {
             expect(page.status).toBe(200);
             expect(page.text).toContain("<title>Evaluation</title>");
             expect(page.text).toContain("scoreboard");
+            expect(page.text).toContain("Replay live Flash-Lite prompt");
+            expect(page.text).toContain("Replay live Decision 1 questions");
+            expect(page.text).toContain("Replay draft questions");
           }),
         ),
       );

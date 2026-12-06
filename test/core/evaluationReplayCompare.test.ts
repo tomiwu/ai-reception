@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { EvaluationRating, EvaluationTruth } from "../../src/core/evaluationRating.ts";
 import type { EvaluationRecord } from "../../src/core/evaluationRecord.ts";
-import { buildReplayComparison } from "../../src/core/evaluationReplayCompare.ts";
 import type { ReplayFrameOutcome } from "../../src/core/evaluationReplay.ts";
+import { buildReplayComparison } from "../../src/core/evaluationReplayCompare.ts";
 
 const truth = (waitingGuest: boolean, staffPresent: boolean): EvaluationTruth => ({
   waitingGuest,
@@ -110,5 +110,32 @@ describe("buildReplayComparison", () => {
     expect(comparison.replay.metrics.missedWaitingGuests).toBe(1);
     expect(comparison.disagreements.map((row) => row.frameId).sort()).toEqual(["2", "3"]);
     expect(comparison.disagreements.some((row) => row.replayDiffersFromLive)).toBe(true);
+  });
+
+  it("scores live and replay on the same completed frames", () => {
+    const ratings = new Map<string, EvaluationRating>([
+      ["1", rating("1", truth(true, false))],
+      ["2", rating("2", truth(false, false))],
+    ]);
+    const records = new Map([
+      ["1", record("1", true, false)],
+      ["2", record("2", true, false)],
+    ]);
+    const replayOutcomes: ReadonlyArray<ReplayFrameOutcome> = [
+      flashReplay("1", true, false),
+      { frameId: "2", status: "error", evaluator: "flash_lite", reason: "timeout" },
+    ];
+
+    const comparison = buildReplayComparison({
+      evaluator: "flash_lite",
+      records,
+      ratings,
+      replayOutcomes,
+    });
+
+    expect(comparison.live.metrics.accuracy).toBe(1);
+    expect(comparison.replay.metrics.accuracy).toBe(1);
+    expect(comparison.live.metrics.ratedRows).toBe(1);
+    expect(comparison.disagreements).toHaveLength(0);
   });
 });
