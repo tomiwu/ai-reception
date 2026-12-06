@@ -5,6 +5,7 @@ import { runEntry } from "./entry.ts";
 import { makeDahuaSnapshotSource } from "./frames/dahua/DahuaSnapshotSource.ts";
 import { ImageOpsLive } from "./frames/ImageOps.ts";
 import { makeFaceBlur } from "./label/FaceBlur.ts";
+import { LiveOperatorSettingsTest } from "./config/LiveOperatorSettings.ts";
 import { GeminiLabelerLive } from "./label/gemini/GeminiLabeler.ts";
 import { LlmUsageLive } from "./label/LlmUsage.ts";
 import { makeOnnxYuNetFaceDetector } from "./label/OnnxYuNetFaceDetector.ts";
@@ -18,14 +19,16 @@ const probeLayer = Layer.mergeAll(
   makeDahuaSnapshotSource(),
   ImageOpsLive,
   NodeFileSystem.layer,
-  GeminiLabelerLive,
+  GeminiLabelerLive.pipe(Layer.provide(LiveOperatorSettingsTest)),
   makeFaceBlur().pipe(Layer.provide(Layer.mergeAll(ImageOpsLive, makeOnnxYuNetFaceDetector()))),
 ).pipe(Layer.provideMerge(LlmUsageLive));
 
 runEntry(
   runProbe({ outDir, label }).pipe(
-    Effect.tap((result) =>
-      result === undefined ? Effect.void : Console.log(JSON.stringify(result, null, 2)),
+    Effect.flatMap((result) =>
+      result === undefined
+        ? Effect.void
+        : Console.log(JSON.stringify(result, null, 2)).pipe(Effect.asVoid),
     ),
     Effect.provide(probeLayer),
   ),

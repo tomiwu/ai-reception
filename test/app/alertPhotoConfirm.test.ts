@@ -15,6 +15,8 @@ import {
 import { runReception } from "../../src/app/reception.ts";
 import { VisitNotifyGateLive } from "../../src/app/VisitNotifyGate.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import { LiveOperatorSettingsTest } from "../../src/config/LiveOperatorSettings.ts";
+import { Decision1LabelerTest } from "../../src/label/Decision1LabelerTest.ts";
 import type { Occupancy } from "../../src/core/visit.ts";
 import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
@@ -65,7 +67,15 @@ const confirmLayer = (script: ReadonlyArray<LabelScriptEntry>, extra: Partial<Se
   const labeler = LabelerTest(script);
   return AlertPhotoConfirmLive.pipe(
     Layer.provideMerge(
-      Layer.mergeAll(labeler, reception, FaceBlurNoop, PersonDetectorTest([]), ImageOpsLive),
+      Layer.mergeAll(
+        labeler,
+        reception,
+        FaceBlurNoop,
+        PersonDetectorTest([]),
+        ImageOpsLive,
+        LiveOperatorSettingsTest,
+        Decision1LabelerTest([]),
+      ),
     ),
     Layer.provide(config),
   );

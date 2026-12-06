@@ -1,6 +1,10 @@
 import { Effect, Layer, Option, Ref } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { SettingsConfig, usesLocalShadow } from "../config/Config.ts";
+import { LiveOperatorSettingsLive } from "../config/LiveOperatorSettings.ts";
+import { OperatorSettingsStoreLive } from "../config/OperatorSettingsStore.ts";
+import { DashboardLoginGuardLive } from "../web/settings/loginGuard.ts";
+import { DashboardSessionsLive } from "../web/settings/sessions.ts";
 import { makeDahuaSnapshotSource } from "../frames/dahua/DahuaSnapshotSource.ts";
 import { FrameStreamStatusLive } from "../frames/FrameStreamStatus.ts";
 import { ImageOpsLive } from "../frames/ImageOps.ts";
@@ -88,21 +92,35 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     makeOnnxPersonDetector(),
     faceBlurStack,
   );
+  const operatorSettingsLayer = LiveOperatorSettingsLive;
+  const labelLayersWithOperator = labelLayers.pipe(Layer.provideMerge(operatorSettingsLayer));
+  const decision1Stack = Decision1LabelerLive.pipe(
+    Layer.provide(Layer.mergeAll(faceBlurStack, operatorSettingsLayer)),
+  );
   const shadowEvaluationLayer = ShadowEvaluationLive.pipe(
     Layer.provide(
       Layer.mergeAll(
         EvaluationStoreLive,
-        Decision1LabelerLive.pipe(Layer.provide(faceBlurStack)),
-        labelLayers,
+        decision1Stack,
+        labelLayersWithOperator,
+        operatorSettingsLayer,
       ),
     ),
   );
-  const gatedLabelerLayer = GatedLabelerLive.pipe(
-    Layer.provide(Layer.mergeAll(labelLayers, shadowEvaluationLayer)),
+  const gatedLabelerLayerWithOperator = GatedLabelerLive.pipe(
+    Layer.provide(Layer.mergeAll(labelLayersWithOperator, shadowEvaluationLayer)),
     Layer.provideMerge(localClassifierLayer),
   );
+  const decision1ForConfirm = decision1Stack;
   const alertPhotoConfirmLayer = AlertPhotoConfirmLive.pipe(
-    Layer.provide(Layer.mergeAll(labelLayers, ImageOpsLive)),
+    Layer.provide(
+      Layer.mergeAll(
+        labelLayersWithOperator,
+        ImageOpsLive,
+        operatorSettingsLayer,
+        decision1ForConfirm,
+      ),
+    ),
   );
   return Layer.mergeAll(
     ImageOpsLive,
@@ -111,8 +129,11 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     LatestFrameLive,
     FrameStreamStatusLive,
     frameSourceLayer,
-    gatedLabelerLayer,
+    gatedLabelerLayerWithOperator,
     EvaluationStoreLive,
+    operatorSettingsLayer,
+    DashboardSessionsLive,
+    DashboardLoginGuardLive,
     reviewLayer,
     NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),
     UpdatesLive.pipe(Layer.provide(reviewLayer)),

@@ -49,7 +49,11 @@ import {
   ClientStateEventSchema,
   FeedbackBodySchema,
 } from "../../src/web/api/schemas.ts";
+import { LiveOperatorSettingsLive } from "../../src/config/LiveOperatorSettings.ts";
+import { OperatorSettingsStoreLive } from "../../src/config/OperatorSettingsStore.ts";
 import { AllRoutes } from "../../src/web/server.ts";
+import { DashboardLoginGuardLive } from "../../src/web/settings/loginGuard.ts";
+import { DashboardSessionsLive } from "../../src/web/settings/sessions.ts";
 
 const clientToken = "example-bar-api-token-24chars-min";
 const bearer = { Authorization: `Bearer ${clientToken}` };
@@ -145,6 +149,9 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
         logs.push(line);
       }),
     ]),
+    LiveOperatorSettingsLive,
+    DashboardSessionsLive,
+    DashboardLoginGuardLive,
   ).pipe(Layer.provideMerge(shared));
   return HttpRouter.serve(AllRoutes, { disableListenLog: true }).pipe(
     Layer.provideMerge(services),

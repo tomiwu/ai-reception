@@ -4,6 +4,12 @@ import type { NamedZoneShape } from "./zones.ts";
 
 // The evaluator that decides the alert. The other evaluators are recorded only.
 export const LIVE_EVALUATOR_ID = "flash_lite" as const;
+export const LIVE_EVALUATOR_DECISION1_ID = "decision1" as const;
+
+export const LiveEvaluatorIdSchema = Schema.Literals([
+  LIVE_EVALUATOR_ID,
+  LIVE_EVALUATOR_DECISION1_ID,
+] as const);
 
 // USD per one million input tokens (Decision 1 paid rate).
 export const DECISION1_INPUT_USD_PER_MILLION = 0.1;
@@ -33,7 +39,7 @@ export const EvaluationRecordSchema = Schema.Struct({
   frameId: Schema.String,
   at: Schema.Number,
   trigger: Schema.Literals(["alert_candidate", "periodic_sample"] as const),
-  liveEvaluator: Schema.Literal(LIVE_EVALUATOR_ID),
+  liveEvaluator: LiveEvaluatorIdSchema,
   yolox: evaluator({
     modelId: Schema.String,
     guestCount: Schema.Int,

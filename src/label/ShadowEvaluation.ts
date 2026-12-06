@@ -1,11 +1,14 @@
 import { Clock, Context, Effect, Layer, Result } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
+import { LiveOperatorSettings } from "../config/LiveOperatorSettings.ts";
 import {
   type EvaluationRecord,
   flashLiteCostEstimate,
+  LIVE_EVALUATOR_DECISION1_ID,
   LIVE_EVALUATOR_ID,
   yoloxEvaluation,
 } from "../core/evaluationRecord.ts";
+import { LIVE_ALERT_EVALUATOR_DECISION1 } from "../core/operatorSettings.ts";
 import type { PersonBox } from "../core/personFilter.ts";
 import { configuredZones } from "../core/zones.ts";
 import { Decision1Labeler, type Decision1Result } from "./gemini/Decision1Labeler.ts";
@@ -89,6 +92,7 @@ export const makeShadowEvaluation = () =>
     ShadowEvaluation,
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
+      const liveOperator = yield* LiveOperatorSettings;
       const store = yield* EvaluationStore;
       const decision1 = yield* Decision1Labeler;
       const llmUsage = yield* LlmUsage;
@@ -120,13 +124,18 @@ export const makeShadowEvaluation = () =>
           );
           const flashLite = flashLiteEvaluation(result, latencyMs, tokens);
           // Decision 1 does not delay the live result and its failure does not change it.
+          const operator = yield* liveOperator.snapshot();
+          const liveEvaluatorId =
+            operator.liveAlertEvaluator === LIVE_ALERT_EVALUATOR_DECISION1
+              ? LIVE_EVALUATOR_DECISION1_ID
+              : LIVE_EVALUATOR_ID;
           yield* decision1.evaluate(frame.frameJpeg, frame.boxes).pipe(
             Effect.flatMap((answer) =>
               store.append({
                 frameId: String(frame.at),
                 at: frame.at,
                 trigger: frame.periodicSample ? "periodic_sample" : "alert_candidate",
-                liveEvaluator: LIVE_EVALUATOR_ID,
+                liveEvaluator: liveEvaluatorId,
                 yolox,
                 flashLite,
                 decision1: decision1Evaluation(answer),

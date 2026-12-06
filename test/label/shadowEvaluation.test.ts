@@ -5,6 +5,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { Context, Effect, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import { LiveOperatorSettingsTest } from "../../src/config/LiveOperatorSettings.ts";
 import { type EvaluationRecord, LIVE_EVALUATOR_ID } from "../../src/core/evaluationRecord.ts";
 import { utcDayKey } from "../../src/core/utcDay.ts";
 import {
@@ -106,11 +107,21 @@ const testLayer = (dir: string, options: Options) => {
   const shared = Layer.mergeAll(
     settingsLayer,
     LlmUsageLive,
+    LiveOperatorSettingsTest,
     PersonDetectorTest(options.boxes ?? [[guestBox]]),
     options.decision1 ?? Decision1LabelerTest([decision1Ok]),
   );
   const shadow = ShadowEvaluationLive.pipe(
-    Layer.provide(EvaluationStoreLive.pipe(Layer.provide(settingsLayer))),
+    Layer.provide(
+      Layer.mergeAll(
+        EvaluationStoreLive.pipe(Layer.provide(settingsLayer)),
+        settingsLayer,
+        LiveOperatorSettingsTest,
+        LlmUsageLive,
+        PersonDetectorTest(options.boxes ?? [[guestBox]]),
+        options.decision1 ?? Decision1LabelerTest([decision1Ok]),
+      ),
+    ),
   );
   return makeGatedLabeler().pipe(
     Layer.provide(

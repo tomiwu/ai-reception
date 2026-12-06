@@ -144,6 +144,7 @@ export const dashboardPageHtml = `<!DOCTYPE html>
 <body>
   <main>
     <h1>Reception</h1>
+    <p class="meta"><a href="/settings">Alert settings</a></p>
     <p id="connection-status" class="hidden" aria-live="polite">Disconnected, retrying</p>
     <div class="grid-top">
       <div id="state-tile" class="tile-grey" aria-live="polite">

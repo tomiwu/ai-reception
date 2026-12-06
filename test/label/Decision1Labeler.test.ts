@@ -3,6 +3,7 @@ import { assert, describe, expect, it } from "@effect/vitest";
 import { Effect, Fiber, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
+import { LiveOperatorSettingsFromConfig } from "../../src/config/LiveOperatorSettings.ts";
 import { decision1CostUsd } from "../../src/core/decision1Cost.ts";
 import {
   DEFAULT_DECISION1_QUESTIONS,
@@ -53,29 +54,35 @@ type Options = {
   readonly fetchImpl?: Parameters<typeof makeDecision1Labeler>[0];
 };
 
-const withDecision1 = (baseUrl: string, options: Options = {}) =>
-  Effect.provide(
+const withDecision1 = (baseUrl: string, options: Options = {}) => {
+  const config = Layer.succeed(SettingsConfig, baseSettings(baseUrl, options.settings));
+  return Effect.provide(
     makeDecision1Labeler(options.fetchImpl).pipe(
       Layer.provide(
         Layer.mergeAll(
-          Layer.succeed(SettingsConfig, baseSettings(baseUrl, options.settings)),
+          config,
           options.faceBlur ?? FaceBlurNoop,
+          LiveOperatorSettingsFromConfig.pipe(Layer.provide(config)),
         ),
       ),
     ),
   );
+};
 
-const withEvaluateDecision1 = (options: Options = {}) =>
-  Effect.provide(
+const withEvaluateDecision1 = (options: Options = {}) => {
+  const config = Layer.succeed(SettingsConfig, evaluateSettings(options.settings));
+  return Effect.provide(
     makeDecision1Labeler(options.fetchImpl).pipe(
       Layer.provide(
         Layer.mergeAll(
-          Layer.succeed(SettingsConfig, evaluateSettings(options.settings)),
+          config,
           options.faceBlur ?? FaceBlurNoop,
+          LiveOperatorSettingsFromConfig.pipe(Layer.provide(config)),
         ),
       ),
     ),
   );
+};
 
 const withFake = <A, E, R>(use: (fake: FakeDecision1Server) => Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
