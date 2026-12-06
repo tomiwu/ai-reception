@@ -30,7 +30,7 @@
     "bar-app:build-win": "cargo build --release -p bar-app --target x86_64-pc-windows-gnu"
   },
   "dependencies": {
-    "@effect/platform-node": "4.1.7",
+    "@effect/platform-node": "4.2.0",
     "effect": "4.1.7",
     "onnxruntime-node": "1.31.1",
     "sharp": "0.35.6"
