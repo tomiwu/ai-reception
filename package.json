@@ -37,7 +37,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
-    "@effect/vitest": "4.1.7",
+    "@effect/vitest": "4.2.0",
     "@types/node": "24.19.4",
     "@vitest/coverage-v8": "5.1.2",
     "typescript": "7.0.2",
