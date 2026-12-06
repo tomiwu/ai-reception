@@ -49,8 +49,7 @@ import {
   ClientStateEventSchema,
   FeedbackBodySchema,
 } from "../../src/web/api/schemas.ts";
-import { LiveOperatorSettingsLive } from "../../src/config/LiveOperatorSettings.ts";
-import { OperatorSettingsStoreLive } from "../../src/config/OperatorSettingsStore.ts";
+import { LiveOperatorSettingsTest } from "../../src/config/LiveOperatorSettings.ts";
 import { AllRoutes } from "../../src/web/server.ts";
 import { DashboardLoginGuardLive } from "../../src/web/settings/loginGuard.ts";
 import { DashboardSessionsLive } from "../../src/web/settings/sessions.ts";
@@ -149,7 +148,7 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
         logs.push(line);
       }),
     ]),
-    LiveOperatorSettingsLive,
+    LiveOperatorSettingsTest,
     DashboardSessionsLive,
     DashboardLoginGuardLive,
   ).pipe(Layer.provideMerge(shared));

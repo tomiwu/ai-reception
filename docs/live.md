@@ -61,3 +61,12 @@ Filter with `jq`:
 ```bash
 tail -f /var/log/ai-reception/live.log | jq -c 'select(.message.event == "reception_change")'
 ```
+## Operator settings page
+
+1. Open `/settings` on the dashboard. It shows the live alert evaluator, the Flash-Lite prompt, the Decision 1 questions and the noul threshold.
+2. Writes need `AI_RECEPTION_DASHBOARD_ADMIN_PASSWORD`. When it is not set, the page is read-only and the write routes give 403.
+3. After a login, the server sets an `HttpOnly`, `SameSite=Lax` session cookie for 8 hours. A reload of the page keeps the editor open while that cookie is valid. A restart ends all sessions.
+4. After `AI_RECEPTION_DASHBOARD_LOGIN_MAX_FAILURES_PER_MINUTE` failed tries (default 5) in one minute, the server refuses all login tries, also the correct password.
+5. Each save writes a new immutable version in `<data dir>/operator-settings/versions/`. Then `live.json` points to it. The process uses the new version at once, with no restart.
+6. A rollback does not change old versions. It writes a new version with `kind: "rollback"` and `rollbackFrom: <old id>`, which is a copy of the old settings. Thus the version list is the audit trail.
+7. On the first start, the store writes the defaults as the first version. If `AI_RECEPTION_DECISION1_QUESTIONS_JSON` is set, it gives the first question list. After that, the store is the source of truth.

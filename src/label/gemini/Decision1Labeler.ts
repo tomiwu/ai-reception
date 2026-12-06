@@ -17,9 +17,8 @@ import { LiveOperatorSettings } from "../../config/LiveOperatorSettings.ts";
 import { decision1CostUsd } from "../../core/decision1Cost.ts";
 import {
   buildDecision1Request,
-  DEFAULT_DECISION1_QUESTIONS,
-  decision1QuestionListVersionId,
   type DecisionQuestion,
+  decision1QuestionListVersionId,
 } from "../../core/decision1Questions.ts";
 import {
   DECISION1_INPUT_USD_PER_MILLION,
@@ -201,11 +200,7 @@ export const makeDecision1Labeler = (fetchImpl: FetchLike = (url, init) => fetch
       const maxCallsPerDay = settings.decision1MaxCallsPerDay ?? 10_000;
       const resolution = settings.decision1ImageResolution ?? "medium";
       const readQuestions = () =>
-        liveOperator
-          .snapshot()
-          .pipe(
-            Effect.map((operator) => operator.decision1Questions ?? DEFAULT_DECISION1_QUESTIONS),
-          );
+        liveOperator.snapshot().pipe(Effect.map((operator) => operator.decision1Questions));
 
       const takeCall = (budget: CallBudget, now: number): [string | undefined, CallBudget] => {
         const callTimes = trimLlmCallTimes(budget.callTimes, now);

@@ -4,79 +4,60 @@ import { Clock, Context, Effect, Layer, Ref } from "effect";
 const SESSION_COOKIE = "ai_reception_dashboard_session";
 const SESSION_TTL_MS = 8 * 60 * 60 * 1_000;
 
+// In-memory sessions. A restart logs out all operators.
 export class DashboardSessions extends Context.Service<
   DashboardSessions,
   {
     readonly create: () => Effect.Effect<string>;
     readonly validate: (token: string | undefined) => Effect.Effect<boolean>;
-    readonly cookieName: () => string;
-    readonly sessionTtlMs: () => number;
   }
 >()("DashboardSessions") {}
 
 export const DashboardSessionsLive = Layer.effect(
   DashboardSessions,
   Effect.gen(function* () {
-    const sessionsRef = yield* Ref.make(new Map<string, number>());
-    const cookieName = () => SESSION_COOKIE;
-    const sessionTtlMs = () => SESSION_TTL_MS;
+    const sessionsRef = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+
+    // Each change also removes the expired sessions.
+    const update = (now: number, change: (sessions: Map<string, number>) => void) =>
+      Ref.update(sessionsRef, (sessions) => {
+        const next = new Map([...sessions].filter(([, expiresAt]) => expiresAt >= now));
+        change(next);
+        return next;
+      });
 
     const create = () =>
       Effect.gen(function* () {
         const token = randomBytes(32).toString("hex");
         const now = yield* Clock.currentTimeMillis;
-        yield* Ref.update(sessionsRef, (sessions) => {
-          const next = new Map(sessions);
-          next.set(token, now + SESSION_TTL_MS);
-          return next;
-        });
+        yield* update(now, (sessions) => sessions.set(token, now + SESSION_TTL_MS));
         return token;
       });
 
     const validate = (token: string | undefined) =>
       Effect.gen(function* () {
-        if (token === undefined || token.length === 0) {
+        if (token === undefined) {
           return false;
         }
         const now = yield* Clock.currentTimeMillis;
-        const sessions = yield* Ref.get(sessionsRef);
-        const expiresAt = sessions.get(token);
-        if (expiresAt === undefined || expiresAt < now) {
-          if (expiresAt !== undefined) {
-            yield* Ref.update(sessionsRef, (map) => {
-              const next = new Map(map);
-              next.delete(token);
-              return next;
-            });
-          }
-          return false;
-        }
-        return true;
+        const expiresAt = (yield* Ref.get(sessionsRef)).get(token);
+        return expiresAt !== undefined && expiresAt >= now;
       });
 
-    return { create, validate, cookieName, sessionTtlMs };
+    return { create, validate };
   }),
 );
 
-export const readSessionToken = (
-  cookieHeader: string | undefined,
-  name: string,
-): string | undefined => {
-  if (cookieHeader === undefined) {
-    return undefined;
-  }
-  for (const part of cookieHeader.split(";")) {
-    const trimmed = part.trim();
-    const eq = trimmed.indexOf("=");
-    if (eq <= 0) {
-      continue;
-    }
-    if (trimmed.slice(0, eq) === name) {
-      return trimmed.slice(eq + 1);
+export const readSessionToken = (cookieHeader: string | undefined): string | undefined => {
+  for (const part of cookieHeader?.split(";") ?? []) {
+    const [name, ...rest] = part.trim().split("=");
+    const value = rest.join("=");
+    if (name === SESSION_COOKIE && value.length > 0) {
+      return value;
     }
   }
   return undefined;
 };
 
-export const sessionSetCookie = (name: string, token: string, maxAgeSeconds: number): string =>
-  `${name}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAgeSeconds}`;
+export const sessionSetCookie = (token: string): string =>
+  `${SESSION_COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_TTL_MS / 1_000}`;

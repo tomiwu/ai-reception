@@ -2,7 +2,6 @@ import { Effect, Layer, Option, Ref } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { SettingsConfig, usesLocalShadow } from "../config/Config.ts";
 import { LiveOperatorSettingsLive } from "../config/LiveOperatorSettings.ts";
-import { OperatorSettingsStoreLive } from "../config/OperatorSettingsStore.ts";
 import { DashboardLoginGuardLive } from "../web/settings/loginGuard.ts";
 import { DashboardSessionsLive } from "../web/settings/sessions.ts";
 import { makeDahuaSnapshotSource } from "../frames/dahua/DahuaSnapshotSource.ts";
@@ -87,40 +86,22 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     Layer.provide(Layer.mergeAll(ImageOpsLive, makeOnnxYuNetFaceDetector())),
   );
   // One layer value for each shared model, so the model loads one time.
+  // All label layers read the one live operator settings value.
   const labelLayers = Layer.mergeAll(
     options.labelerLayer ?? GeminiLabelerLive,
     makeOnnxPersonDetector(),
     faceBlurStack,
-  );
-  const operatorSettingsLayer = LiveOperatorSettingsLive;
-  const labelLayersWithOperator = labelLayers.pipe(Layer.provideMerge(operatorSettingsLayer));
-  const decision1Stack = Decision1LabelerLive.pipe(
-    Layer.provide(Layer.mergeAll(faceBlurStack, operatorSettingsLayer)),
-  );
+  ).pipe(Layer.provideMerge(LiveOperatorSettingsLive));
+  const decision1Layer = Decision1LabelerLive.pipe(Layer.provide(labelLayers));
   const shadowEvaluationLayer = ShadowEvaluationLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        EvaluationStoreLive,
-        decision1Stack,
-        labelLayersWithOperator,
-        operatorSettingsLayer,
-      ),
-    ),
+    Layer.provide(Layer.mergeAll(EvaluationStoreLive, decision1Layer, labelLayers)),
   );
-  const gatedLabelerLayerWithOperator = GatedLabelerLive.pipe(
-    Layer.provide(Layer.mergeAll(labelLayersWithOperator, shadowEvaluationLayer)),
+  const gatedLabelerLayer = GatedLabelerLive.pipe(
+    Layer.provide(Layer.mergeAll(labelLayers, shadowEvaluationLayer)),
     Layer.provideMerge(localClassifierLayer),
   );
-  const decision1ForConfirm = decision1Stack;
   const alertPhotoConfirmLayer = AlertPhotoConfirmLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        labelLayersWithOperator,
-        ImageOpsLive,
-        operatorSettingsLayer,
-        decision1ForConfirm,
-      ),
-    ),
+    Layer.provide(Layer.mergeAll(labelLayers, ImageOpsLive, decision1Layer)),
   );
   return Layer.mergeAll(
     ImageOpsLive,
@@ -129,9 +110,9 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     LatestFrameLive,
     FrameStreamStatusLive,
     frameSourceLayer,
-    gatedLabelerLayerWithOperator,
+    gatedLabelerLayer,
     EvaluationStoreLive,
-    operatorSettingsLayer,
+    LiveOperatorSettingsLive,
     DashboardSessionsLive,
     DashboardLoginGuardLive,
     reviewLayer,

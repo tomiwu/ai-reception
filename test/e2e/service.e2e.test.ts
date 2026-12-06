@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import { Duration, Effect, Layer, Option, Redacted, Schedule, Schema, Stream } from "effect";
 import sharp from "sharp";
@@ -71,9 +74,15 @@ describe("service e2e", () => {
           AI_RECEPTION_FACE_BLUR: "off",
           AI_RECEPTION_MOTION_GATE: "on",
         });
+        // The operator settings store writes here, not to ./data.
+        const dataDir = yield* Effect.acquireRelease(
+          Effect.promise(() => mkdtemp(join(tmpdir(), "service-e2e-"))),
+          (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true })),
+        );
         // Short times in seconds keep the test fast with real time.
         const settings = {
           ...base,
+          dataDir,
           frameSeconds: 0.05,
           waitSeconds: 0.2,
           reminderSeconds: 0.4,

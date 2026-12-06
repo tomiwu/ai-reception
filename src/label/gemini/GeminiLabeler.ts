@@ -1,13 +1,11 @@
 import { Buffer } from "node:buffer";
 import { Cause, Clock, Duration, Effect, Layer, Redacted, Schedule, Schema } from "effect";
-import { flashLitePromptVersionId } from "../../core/operatorSettings.ts";
-import { GEMINI_INSTRUCTION, GEMINI_PROMPT_VERSION_ID } from "../../core/geminiPrompt.ts";
-import { LiveOperatorSettings } from "../../config/LiveOperatorSettings.ts";
 import {
   DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_THINKING_LEVEL,
   SettingsConfig,
 } from "../../config/Config.ts";
+import { LiveOperatorSettings } from "../../config/LiveOperatorSettings.ts";
 import type { Zone } from "../../core/zones.ts";
 import type { ZoneCrop } from "../../frames/ImageOps.ts";
 import {
@@ -225,9 +223,9 @@ export const makeGeminiLabeler = (fetchImpl: FetchLike = (url, init) => fetch(ur
         Effect.gen(function* () {
           const startedAt = yield* Clock.currentTimeMillis;
           const operator = yield* liveOperator.snapshot();
-          const instruction = operator.flashLitePrompt ?? GEMINI_INSTRUCTION;
-          const promptVersion = operator.flashLitePromptVersionId;
-          const body = JSON.stringify(buildRequestBody(crops, thinkingLevel, instruction));
+          const body = JSON.stringify(
+            buildRequestBody(crops, thinkingLevel, operator.flashLitePrompt),
+          );
           const response = yield* Effect.tryPromise({
             try: async (signal) => {
               const raw = await fetchImpl(endpoint.href, {
@@ -281,7 +279,13 @@ export const makeGeminiLabeler = (fetchImpl: FetchLike = (url, init) => fetch(ur
           const zonesJson = yield* decodeLlmZones(zonesRaw).pipe(
             Effect.mapError(() => new LabelerBadResponse({ reason: "Invalid zone JSON" })),
           );
-          const labels = yield* labelsFor(crops, zonesJson.zones, model, startedAt, promptVersion);
+          const labels = yield* labelsFor(
+            crops,
+            zonesJson.zones,
+            model,
+            startedAt,
+            operator.flashLitePromptVersionId,
+          );
           const finishedAt = yield* Clock.currentTimeMillis;
           const promptTokens = parsed.usageMetadata?.promptTokenCount ?? 0;
           const candidateTokens = parsed.usageMetadata?.candidatesTokenCount ?? 0;

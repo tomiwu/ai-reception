@@ -1,12 +1,15 @@
 import { Schema } from "effect";
-import { OperatorSettingsPayloadSchema } from "../../core/operatorSettings.ts";
+import {
+  OperatorSettingsVersionKindSchema,
+  OperatorSettingsWriteSchema,
+} from "../../core/operatorSettings.ts";
 
 export const DashboardLoginBodySchema = Schema.Struct({
   password: Schema.String,
 });
 
 export const DashboardSaveBodySchema = Schema.Struct({
-  settings: OperatorSettingsPayloadSchema,
+  settings: OperatorSettingsWriteSchema,
   note: Schema.optional(Schema.String),
 });
 
@@ -17,12 +20,13 @@ export const DashboardRollbackBodySchema = Schema.Struct({
 
 export const DashboardSettingsApiSchema = Schema.Struct({
   writable: Schema.Boolean,
+  authenticated: Schema.Boolean,
   live: Schema.Unknown,
   versions: Schema.Array(
     Schema.Struct({
       id: Schema.String,
       createdAt: Schema.Number,
-      kind: Schema.Literals(["save", "rollback"] as const),
+      kind: OperatorSettingsVersionKindSchema,
       note: Schema.optional(Schema.String),
       rollbackFrom: Schema.optional(Schema.String),
     }),

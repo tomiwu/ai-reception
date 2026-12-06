@@ -2,10 +2,13 @@ import { Clock, Context, Effect, Layer, Ref } from "effect";
 import { SettingsConfig } from "../../config/Config.ts";
 import { emptyRateLimitState, tryTake } from "../../core/rateLimit.ts";
 
+// Counts failed login tries in a sliding one-minute window.
+// When the limit is reached, all tries are refused, also with the correct password.
 export class DashboardLoginGuard extends Context.Service<
   DashboardLoginGuard,
   {
-    readonly recordFailure: () => Effect.Effect<boolean>;
+    readonly isLocked: () => Effect.Effect<boolean>;
+    readonly recordFailure: () => Effect.Effect<void>;
     readonly onSuccess: () => Effect.Effect<void>;
   }
 >()("DashboardLoginGuard") {}
@@ -17,16 +20,20 @@ export const DashboardLoginGuardLive = Layer.effect(
     const maxPerMinute = settings.dashboardLoginMaxFailuresPerMinute ?? 5;
     const stateRef = yield* Ref.make(emptyRateLimitState());
 
-    const recordFailure = () =>
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const take = tryTake(yield* Ref.get(stateRef), now, maxPerMinute);
-        yield* Ref.set(stateRef, take.state);
-        return take.allowed;
-      });
-
-    const onSuccess = () => Ref.set(stateRef, emptyRateLimitState());
-
-    return { recordFailure, onSuccess };
+    return {
+      isLocked: () =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis;
+          const state = yield* Ref.get(stateRef);
+          return !tryTake(state, now, maxPerMinute).allowed;
+        }),
+      // Ref.update applies each failure in full, so parallel tries are not lost.
+      recordFailure: () =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis;
+          yield* Ref.update(stateRef, (state) => tryTake(state, now, maxPerMinute).state);
+        }),
+      onSuccess: () => Ref.set(stateRef, emptyRateLimitState()),
+    };
   }),
 );

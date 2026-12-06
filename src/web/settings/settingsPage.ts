@@ -99,8 +99,13 @@ export const settingsPageHtml = `<!DOCTYPE html>
         const tr = document.createElement("tr");
         const time = new Date(v.createdAt).toISOString();
         const note = v.note || (v.rollbackFrom ? "rollback from " + v.rollbackFrom : "");
-        tr.innerHTML = "<td>" + time + "</td><td>" + v.id + "</td><td>" + v.kind + "</td><td>" + note + "</td><td></td>";
-        const cell = tr.lastElementChild;
+        // The note is operator text. Put it in a text node so the browser does not parse it.
+        for (const text of [time, v.id, v.kind, note]) {
+          const td = document.createElement("td");
+          td.textContent = text;
+          tr.appendChild(td);
+        }
+        const cell = tr.appendChild(document.createElement("td"));
         if (writable && loggedIn && v.id !== liveId) {
           const btn = document.createElement("button");
           btn.type = "button";
@@ -122,16 +127,21 @@ export const settingsPageHtml = `<!DOCTYPE html>
       decision1Questions: JSON.parse(byId("questions-json").value),
     });
 
-    const refresh = () => fetch("/api/operator-settings").then((r) => r.json()).then((data) => {
-      writable = data.writable === true;
-      byId("writable-hint").textContent = writable
-        ? (loggedIn ? "Writes are enabled." : "Read-only until you log in.")
-        : "Read-only: set AI_RECEPTION_DASHBOARD_ADMIN_PASSWORD on the server to enable writes.";
-      byId("login-panel").hidden = !writable || loggedIn;
-      setEditable(writable && loggedIn);
-      loadPayload(data.live);
-      renderVersions(data.versions || [], data.live?.liveVersionId);
-    });
+    const refresh = () =>
+      fetch("/api/operator-settings")
+        .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
+        .then((data) => {
+          writable = data.writable === true;
+          loggedIn = data.authenticated === true;
+          byId("writable-hint").textContent = writable
+            ? (loggedIn ? "Writes are enabled." : "Read-only until you log in.")
+            : "Read-only: set AI_RECEPTION_DASHBOARD_ADMIN_PASSWORD on the server to enable writes.";
+          byId("login-panel").hidden = !writable || loggedIn;
+          setEditable(writable && loggedIn);
+          loadPayload(data.live);
+          renderVersions(data.versions || [], data.live?.liveVersionId);
+        })
+        .catch(() => setStatus("Could not load settings."));
 
     const rollback = (versionId) => {
       setStatus("Rolling back…");
@@ -144,7 +154,7 @@ export const settingsPageHtml = `<!DOCTYPE html>
         if (!r.ok) { setStatus("Rollback failed (" + r.status + ")"); return; }
         setStatus("Rollback saved.");
         refresh();
-      });
+      }).catch(() => setStatus("Rollback failed."));
     };
 
     byId("login-btn").addEventListener("click", () => {
@@ -156,11 +166,10 @@ export const settingsPageHtml = `<!DOCTYPE html>
         body: JSON.stringify({ password: byId("login-password").value }),
       }).then((r) => {
         if (r.status === 429) { setStatus("Too many failed tries. Wait one minute."); return; }
-        if (!r.ok) { setStatus("Login failed."); loggedIn = false; refresh(); return; }
-        loggedIn = true;
+        if (!r.ok) { setStatus("Login failed."); return refresh(); }
         setStatus("Logged in.");
-        refresh();
-      });
+        return refresh();
+      }).catch(() => setStatus("Login failed."));
     });
 
     byId("save-btn").addEventListener("click", () => {
@@ -174,12 +183,12 @@ export const settingsPageHtml = `<!DOCTYPE html>
         credentials: "same-origin",
         body: JSON.stringify({ settings, note: byId("save-note").value || undefined }),
       }).then((r) => {
-        if (r.status === 401) { loggedIn = false; setStatus("Session expired. Log in again."); refresh(); return; }
+        if (r.status === 401) { setStatus("Session expired. Log in again."); refresh(); return; }
         if (r.status === 403) { setStatus("Writes disabled."); return; }
         if (!r.ok) { setStatus("Save failed (" + r.status + ")"); return; }
         setStatus("Saved.");
         refresh();
-      });
+      }).catch(() => setStatus("Save failed."));
     });
 
     refresh();

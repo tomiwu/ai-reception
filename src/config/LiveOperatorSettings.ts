@@ -1,7 +1,7 @@
-import { Context, Data, Effect, Layer, Ref } from "effect";
+import { Context, Data, Effect, Layer, Ref, Semaphore } from "effect";
+import { promptVersionId } from "../core/geminiPrompt.ts";
 import {
   defaultOperatorSettingsPayload,
-  flashLitePromptVersionId,
   type OperatorSettingsPayload,
   type OperatorSettingsVersion,
 } from "../core/operatorSettings.ts";
@@ -10,6 +10,7 @@ import {
   OperatorSettingsStore,
   OperatorSettingsStoreError,
   OperatorSettingsStoreLive,
+  type SaveVersionInput,
 } from "./OperatorSettingsStore.ts";
 
 export class LiveOperatorSettingsReloadError extends Data.TaggedError(
@@ -23,6 +24,11 @@ export type OperatorSettingsView = OperatorSettingsPayload & {
   readonly liveVersionId: string;
 };
 
+type Note = { readonly note?: string | undefined };
+
+// The running process reads settings from `snapshot`. A save or rollback changes it at once.
+// A failed write or reload keeps the previous snapshot.
+// Saves and reloads run one at a time, so the snapshot stays on the live pointer.
 export class LiveOperatorSettings extends Context.Service<
   LiveOperatorSettings,
   {
@@ -31,114 +37,107 @@ export class LiveOperatorSettings extends Context.Service<
       ReadonlyArray<OperatorSettingsVersion>,
       OperatorSettingsStoreError
     >;
-    readonly applySave: (input: {
-      readonly settings: OperatorSettingsPayload;
-      readonly note?: string;
-    }) => Effect.Effect<OperatorSettingsVersion, OperatorSettingsStoreError>;
-    readonly applyRollback: (input: {
-      readonly versionId: string;
-      readonly note?: string;
-    }) => Effect.Effect<OperatorSettingsVersion, OperatorSettingsStoreError>;
+    readonly applySave: (
+      input: { readonly settings: OperatorSettingsPayload } & Note,
+    ) => Effect.Effect<OperatorSettingsVersion, OperatorSettingsStoreError>;
+    // Rollback writes a new version (kind "rollback") with a copy of the old settings.
+    readonly applyRollback: (
+      input: { readonly versionId: string } & Note,
+    ) => Effect.Effect<OperatorSettingsVersion, OperatorSettingsStoreError>;
     readonly reloadFromStore: () => Effect.Effect<void, LiveOperatorSettingsReloadError>;
   }
 >()("LiveOperatorSettings") {}
 
 const toView = (version: OperatorSettingsVersion): OperatorSettingsView => ({
   ...version.settings,
-  flashLitePromptVersionId: flashLitePromptVersionId(version.settings.flashLitePrompt ?? ""),
+  flashLitePromptVersionId: promptVersionId(version.settings.flashLitePrompt),
   liveVersionId: version.id,
 });
 
-export const makeLiveOperatorSettings = (
+const makeLiveOperatorSettings = (
   store: OperatorSettingsStore["Service"],
-  ref: Ref.Ref<OperatorSettingsView>,
-) => {
-  const reloadFromStore = () =>
-    store.loadLive().pipe(
-      Effect.flatMap((version) => Ref.set(ref, toView(version))),
-      Effect.mapError((error) => new LiveOperatorSettingsReloadError({ reason: error.reason })),
-    );
+  initial: OperatorSettingsVersion,
+) =>
+  Effect.gen(function* () {
+    const ref = yield* Ref.make(toView(initial));
+    const lock = yield* Semaphore.make(1);
 
-  const snapshot = () => Ref.get(ref);
+    const commit = (input: SaveVersionInput) =>
+      lock.withPermits(1)(
+        store.saveNewVersion(input).pipe(Effect.tap((version) => Ref.set(ref, toView(version)))),
+      );
 
-  const listVersions = () => store.listVersions();
-
-  const applySave = (input: { settings: OperatorSettingsPayload; note?: string }) =>
-    Effect.gen(function* () {
-      const version = yield* store.saveNewVersion({
-        settings: input.settings,
-        kind: "save",
-        ...(input.note === undefined ? {} : { note: input.note }),
-      });
-      const view = toView(version);
-      yield* Ref.set(ref, view);
-      return version;
-    });
-
-  const applyRollback = (input: { versionId: string; note?: string }) =>
-    Effect.gen(function* () {
-      const versions = yield* store.listVersions();
-      const target = versions.find((version) => version.id === input.versionId);
-      if (target === undefined) {
-        return yield* Effect.fail(new OperatorSettingsStoreError({ reason: "version_not_found" }));
-      }
-      const version = yield* store.saveNewVersion({
-        settings: target.settings,
-        kind: "rollback",
-        rollbackFrom: input.versionId,
-        ...(input.note === undefined ? {} : { note: input.note }),
-      });
-      yield* Ref.set(ref, toView(version));
-      return version;
-    });
-
-  return { snapshot, listVersions, applySave, applyRollback, reloadFromStore };
-};
+    return {
+      snapshot: () => Ref.get(ref),
+      listVersions: () => store.listVersions(),
+      applySave: (input: { readonly settings: OperatorSettingsPayload } & Note) =>
+        commit({ ...input, kind: "save" }),
+      applyRollback: (input: { readonly versionId: string } & Note) =>
+        store.listVersions().pipe(
+          Effect.flatMap((versions) => {
+            const target = versions.find((version) => version.id === input.versionId);
+            return target === undefined
+              ? Effect.fail(new OperatorSettingsStoreError({ reason: "version_not_found" }))
+              : commit({
+                  settings: target.settings,
+                  kind: "rollback",
+                  rollbackFrom: target.id,
+                  note: input.note,
+                });
+          }),
+        ),
+      reloadFromStore: () =>
+        lock.withPermits(1)(
+          store.loadLive().pipe(
+            Effect.flatMap((version) => Ref.set(ref, toView(version))),
+            Effect.mapError(
+              (error) => new LiveOperatorSettingsReloadError({ reason: error.reason }),
+            ),
+          ),
+        ),
+    };
+  });
 
 export const LiveOperatorSettingsLive = Layer.effect(
   LiveOperatorSettings,
   Effect.gen(function* () {
     const store = yield* OperatorSettingsStore;
-    const initial = yield* store.loadLive();
-    const ref = yield* Ref.make(toView(initial));
-    return makeLiveOperatorSettings(store, ref);
+    return yield* makeLiveOperatorSettings(store, yield* store.loadLive());
   }),
 ).pipe(Layer.provide(OperatorSettingsStoreLive));
 
-const memoryLiveOperatorSettings = (settings: OperatorSettingsPayload) =>
-  Effect.gen(function* () {
-    const initial = {
-      id: "test000000",
-      createdAt: 0,
-      kind: "save" as const,
-      settings,
-    };
-    const ref = yield* Ref.make(toView(initial));
-    const store: OperatorSettingsStore["Service"] = {
-      loadLive: () => Effect.succeed(initial),
-      listVersions: () => Effect.succeed([initial]),
-      saveNewVersion: () => Effect.die("not_implemented"),
-    };
-    return makeLiveOperatorSettings(store, ref);
-  });
+// In-memory settings for unit tests that do not use the file store. Writes are not supported.
+export const liveOperatorSettingsTest = (settings: OperatorSettingsPayload) => {
+  const initial: OperatorSettingsVersion = {
+    id: "test000000",
+    createdAt: 0,
+    kind: "save",
+    settings,
+  };
+  return Layer.effect(
+    LiveOperatorSettings,
+    makeLiveOperatorSettings(
+      {
+        loadLive: () => Effect.succeed(initial),
+        listVersions: () => Effect.succeed([initial]),
+        saveNewVersion: () => Effect.die("not_implemented"),
+      },
+      initial,
+    ),
+  );
+};
 
-// Fixed operator settings for unit tests that do not use the file store.
-export const LiveOperatorSettingsTest = Layer.effect(
-  LiveOperatorSettings,
-  memoryLiveOperatorSettings(defaultOperatorSettingsPayload()),
-);
+export const LiveOperatorSettingsTest = liveOperatorSettingsTest(defaultOperatorSettingsPayload());
 
 // Uses `AI_RECEPTION_DECISION1_QUESTIONS_JSON` from the test settings layer when set.
-export const LiveOperatorSettingsFromConfig = Layer.effect(
-  LiveOperatorSettings,
+export const LiveOperatorSettingsFromConfig = Layer.unwrap(
   Effect.gen(function* () {
     const env = yield* SettingsConfig;
-    const settings = {
+    return liveOperatorSettingsTest({
       ...defaultOperatorSettingsPayload(),
       ...(env.decision1Questions === undefined
         ? {}
         : { decision1Questions: env.decision1Questions }),
-    };
-    return yield* memoryLiveOperatorSettings(settings);
+    });
   }),
 );
