@@ -79,7 +79,7 @@ export const hasEvaluatorDisagreement = (record: EvaluationRecord): boolean => {
   );
 };
 
-const tripletMatchesTruth = (
+export const tripletMatchesTruth = (
   triplet: EvaluatorTriplet,
   truth: EvaluationTruth,
 ): boolean | undefined => {

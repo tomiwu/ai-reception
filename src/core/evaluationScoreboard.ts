@@ -2,8 +2,9 @@ import type { EvaluationRating, EvaluationTruth } from "./evaluationRating.ts";
 import type { EvaluationRecord } from "./evaluationRecord.ts";
 import {
   decision1Triplet,
-  flashLiteTriplet,
   type EvaluatorTriplet,
+  flashLiteTriplet,
+  tripletMatchesTruth,
   yoloxTriplet,
 } from "./evaluationView.ts";
 
@@ -40,111 +41,54 @@ export type EvaluationScoreboard = {
   readonly windows: ReadonlyArray<ScoreboardWindow>;
 };
 
-export type EvaluatorId = "yolox" | "flash_lite" | "decision1";
+type EvaluatorEntry =
+  | EvaluationRecord["yolox"]
+  | EvaluationRecord["flashLite"]
+  | EvaluationRecord["decision1"];
 
-const windowStart = (window: ScoreboardWindowId, now: number): number | undefined => {
-  if (window === "day") {
-    return now - DAY_MS;
-  }
-  if (window === "week") {
-    return now - 7 * DAY_MS;
-  }
-  return undefined;
+type Evaluator = {
+  readonly id: string;
+  readonly label: string;
+  readonly versionKind: string;
+  readonly versionLabel: string;
+  readonly entry: (record: EvaluationRecord) => EvaluatorEntry;
+  readonly triplet: (record: EvaluationRecord) => EvaluatorTriplet;
+  readonly version: (record: EvaluationRecord) => string | undefined;
 };
 
-export const filterRatedRowsInWindow = (
-  rows: ReadonlyArray<EvaluationRecord>,
-  ratings: ReadonlyMap<string, EvaluationRating>,
-  window: ScoreboardWindowId,
-  now: number,
-): ReadonlyArray<EvaluationRecord> => {
-  const from = windowStart(window, now);
-  return rows.filter((row) => {
-    if (ratings.get(row.frameId) === undefined) {
-      return false;
-    }
-    if (from !== undefined && row.at < from) {
-      return false;
-    }
-    return row.at <= now;
-  });
-};
+const EVALUATORS: ReadonlyArray<Evaluator> = [
+  {
+    id: "yolox",
+    label: "YOLOX",
+    versionKind: "model",
+    versionLabel: "Model",
+    entry: (record) => record.yolox,
+    triplet: (record) => yoloxTriplet(record.yolox),
+    version: (record) => (record.yolox.status === "ok" ? record.yolox.modelId : undefined),
+  },
+  {
+    id: "flash_lite",
+    label: "Flash-Lite",
+    versionKind: "prompt",
+    versionLabel: "Prompt",
+    entry: (record) => record.flashLite,
+    triplet: (record) => flashLiteTriplet(record.flashLite),
+    version: (record) =>
+      record.flashLite.status === "ok" ? record.flashLite.promptVersionId : undefined,
+  },
+  {
+    id: "decision1",
+    label: "Decision 1",
+    versionKind: "questions",
+    versionLabel: "Questions",
+    entry: (record) => record.decision1,
+    triplet: (record) => decision1Triplet(record.decision1),
+    version: (record) =>
+      record.decision1.status === "ok" ? record.decision1.questionListVersionId : undefined,
+  },
+];
 
-const percentile = (values: ReadonlyArray<number>, p: number): number | null => {
-  if (values.length === 0) {
-    return null;
-  }
-  const sorted = [...values].sort((left, right) => left - right);
-  const index = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
-  return sorted[index] ?? null;
-};
-
-const tripletMatchesTruth = (
-  triplet: EvaluatorTriplet,
-  truth: EvaluationTruth,
-): boolean | undefined => {
-  if (triplet.waitingGuest === undefined || triplet.staffPresent === undefined) {
-    return undefined;
-  }
-  return triplet.waitingGuest === truth.waitingGuest && triplet.staffPresent === truth.staffPresent;
-};
-
-const wouldAlert = (triplet: EvaluatorTriplet): boolean | undefined => {
-  if (triplet.waitingGuest === undefined || triplet.staffPresent === undefined) {
-    return undefined;
-  }
-  return triplet.waitingGuest && !triplet.staffPresent;
-};
-
-const humanWouldAlert = (truth: EvaluationTruth): boolean =>
-  truth.waitingGuest && !truth.staffPresent;
-
-const tripletFor = (record: EvaluationRecord, evaluator: EvaluatorId): EvaluatorTriplet => {
-  if (evaluator === "yolox") {
-    return yoloxTriplet(record.yolox);
-  }
-  if (evaluator === "flash_lite") {
-    return flashLiteTriplet(record.flashLite);
-  }
-  return decision1Triplet(record.decision1);
-};
-
-const latencyAndCost = (
-  record: EvaluationRecord,
-  evaluator: EvaluatorId,
-): { readonly latencyMs?: number; readonly costUsd?: number } => {
-  const entry =
-    evaluator === "yolox"
-      ? record.yolox
-      : evaluator === "flash_lite"
-        ? record.flashLite
-        : record.decision1;
-  if (entry.status !== "ok") {
-    return {};
-  }
-  return { latencyMs: entry.latencyMs, costUsd: entry.costUsdEstimate };
-};
-
-const windowDays = (
-  window: ScoreboardWindowId,
-  rows: ReadonlyArray<EvaluationRecord>,
-  _now: number,
-): number => {
-  if (window === "day") {
-    return 1;
-  }
-  if (window === "week") {
-    return 7;
-  }
-  if (rows.length === 0) {
-    return 1;
-  }
-  const minAt = Math.min(...rows.map((row) => row.at));
-  const maxAt = Math.max(...rows.map((row) => row.at));
-  return Math.max(1, (maxAt - minAt) / DAY_MS + 1);
-};
-
-const emptyMetrics = (): ScoreboardMetrics => ({
+const EMPTY_METRICS: ScoreboardMetrics = {
   empty: true,
   ratedRows: 0,
   accuracy: null,
@@ -154,115 +98,108 @@ const emptyMetrics = (): ScoreboardMetrics => ({
   latencyP95Ms: null,
   callsPerDay: null,
   costPerDayUsd: null,
-});
+};
 
-export const scoreboardMetricsForEvaluator = (
+// Same rule as the live confirmer: a waiting guest and no staff.
+const wouldAlert = (triplet: EvaluatorTriplet | EvaluationTruth): boolean =>
+  triplet.waitingGuest === true && triplet.staffPresent === false;
+
+const percentile = (sorted: ReadonlyArray<number>, p: number): number | null =>
+  sorted[Math.ceil((p / 100) * sorted.length) - 1] ?? null;
+
+const windowStart = (window: ScoreboardWindowId, now: number): number =>
+  window === "day" ? now - DAY_MS : window === "week" ? now - 7 * DAY_MS : -Infinity;
+
+// The "all" window divides by the time span of its rows, with a minimum of one day.
+const windowDays = (window: ScoreboardWindowId, rows: ReadonlyArray<EvaluationRecord>): number => {
+  if (window === "day") {
+    return 1;
+  }
+  if (window === "week") {
+    return 7;
+  }
+  const times = rows.map((row) => row.at);
+  return Math.max(1, (Math.max(...times) - Math.min(...times)) / DAY_MS + 1);
+};
+
+const metricsFor = (
   rows: ReadonlyArray<EvaluationRecord>,
   ratings: ReadonlyMap<string, EvaluationRating>,
-  evaluator: EvaluatorId,
-  now: number,
+  evaluator: Evaluator,
   window: ScoreboardWindowId,
 ): ScoreboardMetrics => {
-  if (rows.length === 0) {
-    return emptyMetrics();
-  }
   let correct = 0;
   let scorable = 0;
   let missedWaitingGuests = 0;
   let falseAlerts = 0;
-  const latencies: number[] = [];
   let totalCost = 0;
-  let calls = 0;
+  const latencies: number[] = [];
 
   for (const row of rows) {
     const truth = ratings.get(row.frameId)?.truth;
     if (truth === undefined) {
       continue;
     }
-    const triplet = tripletFor(row, evaluator);
+    const triplet = evaluator.triplet(row);
     const matches = tripletMatchesTruth(triplet, truth);
     if (matches !== undefined) {
       scorable += 1;
-      if (matches) {
-        correct += 1;
-      }
+      correct += matches ? 1 : 0;
     }
     if (truth.waitingGuest && triplet.waitingGuest === false) {
       missedWaitingGuests += 1;
     }
-    const alert = wouldAlert(triplet);
-    if (alert === true && !humanWouldAlert(truth)) {
+    if (wouldAlert(triplet) && !wouldAlert(truth)) {
       falseAlerts += 1;
     }
-    const timing = latencyAndCost(row, evaluator);
-    if (timing.latencyMs !== undefined) {
-      latencies.push(timing.latencyMs);
-      calls += 1;
-      totalCost += timing.costUsd ?? 0;
+    const entry = evaluator.entry(row);
+    if (entry.status === "ok") {
+      latencies.push(entry.latencyMs);
+      totalCost += entry.costUsdEstimate;
     }
   }
 
   if (scorable === 0) {
-    return emptyMetrics();
+    return EMPTY_METRICS;
   }
-
-  const days = windowDays(window, rows, now);
+  const sorted = latencies.sort((left, right) => left - right);
+  const days = windowDays(window, rows);
   return {
     empty: false,
     ratedRows: rows.length,
     accuracy: correct / scorable,
     missedWaitingGuests,
     falseAlerts,
-    latencyP50Ms: percentile(latencies, 50),
-    latencyP95Ms: percentile(latencies, 95),
-    callsPerDay: calls / days,
+    latencyP50Ms: percentile(sorted, 50),
+    latencyP95Ms: percentile(sorted, 95),
+    callsPerDay: latencies.length / days,
     costPerDayUsd: totalCost / days,
   };
 };
 
-const evaluatorGroups: ReadonlyArray<{ readonly id: EvaluatorId; readonly label: string }> = [
-  { id: "yolox", label: "YOLOX" },
-  { id: "flash_lite", label: "Flash-Lite" },
-  { id: "decision1", label: "Decision 1" },
-];
-
-const versionKeyForRow = (record: EvaluationRecord, evaluator: EvaluatorId): string | undefined => {
-  if (evaluator === "yolox" && record.yolox.status === "ok") {
-    return `model:${record.yolox.modelId}`;
-  }
-  if (evaluator === "flash_lite" && record.flashLite.status === "ok") {
-    return `prompt:${record.flashLite.promptVersionId}`;
-  }
-  if (evaluator === "decision1" && record.decision1.status === "ok") {
-    return `questions:${record.decision1.questionListVersionId}`;
-  }
-  return undefined;
-};
-
-const versionLabel = (key: string): string => {
-  const [kind, value] = key.split(":", 2);
-  if (kind === "model") {
-    return `Model ${value ?? key}`;
-  }
-  if (kind === "prompt") {
-    return `Prompt ${value ?? key}`;
-  }
-  if (kind === "questions") {
-    return `Questions ${value ?? key}`;
-  }
-  return key;
-};
-
-const metricsForVersion = (
+const versionGroups = (
   rows: ReadonlyArray<EvaluationRecord>,
   ratings: ReadonlyMap<string, EvaluationRating>,
-  versionKey: string,
-  evaluator: EvaluatorId,
-  now: number,
+  evaluator: Evaluator,
   window: ScoreboardWindowId,
-): ScoreboardMetrics => {
-  const versionRows = rows.filter((row) => versionKeyForRow(row, evaluator) === versionKey);
-  return scoreboardMetricsForEvaluator(versionRows, ratings, evaluator, now, window);
+): ReadonlyArray<ScoreboardGroup> => {
+  const versions = new Set<string>();
+  for (const row of rows) {
+    const version = evaluator.version(row);
+    if (version !== undefined) {
+      versions.add(version);
+    }
+  }
+  return [...versions].map((version) => ({
+    id: `${evaluator.versionKind}:${version}`,
+    label: `${evaluator.versionLabel} ${version}`,
+    metrics: metricsFor(
+      rows.filter((row) => evaluator.version(row) === version),
+      ratings,
+      evaluator,
+      window,
+    ),
+  }));
 };
 
 const buildWindow = (
@@ -271,41 +208,26 @@ const buildWindow = (
   window: ScoreboardWindowId,
   now: number,
 ): ScoreboardWindow => {
-  const windowRows = filterRatedRowsInWindow(rows, ratings, window, now);
-  const byEvaluator = evaluatorGroups.map((group) => ({
-    id: group.id,
-    label: group.label,
-    metrics: scoreboardMetricsForEvaluator(windowRows, ratings, group.id, now, window),
-  }));
-  const versionKeys = new Set<string>();
-  for (const row of windowRows) {
-    for (const group of evaluatorGroups) {
-      const key = versionKeyForRow(row, group.id);
-      if (key !== undefined) {
-        versionKeys.add(key);
-      }
-    }
-  }
-  const byVersion = [...versionKeys].sort().map((key) => {
-    const evaluator: EvaluatorId = key.startsWith("prompt:")
-      ? "flash_lite"
-      : key.startsWith("questions:")
-        ? "decision1"
-        : "yolox";
-    return {
-      id: key,
-      label: versionLabel(key),
-      metrics: metricsForVersion(windowRows, ratings, key, evaluator, now, window),
-    };
-  });
+  const from = windowStart(window, now);
+  const windowRows = rows.filter(
+    (row) => ratings.has(row.frameId) && row.at >= from && row.at <= now,
+  );
   return {
     window,
     empty: windowRows.length === 0,
-    byEvaluator,
-    byVersion,
+    byEvaluator: EVALUATORS.map((evaluator) => ({
+      id: evaluator.id,
+      label: evaluator.label,
+      metrics: metricsFor(windowRows, ratings, evaluator, window),
+    })),
+    byVersion: EVALUATORS.flatMap((evaluator) =>
+      versionGroups(windowRows, ratings, evaluator, window),
+    ).sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0)),
   };
 };
 
+// Scores each evaluator, and each model, prompt or question version, against human truth.
+// Only rows with a human rating count. A group with no scorable row is empty, with no score.
 export const buildEvaluationScoreboard = (
   rows: ReadonlyArray<EvaluationRecord>,
   ratings: ReadonlyMap<string, EvaluationRating>,

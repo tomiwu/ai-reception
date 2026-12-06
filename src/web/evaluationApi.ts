@@ -1,9 +1,9 @@
 import { Clock, Effect, Layer, Option, Schema } from "effect";
-import { buildEvaluationScoreboard } from "../core/evaluationScoreboard.ts";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SettingsConfig } from "../config/Config.ts";
 import { EvaluationTruthSchema } from "../core/evaluationRating.ts";
 import type { EvaluationRecord } from "../core/evaluationRecord.ts";
+import { buildEvaluationScoreboard } from "../core/evaluationScoreboard.ts";
 import {
   applyEvaluationFilters,
   buildEvaluatorMarks,

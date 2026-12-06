@@ -67,59 +67,60 @@ export const evaluationPageHtml = `<!DOCTYPE html>
 
     const windowTitle = (id) => id === "day" ? "Last 24 hours" : id === "week" ? "Last 7 days" : "All rated rows";
 
-    const fmtPct = (value) => value === null || value === undefined ? "—" : (value * 100).toFixed(1) + "%";
+    const fmtNum = (value, digits, unit) => value === null ? "—" : value.toFixed(digits) + unit;
 
-    const fmtNum = (value, digits) => value === null || value === undefined ? "—" : Number(value).toFixed(digits);
+    const el = (tag, text, className) => {
+      const node = document.createElement(tag);
+      if (text !== undefined) node.textContent = text;
+      if (className !== undefined) node.className = className;
+      return node;
+    };
+
+    const emptyState = (text) => el("p", text, "empty-state");
+
+    const METRIC_HEADERS = ["Group", "Rated rows", "Accuracy", "Missed waiting guests", "False alerts",
+      "Latency p50", "Latency p95", "Calls / day", "Cost / day (USD)"];
+
+    const metricCells = (m) => [String(m.ratedRows), fmtNum(m.accuracy === null ? null : m.accuracy * 100, 1, "%"),
+      String(m.missedWaitingGuests), String(m.falseAlerts), fmtNum(m.latencyP50Ms, 0, " ms"),
+      fmtNum(m.latencyP95Ms, 0, " ms"), fmtNum(m.callsPerDay, 2, ""), fmtNum(m.costPerDayUsd, 4, "")];
 
     const metricsTable = (groups) => {
-      if (!groups || groups.length === 0) {
-        return "<p class=\\"empty-state\\">No rated rows in this window.</p>";
-      }
-      let html = "<table><thead><tr>" +
-        "<th>Group</th><th>Rated rows</th><th>Accuracy</th><th>Missed waiting guests</th>" +
-        "<th>False alerts</th><th>Latency p50</th><th>Latency p95</th><th>Calls / day</th><th>Cost / day (USD)</th>" +
-        "</tr></thead><tbody>";
+      if (groups.length === 0) return emptyState("No rated rows in this window.");
+      const head = el("thead");
+      const headRow = el("tr");
+      headRow.append(...METRIC_HEADERS.map((name) => el("th", name)));
+      head.append(headRow);
+      const body = el("tbody");
       for (const group of groups) {
-        const m = group.metrics;
-        if (m.empty) {
-          html += "<tr><td>" + group.label + "</td><td colspan=\\"8\\" class=\\"empty-state\\">No rated rows</td></tr>";
-          continue;
+        const tr = el("tr");
+        tr.append(el("td", group.label));
+        if (group.metrics.empty) {
+          const cell = el("td", "No rated rows", "empty-state");
+          cell.colSpan = METRIC_HEADERS.length - 1;
+          tr.append(cell);
+        } else {
+          tr.append(...metricCells(group.metrics).map((text) => el("td", text)));
         }
-        html += "<tr><td>" + group.label + "</td><td>" + m.ratedRows + "</td><td>" + fmtPct(m.accuracy) +
-          "</td><td>" + m.missedWaitingGuests + "</td><td>" + m.falseAlerts + "</td><td>" + fmtNum(m.latencyP50Ms, 0) +
-          " ms</td><td>" + fmtNum(m.latencyP95Ms, 0) + " ms</td><td>" + fmtNum(m.callsPerDay, 2) +
-          "</td><td>" + fmtNum(m.costPerDayUsd, 4) + "</td></tr>";
+        body.append(tr);
       }
-      return html + "</tbody></table>";
+      const table = el("table");
+      table.append(head, body);
+      return table;
     };
 
     const renderScoreboard = (board) => {
-      scoreboardEl.replaceChildren();
-      for (const window of board.windows) {
-        const section = document.createElement("section");
-        const title = document.createElement("h2");
-        title.textContent = windowTitle(window.window);
-        section.append(title);
+      scoreboardEl.replaceChildren(...board.windows.map((window) => {
+        const section = el("section");
+        section.append(el("h2", windowTitle(window.window)));
         if (window.empty) {
-          const empty = document.createElement("p");
-          empty.className = "empty-state";
-          empty.textContent = "No rated rows in this window.";
-          section.append(empty);
+          section.append(emptyState("No rated rows in this window."));
         } else {
-          const byEval = document.createElement("div");
-          const evalTitle = document.createElement("h3");
-          evalTitle.textContent = "By evaluator";
-          byEval.append(evalTitle);
-          byEval.insertAdjacentHTML("beforeend", metricsTable(window.byEvaluator));
-          const byVer = document.createElement("div");
-          const verTitle = document.createElement("h3");
-          verTitle.textContent = "By prompt or question version";
-          byVer.append(verTitle);
-          byVer.insertAdjacentHTML("beforeend", metricsTable(window.byVersion));
-          section.append(byEval, byVer);
+          section.append(el("h3", "By evaluator"), metricsTable(window.byEvaluator),
+            el("h3", "By prompt or question version"), metricsTable(window.byVersion));
         }
-        scoreboardEl.append(section);
-      }
+        return section;
+      }));
     };
 
     const loadScoreboard = async () => {
