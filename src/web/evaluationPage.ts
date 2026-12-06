@@ -1,3 +1,5 @@
+import { GEMINI_PROMPT_VERSION_ID } from "../label/gemini/GeminiLabeler.ts";
+
 export const evaluationPageHtml = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -36,6 +38,16 @@ export const evaluationPageHtml = `<!DOCTYPE html>
     <p><a href="/">Live dashboard</a></p>
     <h1>Evaluation</h1>
     <div class="scoreboard" id="scoreboard"></div>
+    <h2>Test-set replay</h2>
+    <p id="test-set-summary" class="empty-state">Loading test set…</p>
+  <div class="toolbar">
+      <label style="min-width: 20rem;">Draft Flash-Lite prompt
+        <textarea id="draft-prompt" rows="3" style="width: 100%; font: inherit;"></textarea>
+      </label>
+      <button type="button" id="replay-live-prompt">Replay live Flash-Lite prompt</button>
+      <button type="button" id="replay-draft-prompt">Replay draft prompt</button>
+    </div>
+    <div id="replay-comparison" class="scoreboard"></div>
     <h2>Frames</h2>
     <div class="toolbar">
       <label>From <input type="date" id="from-date"></label>
@@ -128,6 +140,65 @@ export const evaluationPageHtml = `<!DOCTYPE html>
       renderScoreboard(await response.json());
     };
 
+    const renderReplayComparison = (comparison) => {
+      const root = document.getElementById("replay-comparison");
+      root.replaceChildren();
+      const section = el("section");
+      section.append(el("h2", "Replay vs live"));
+      section.append(el("p", comparison.live.label + " vs " + comparison.replay.label));
+      const table = metricsTable([
+        { label: comparison.live.label, metrics: comparison.live.metrics },
+        { label: comparison.replay.label, metrics: comparison.replay.metrics },
+      ]);
+      section.append(table);
+      if (comparison.disagreements.length > 0) {
+        const list = el("ul");
+        for (const row of comparison.disagreements) {
+          list.append(el("li", "frame " + row.frameId + ": live " +
+            yn(row.live.waitingGuest) + "/" + yn(row.live.staffPresent) + ", replay " +
+            yn(row.replay.waitingGuest) + "/" + yn(row.replay.staffPresent)));
+        }
+        section.append(el("h3", "Disagreements"), list);
+      } else {
+        section.append(emptyState("No disagreements with human truth or live."));
+      }
+      root.append(section);
+    };
+
+    const loadTestSet = async () => {
+      const response = await fetch("/api/evaluation/test-set");
+      const data = await response.json();
+      document.getElementById("test-set-summary").textContent =
+        "Rated frames in the test set: " + data.frameCount;
+    };
+
+    const runReplay = async (body) => {
+      const response = await fetch("/api/evaluation/replay/run", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (!response.ok) {
+        const err = await response.json();
+        document.getElementById("replay-comparison").replaceChildren(
+          emptyState("Replay failed: " + (err.error ?? response.status)));
+        return;
+      }
+      renderReplayComparison(await response.json());
+    };
+
+    document.getElementById("replay-live-prompt").addEventListener("click", () => {
+      runReplay({ evaluator: "flash_lite", promptVersionId: "${GEMINI_PROMPT_VERSION_ID}" });
+    });
+    document.getElementById("replay-draft-prompt").addEventListener("click", () => {
+      const draft = document.getElementById("draft-prompt").value.trim();
+      if (!draft) {
+        document.getElementById("replay-comparison").replaceChildren(emptyState("Enter a draft prompt first."));
+        return;
+      }
+      runReplay({ evaluator: "flash_lite", draftPrompt: draft });
+    });
+
     const evaluatorHtml = (name, view) => {
       if (view.error) {
         return "<div><strong>" + name + "</strong>: error</div>";
@@ -200,7 +271,7 @@ export const evaluationPageHtml = `<!DOCTYPE html>
       }
     };
 
-    const refresh = () => Promise.all([load(), loadScoreboard()]).catch(() => {});
+    const refresh = () => Promise.all([load(), loadScoreboard(), loadTestSet()]).catch(() => {});
     document.getElementById("apply-filters").addEventListener("click", () => { refresh(); });
     refresh();
   </script>

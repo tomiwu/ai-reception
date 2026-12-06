@@ -1,4 +1,4 @@
-import { Clock, Effect, Layer, Option, Schema } from "effect";
+import { Clock, Effect, Layer, Option, Result, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SettingsConfig } from "../config/Config.ts";
 import { EvaluationTruthSchema } from "../core/evaluationRating.ts";
@@ -13,6 +13,9 @@ import {
   sortEvaluationRows,
   yoloxTriplet,
 } from "../core/evaluationView.ts";
+import { buildEvaluationTestSet } from "../core/evaluationTestSet.ts";
+import { ReplayRunRequestSchema } from "../core/evaluationReplay.ts";
+import { EvaluationReplay } from "../label/EvaluationReplay.ts";
 import { EvaluationRatingsStore } from "../label/EvaluationRatingsStore.ts";
 import { findEvaluationRecord, readEvaluationRecords } from "../label/EvaluationStore.ts";
 import { FaceBlur } from "../label/FaceBlur.ts";
@@ -164,6 +167,43 @@ const ratingHandler = Effect.gen(function* () {
   return yield* HttpServerResponse.json({ ok: true, rating });
 });
 
+const testSetHandler = Effect.gen(function* () {
+  const ratingsStore = yield* EvaluationRatingsStore;
+  const ratings = yield* ratingsStore.byFrameId();
+  const testSet = buildEvaluationTestSet(ratings);
+  return { frameCount: testSet.frameIds.length, frameIds: testSet.frameIds };
+}).pipe(Effect.flatMap((body) => HttpServerResponse.json(body)));
+
+const replayComparisonHandler = Effect.gen(function* () {
+  const replay = yield* EvaluationReplay;
+  const comparison = yield* replay.latestComparison();
+  if (comparison === undefined) {
+    return status(404);
+  }
+  return yield* HttpServerResponse.json(comparison);
+}).pipe(
+  Effect.catchTag("EvaluationReplayError", () =>
+    Effect.succeed(HttpServerResponse.text("replay read failed", { status: 500 })),
+  ),
+);
+
+const replayRunHandler = Effect.gen(function* () {
+  const body = yield* HttpServerRequest.schemaBodyJson(ReplayRunRequestSchema).pipe(Effect.option);
+  if (Option.isNone(body)) {
+    return status(400);
+  }
+  const replay = yield* EvaluationReplay;
+  const result = yield* Effect.result(replay.run(body.value));
+  if (Result.isFailure(result)) {
+    const failure = result.failure;
+    if (failure._tag === "EvaluationReplayError") {
+      return yield* HttpServerResponse.json({ error: failure.reason }, { status: 400 });
+    }
+    return status(500);
+  }
+  return yield* HttpServerResponse.json(result.success);
+});
+
 const scoreboardHandler = Effect.gen(function* () {
   const settings = yield* SettingsConfig;
   const ratingsStore = yield* EvaluationRatingsStore;
@@ -181,4 +221,7 @@ export const EvaluationRoutes = Layer.mergeAll(
   HttpRouter.add("GET", "/api/evaluation/frames/:frameId/photo.jpg", photoHandler),
   HttpRouter.add("POST", "/api/evaluation/frames/:frameId/rating", ratingHandler),
   HttpRouter.add("GET", "/api/evaluation/scoreboard", scoreboardHandler),
+  HttpRouter.add("GET", "/api/evaluation/test-set", testSetHandler),
+  HttpRouter.add("GET", "/api/evaluation/replay/comparison", replayComparisonHandler),
+  HttpRouter.add("POST", "/api/evaluation/replay/run", replayRunHandler),
 );

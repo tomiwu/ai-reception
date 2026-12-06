@@ -31,6 +31,7 @@ import { FrameSourceTest } from "../../src/frames/FrameSourceTest.ts";
 import { FrameStreamStatusLive } from "../../src/frames/FrameStreamStatus.ts";
 import { LatestFrame, LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { EvaluationRatingsStoreLive } from "../../src/label/EvaluationRatingsStore.ts";
+import { EvaluationReplayNoop } from "../../src/label/EvaluationReplay.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
 import { makeLabelStore } from "../../src/label/LabelStore.ts";
 import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
@@ -150,6 +151,7 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
     EvaluationRatingsStoreLive,
     makeLabelStore(),
     FaceBlurNoop,
+    EvaluationReplayNoop,
   ).pipe(Layer.provideMerge(shared));
   return HttpRouter.serve(AllRoutes, { disableListenLog: true }).pipe(
     Layer.provideMerge(services),

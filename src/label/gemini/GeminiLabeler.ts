@@ -18,6 +18,7 @@ import {
   type ZoneLabel,
 } from "../Labeler.ts";
 import { LlmUsage } from "../LlmUsage.ts";
+import { responseSchemaForApi } from "./GeminiLabelerShared.ts";
 
 export const GEMINI_INSTRUCTION =
   "For each zone image, count persons and give a confidence from 0 to 1. In the guest zone, count only waiting guests: persons who wait for service at the reception counter. Do not count passers-by, persons who photograph a QR stand, or persons who look at a phone away from the counter. In the staff zone, count persons behind a counter or at a desk. Count only real persons, not pictures, reflections or mannequins.";
@@ -95,25 +96,6 @@ const generateUrl = (base: URL, model: string): URL => {
   url.search = "";
   return url;
 };
-
-const responseSchemaForApi = {
-  type: "object",
-  properties: {
-    zones: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          zone: { type: "string", enum: ["guest", "staff"] },
-          persons: { type: "integer" },
-          confidence: { type: "number" },
-        },
-        required: ["zone", "persons", "confidence"],
-      },
-    },
-  },
-  required: ["zones"],
-} as const;
 
 const buildRequestBody = (crops: ReadonlyArray<ZoneCrop>, thinkingLevel: string): unknown => {
   const parts: Array<Record<string, unknown>> = [{ text: GEMINI_INSTRUCTION }];

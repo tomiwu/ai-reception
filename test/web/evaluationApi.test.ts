@@ -12,6 +12,7 @@ import { utcDayKey } from "../../src/core/utcDay.ts";
 import { EvaluationRatingsStoreLive } from "../../src/label/EvaluationRatingsStore.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
 import { makeLabelStore } from "../../src/label/LabelStore.ts";
+import { EvaluationReplayNoop } from "../../src/label/EvaluationReplay.ts";
 import { EvaluationRoutes } from "../../src/web/evaluationApi.ts";
 import { evaluationPageHtml } from "../../src/web/evaluationPage.ts";
 
@@ -99,9 +100,12 @@ const evaluationRoutes = Layer.mergeAll(
 
 const serverLayer = (dataDir: string) => {
   const settingsLayer = Layer.succeed(SettingsConfig, baseSettings(dataDir));
-  const services = Layer.mergeAll(makeLabelStore(), EvaluationRatingsStoreLive, FaceBlurNoop).pipe(
-    Layer.provide(settingsLayer),
-  );
+  const services = Layer.mergeAll(
+    makeLabelStore(),
+    EvaluationRatingsStoreLive,
+    EvaluationReplayNoop,
+    FaceBlurNoop,
+  ).pipe(Layer.provide(settingsLayer));
   return HttpRouter.serve(evaluationRoutes, { disableLogger: true, disableListenLog: true }).pipe(
     Layer.provideMerge(Layer.mergeAll(settingsLayer, services)),
     Layer.provideMerge(NodeHttpServer.layer(createServer, { port: 0, host: "127.0.0.1" })),

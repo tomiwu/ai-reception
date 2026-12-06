@@ -64,6 +64,8 @@ The keys `AI_RECEPTION_DAHUA_CODES` and `AI_RECEPTION_DETECTION_MODE` come from 
 4. Adjust `AI_RECEPTION_GUEST_ZONE` and `AI_RECEPTION_STAFF_ZONE` in `.env` until the crops match the desk layout.
 5. Run `npm run probe -- --label` once to print one LLM label and token count. It sends no Telegram messages.
 
+Run `npm run evaluation:replay -- --help` (via `--` and bad args) for test-set replay after human ratings exist. The evaluation page has the same replay action on the LAN dashboard.
+
 ## Run
 
 1. Copy [config.example.env](config.example.env) to `.env` and set every value.

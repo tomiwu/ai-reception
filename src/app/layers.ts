@@ -17,6 +17,7 @@ import { makeOnnxPersonDetector } from "../label/OnnxPersonDetector.ts";
 import { Decision1LabelerLive } from "../label/gemini/Decision1Labeler.ts";
 import { EvaluationStoreLive } from "../label/EvaluationStore.ts";
 import { EvaluationRatingsStoreLive } from "../label/EvaluationRatingsStore.ts";
+import { EvaluationReplayLive } from "../label/EvaluationReplay.ts";
 import { ShadowEvaluationLive } from "../label/ShadowEvaluation.ts";
 import { ShadowStoreLive } from "../label/ShadowStore.ts";
 import { NotifierLive } from "../notify/Notifier.ts";
@@ -51,6 +52,25 @@ const ReceptionStateLive = Layer.unwrap(
 export type ServiceLayerOptions = {
   readonly telegramApiBase?: string;
   readonly labelerLayer?: Layer.Layer<Labeler, never, LlmUsage | SettingsConfig>;
+};
+
+// Layers for the evaluation replay CLI. It needs settings from `ConfigLive`.
+export const makeEvaluationReplayToolLayer = () => {
+  const faceBlurStack = makeFaceBlur().pipe(
+    Layer.provide(Layer.mergeAll(ImageOpsLive, makeOnnxYuNetFaceDetector())),
+  );
+  const personDetector = makeOnnxPersonDetector();
+  return EvaluationReplayLive.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        LabelStoreLive,
+        EvaluationRatingsStoreLive,
+        ImageOpsLive,
+        faceBlurStack,
+        personDetector,
+      ),
+    ),
+  );
 };
 
 // All service Layers. They need only `SettingsConfig`.
@@ -108,17 +128,27 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
   const alertPhotoConfirmLayer = AlertPhotoConfirmLive.pipe(
     Layer.provide(Layer.mergeAll(labelLayers, ImageOpsLive)),
   );
+  const labelStoreLayer = LabelStoreLive;
+  const ratingsStoreLayer = EvaluationRatingsStoreLive;
+  const replaySupportLayer = Layer.mergeAll(
+    ImageOpsLive,
+    faceBlurStack,
+    makeOnnxPersonDetector(),
+    labelStoreLayer,
+    ratingsStoreLayer,
+  );
   return Layer.mergeAll(
     ImageOpsLive,
     faceBlurStack,
-    LabelStoreLive,
+    labelStoreLayer,
     ShadowStoreLive,
     LatestFrameLive,
     FrameStreamStatusLive,
     frameSourceLayer,
     gatedLabelerLayer,
     EvaluationStoreLive,
-    EvaluationRatingsStoreLive,
+    ratingsStoreLayer,
+    EvaluationReplayLive.pipe(Layer.provide(replaySupportLayer)),
     reviewLayer,
     NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),
     UpdatesLive.pipe(Layer.provide(reviewLayer)),
