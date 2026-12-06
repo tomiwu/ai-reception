@@ -4,11 +4,11 @@ import { TestClock } from "effect/testing";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import { PERSON_FILTER_EMPTY_CONFIDENCE } from "../../src/core/staffOccupancy.ts";
 import type { ZoneCrop } from "../../src/frames/ImageOps.ts";
-import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
-import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
+import { FaceBlur, FaceBlurError, FaceBlurNoop } from "../../src/label/FaceBlur.ts";
 import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
 import { Labeler, LabelerBadResponse, type ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
+import { LlmReplayBudgetLive } from "../../src/label/LlmReplayBudget.ts";
 import { LocalClassifierError, LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { LocalClassifierTest } from "../../src/label/LocalClassifierTest.ts";
 import { PersonDetectorError } from "../../src/label/PersonDetector.ts";
@@ -17,6 +17,7 @@ import {
   PersonDetectorTest,
   PersonDetectorTestRecorder,
 } from "../../src/label/PersonDetectorTest.ts";
+import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 
 const tinyJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
 
@@ -79,11 +80,13 @@ const testLayer = (
   script: ReadonlyArray<ReadonlyArray<ZoneLabel> | LabelerBadResponse>,
   cfg: Settings,
   detectorScript: ReadonlyArray<PersonDetectorScriptEntry> = [],
-) =>
-  Layer.provideMerge(
+) => {
+  const config = Layer.succeed(SettingsConfig, cfg);
+  return Layer.provideMerge(
     makeGatedLabeler(),
     Layer.mergeAll(
-      Layer.succeed(SettingsConfig, cfg),
+      config,
+      LlmReplayBudgetLive.pipe(Layer.provide(config)),
       LabelerTest(script),
       PersonDetectorTest(detectorScript),
       LocalClassifierNoop,
@@ -91,6 +94,7 @@ const testLayer = (
       ShadowEvaluationNoop,
     ),
   );
+};
 
 const localGuest = (persons: number, confidence: number, at = 0): ZoneLabel => ({
   zone: "guest",
@@ -105,11 +109,13 @@ const localLayer = (
   cfg: Settings,
   labelScript: ReadonlyArray<ReadonlyArray<ZoneLabel> | LabelerBadResponse>,
   detectorScript: ReadonlyArray<PersonDetectorScriptEntry> = [],
-) =>
-  Layer.provideMerge(
+) => {
+  const config = Layer.succeed(SettingsConfig, cfg);
+  return Layer.provideMerge(
     makeGatedLabeler(),
     Layer.mergeAll(
-      Layer.succeed(SettingsConfig, cfg),
+      config,
+      LlmReplayBudgetLive.pipe(Layer.provide(config)),
       LabelerTest(labelScript),
       PersonDetectorTest(detectorScript),
       LocalClassifierTest(script),
@@ -117,6 +123,7 @@ const localLayer = (
       ShadowEvaluationNoop,
     ),
   );
+};
 
 const labelInput = (crops: ReadonlyArray<ZoneCrop>) => ({
   frameJpeg: tinyJpeg,
@@ -265,6 +272,45 @@ describe("GatedLabeler", () => {
     ),
   );
 
+  it.effect("gives the LLM slot back when face blur fails", () => {
+    let blurFailures = 1;
+    const cfg = baseSettings({ llmMaxCallsPerMinute: 1, motionThreshold: 0 });
+    const config = Layer.succeed(SettingsConfig, cfg);
+    const blur = Layer.succeed(FaceBlur, {
+      llmCrops: (input) =>
+        blurFailures > 0
+          ? Effect.sync(() => {
+              blurFailures -= 1;
+            }).pipe(Effect.andThen(Effect.fail(new FaceBlurError({ reason: "decode_failed" }))))
+          : Effect.succeed(input.crops),
+      llmFrameJpeg: (input) => Effect.succeed(input.frameJpeg),
+    });
+    return Effect.gen(function* () {
+      const labeler = yield* GatedLabeler;
+      const recorder = yield* LabelerTestRecorder;
+      const failed = yield* labeler.label(labelInput([crop("guest", thumb(1))])).pipe(Effect.flip);
+      expect(failed._tag).toBe("LabelerBadResponse");
+      const second = yield* labeler.label(labelInput([crop("guest", thumb(2))]));
+      expect(second.labels[0]?.persons).toBe(1);
+      expect(yield* recorder.callCount).toBe(1);
+    }).pipe(
+      Effect.provide(
+        Layer.provideMerge(
+          makeGatedLabeler(),
+          Layer.mergeAll(
+            config,
+            LlmReplayBudgetLive.pipe(Layer.provide(config)),
+            LabelerTest([guestLabels(0)]),
+            PersonDetectorTest([]),
+            LocalClassifierNoop,
+            blur,
+            ShadowEvaluationNoop,
+          ),
+        ),
+      ),
+    );
+  });
+
   it.effect("does not reuse labels older than max label age when rate limited", () =>
     Effect.gen(function* () {
       const labeler = yield* GatedLabeler;
@@ -337,10 +383,12 @@ describe("GatedLabeler", () => {
             }),
           ),
       });
+      const config = Layer.succeed(SettingsConfig, baseSettings());
       const layer = Layer.provideMerge(
         makeGatedLabeler(),
         Layer.mergeAll(
-          Layer.succeed(SettingsConfig, baseSettings()),
+          config,
+          LlmReplayBudgetLive.pipe(Layer.provide(config)),
           slowLabeler,
           PersonDetectorTest([]),
           LocalClassifierNoop,

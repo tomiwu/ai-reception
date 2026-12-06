@@ -28,12 +28,13 @@ import {
 import type { Occupancy } from "../../src/core/visit.ts";
 import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
+import { LabelerTimeout, type ZoneLabel } from "../../src/label/Labeler.ts";
 import {
-  type LabelScriptEntry,
   LabelerTest,
   LabelerTestRecorder,
+  type LabelScriptEntry,
 } from "../../src/label/LabelerTest.ts";
-import { LabelerTimeout, type ZoneLabel } from "../../src/label/Labeler.ts";
+import { LlmReplayBudgetLive } from "../../src/label/LlmReplayBudget.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
 import { Notifier, type NotifierService } from "../../src/notify/Notifier.ts";
 import { ReviewNoop } from "../../src/notify/Review.ts";
@@ -88,6 +89,7 @@ const confirmLayer = (
         FaceBlurNoop,
         PersonDetectorTest([]),
         ImageOpsLive,
+        LlmReplayBudgetLive.pipe(Layer.provide(config)),
         decision1.operator ?? LiveOperatorSettingsTest,
         Decision1LabelerTest(decision1.script ?? []),
       ),

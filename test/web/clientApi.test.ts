@@ -21,8 +21,8 @@ import {
 } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { AlertPhotoConfirmPassLive } from "../../src/app/AlertPhotoConfirm.ts";
-import { runReception } from "../../src/app/reception.ts";
 import { ReceptionStateServiceLive } from "../../src/app/ReceptionStateService.ts";
+import { runReception } from "../../src/app/reception.ts";
 import { visitSettingsFrom } from "../../src/app/service.ts";
 import { VisitNotifyGateLive } from "../../src/app/VisitNotifyGate.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
@@ -31,13 +31,15 @@ import { FrameSourceTest } from "../../src/frames/FrameSourceTest.ts";
 import { FrameStreamStatusLive } from "../../src/frames/FrameStreamStatus.ts";
 import { LatestFrame, LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { EvaluationRatingsStoreLive } from "../../src/label/EvaluationRatingsStore.ts";
+import { EvaluationReplayNoop } from "../../src/label/EvaluationReplay.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
-import { makeLabelStore } from "../../src/label/LabelStore.ts";
-import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
-import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
+import { makeLabelStore } from "../../src/label/LabelStore.ts";
+import { LlmReplayBudgetLive } from "../../src/label/LlmReplayBudget.ts";
+import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
+import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { NotifierTestLive, NotifierTestRecorder } from "../../src/notify/NotifierTest.ts";
 import { ReviewNoop } from "../../src/notify/Review.ts";
 import { TelegramClient, type TelegramClientService } from "../../src/notify/TelegramClient.ts";
@@ -132,6 +134,7 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
           LocalClassifierNoop,
           FaceBlurNoop,
           ShadowEvaluationNoop,
+          LlmReplayBudgetLive.pipe(Layer.provide(config)),
         ),
       ),
     ),
@@ -156,6 +159,7 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
     EvaluationRatingsStoreLive,
     makeLabelStore(),
     FaceBlurNoop,
+    EvaluationReplayNoop,
   ).pipe(Layer.provideMerge(shared));
   return HttpRouter.serve(AllRoutes, { disableListenLog: true }).pipe(
     Layer.provideMerge(services),

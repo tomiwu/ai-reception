@@ -237,3 +237,19 @@ export const buildEvaluationScoreboard = (
     buildWindow(rows, ratings, window, now),
   ),
 });
+
+export type ComparedEvaluatorId = "flash_lite" | "decision1";
+
+// Scores one evaluator on the given rows against human truth. For replay comparison.
+export const evaluationMetricsForEvaluator = (
+  evaluatorId: ComparedEvaluatorId,
+  rows: ReadonlyArray<EvaluationRecord>,
+  ratings: ReadonlyMap<string, EvaluationRating>,
+): ScoreboardMetrics => {
+  const evaluator = EVALUATORS.find((item) => item.id === evaluatorId);
+  if (evaluator === undefined) {
+    return EMPTY_METRICS;
+  }
+  const ratedRows = rows.filter((row) => ratings.has(row.frameId));
+  return metricsFor(ratedRows, ratings, evaluator, "all");
+};

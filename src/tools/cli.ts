@@ -2,6 +2,7 @@ import { pathToFileURL } from "node:url";
 import { Effect } from "effect";
 import type { SettingsConfig } from "../config/Config.ts";
 import { runEntry } from "../entry.ts";
+import type { EvaluationReplayError } from "../label/EvaluationReplay.ts";
 import type { LabelStoreWriteError } from "../label/LabelStore.ts";
 
 export const readArg = (args: ReadonlyArray<string>, name: string): string | undefined => {
@@ -22,7 +23,9 @@ export const runTool = <A extends object>(
   name: string,
   usage: string,
   parsed: A | string,
-  run: (options: A) => Effect.Effect<void, LabelStoreWriteError, SettingsConfig>,
+  run: (
+    options: A,
+  ) => Effect.Effect<void, LabelStoreWriteError | EvaluationReplayError, SettingsConfig>,
 ): void => {
   if (typeof parsed === "string") {
     fail(`${name}: ${parsed}\nusage: ${usage}`);

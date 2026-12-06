@@ -5,7 +5,6 @@ import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import type { FaceBox } from "../../src/core/faceBlur.ts";
 import { ImageOps, ImageOpsLive, type ZoneCrop } from "../../src/frames/ImageOps.ts";
 import { FaceBlur, FaceBlurNoop, makeFaceBlur } from "../../src/label/FaceBlur.ts";
-import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { FaceDetectorError } from "../../src/label/FaceDetector.ts";
 import {
   type FaceDetectorScriptEntry,
@@ -14,8 +13,10 @@ import {
 import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
 import type { ZoneLabel } from "../../src/label/Labeler.ts";
 import { LabelerTest, LabelerTestRecorder } from "../../src/label/LabelerTest.ts";
+import { LlmReplayBudgetLive } from "../../src/label/LlmReplayBudget.ts";
 import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
+import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 
 const guestZone = { _tag: "Rect", x: 0.25, y: 0.25, w: 0.5, h: 0.5 } as const;
 
@@ -83,11 +84,13 @@ const guestLabels: ReadonlyArray<ZoneLabel> = [
 const gatedLayer = (
   detectorScript: ReadonlyArray<FaceDetectorScriptEntry>,
   cfg: Settings = baseSettings(),
-) =>
-  Layer.provideMerge(
+) => {
+  const config = Layer.succeed(SettingsConfig, cfg);
+  return Layer.provideMerge(
     makeGatedLabeler(),
     Layer.mergeAll(
-      Layer.succeed(SettingsConfig, cfg),
+      config,
+      LlmReplayBudgetLive.pipe(Layer.provide(config)),
       LabelerTest([guestLabels, guestLabels]),
       PersonDetectorTest([]),
       LocalClassifierNoop,
@@ -95,6 +98,7 @@ const gatedLayer = (
       ShadowEvaluationNoop,
     ),
   ).pipe(Layer.provideMerge(ImageOpsLive));
+};
 
 const labelFrame = (frameJpeg: Uint8Array, crop: ZoneCrop) =>
   Effect.flatMap(GatedLabeler, (labeler) => labeler.label({ frameJpeg, crops: [crop] }));

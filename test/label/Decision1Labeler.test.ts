@@ -15,6 +15,7 @@ import {
   Decision1Labeler,
   makeDecision1Labeler,
 } from "../../src/label/gemini/Decision1Labeler.ts";
+import { LlmReplayBudgetLive } from "../../src/label/LlmReplayBudget.ts";
 import { type FakeDecision1Server, startFakeDecision1Server } from "./fakeDecision1Server.ts";
 
 const secretKey = "example-gemini-key";
@@ -61,6 +62,7 @@ const withDecision1 = (baseUrl: string, options: Options = {}) => {
       Layer.provide(
         Layer.mergeAll(
           config,
+          LlmReplayBudgetLive.pipe(Layer.provide(config)),
           options.faceBlur ?? FaceBlurNoop,
           LiveOperatorSettingsFromConfig.pipe(Layer.provide(config)),
         ),
@@ -76,6 +78,7 @@ const withEvaluateDecision1 = (options: Options = {}) => {
       Layer.provide(
         Layer.mergeAll(
           config,
+          LlmReplayBudgetLive.pipe(Layer.provide(config)),
           options.faceBlur ?? FaceBlurNoop,
           LiveOperatorSettingsFromConfig.pipe(Layer.provide(config)),
         ),

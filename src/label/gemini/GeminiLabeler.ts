@@ -18,6 +18,7 @@ import {
   type ZoneLabel,
 } from "../Labeler.ts";
 import { LlmUsage } from "../LlmUsage.ts";
+import { responseSchemaForApi } from "./GeminiLabelerShared.ts";
 
 export { GEMINI_INSTRUCTION, GEMINI_PROMPT_VERSION_ID } from "../../core/geminiPrompt.ts";
 
@@ -89,25 +90,6 @@ const generateUrl = (base: URL, model: string): URL => {
   url.search = "";
   return url;
 };
-
-const responseSchemaForApi = {
-  type: "object",
-  properties: {
-    zones: {
-      type: "array",
-      items: {
-        type: "object",
-        properties: {
-          zone: { type: "string", enum: ["guest", "staff"] },
-          persons: { type: "integer" },
-          confidence: { type: "number" },
-        },
-        required: ["zone", "persons", "confidence"],
-      },
-    },
-  },
-  required: ["zones"],
-} as const;
 
 const buildRequestBody = (
   crops: ReadonlyArray<ZoneCrop>,

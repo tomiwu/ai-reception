@@ -8,18 +8,20 @@ import { makeDahuaSnapshotSource } from "../frames/dahua/DahuaSnapshotSource.ts"
 import { FrameStreamStatusLive } from "../frames/FrameStreamStatus.ts";
 import { ImageOpsLive } from "../frames/ImageOps.ts";
 import { LatestFrameLive } from "../frames/LatestFrame.ts";
+import { EvaluationRatingsStoreLive } from "../label/EvaluationRatingsStore.ts";
+import { EvaluationReplayLive } from "../label/EvaluationReplay.ts";
+import { EvaluationStoreLive } from "../label/EvaluationStore.ts";
+import { makeFaceBlur } from "../label/FaceBlur.ts";
 import { GatedLabelerLive } from "../label/GatedLabeler.ts";
+import { Decision1LabelerLive } from "../label/gemini/Decision1Labeler.ts";
 import { GeminiLabelerLive } from "../label/gemini/GeminiLabeler.ts";
 import type { Labeler } from "../label/Labeler.ts";
 import { LabelStoreLive } from "../label/LabelStore.ts";
+import { LlmReplayBudgetLive } from "../label/LlmReplayBudget.ts";
 import { type LlmUsage, LlmUsageLive } from "../label/LlmUsage.ts";
 import { LocalClassifierNoop, makeLocalClassifier } from "../label/LocalClassifier.ts";
-import { makeFaceBlur } from "../label/FaceBlur.ts";
-import { makeOnnxYuNetFaceDetector } from "../label/OnnxYuNetFaceDetector.ts";
 import { makeOnnxPersonDetector } from "../label/OnnxPersonDetector.ts";
-import { Decision1LabelerLive } from "../label/gemini/Decision1Labeler.ts";
-import { EvaluationStoreLive } from "../label/EvaluationStore.ts";
-import { EvaluationRatingsStoreLive } from "../label/EvaluationRatingsStore.ts";
+import { makeOnnxYuNetFaceDetector } from "../label/OnnxYuNetFaceDetector.ts";
 import { ShadowEvaluationLive } from "../label/ShadowEvaluation.ts";
 import { ShadowStoreLive } from "../label/ShadowStore.ts";
 import { NotifierLive } from "../notify/Notifier.ts";
@@ -30,8 +32,8 @@ import { ClientApiEventsLive } from "../web/api/ClientApiEvents.ts";
 import { ClientFeedbackLive } from "../web/api/ClientFeedback.ts";
 import { FeedbackSinkLive, FeedbackSinkLogLive } from "../web/api/FeedbackSink.ts";
 import { AlertFramesLive } from "./AlertFrames.ts";
-import { AlertPhotoConfirmLive } from "./AlertPhotoConfirm.ts";
 import { AlertOutcomeServiceLive, AlertOutcomeServiceNoop } from "./AlertOutcomeService.ts";
+import { AlertPhotoConfirmLive } from "./AlertPhotoConfirm.ts";
 import { ReceptionStateServiceLive } from "./ReceptionStateService.ts";
 import { VisitNotifyGateLive } from "./VisitNotifyGate.ts";
 
@@ -54,6 +56,26 @@ const ReceptionStateLive = Layer.unwrap(
 export type ServiceLayerOptions = {
   readonly telegramApiBase?: string;
   readonly labelerLayer?: Layer.Layer<Labeler, never, LlmUsage | SettingsConfig>;
+};
+
+// Layers for the evaluation replay CLI. It needs settings from `ConfigLive`.
+export const makeEvaluationReplayToolLayer = () => {
+  const faceBlurStack = makeFaceBlur().pipe(
+    Layer.provide(Layer.mergeAll(ImageOpsLive, makeOnnxYuNetFaceDetector())),
+  );
+  const personDetector = makeOnnxPersonDetector();
+  return EvaluationReplayLive.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        LabelStoreLive,
+        EvaluationRatingsStoreLive,
+        ImageOpsLive,
+        faceBlurStack,
+        personDetector,
+        LlmReplayBudgetLive,
+      ),
+    ),
+  );
 };
 
 // All service Layers. They need only `SettingsConfig`.
@@ -91,9 +113,10 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
   );
   // One layer value for each shared model, so the model loads one time.
   // All label layers read the one live operator settings value.
+  const personDetector = makeOnnxPersonDetector();
   const labelLayers = Layer.mergeAll(
     options.labelerLayer ?? GeminiLabelerLive,
-    makeOnnxPersonDetector(),
+    personDetector,
     faceBlurStack,
   ).pipe(Layer.provideMerge(LiveOperatorSettingsLive));
   const decision1Layer = Decision1LabelerLive.pipe(Layer.provide(labelLayers));
@@ -107,20 +130,30 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
   const alertPhotoConfirmLayer = AlertPhotoConfirmLive.pipe(
     Layer.provide(Layer.mergeAll(labelLayers, ImageOpsLive, decision1Layer)),
   );
+  const labelStoreLayer = LabelStoreLive;
+  const ratingsStoreLayer = EvaluationRatingsStoreLive;
+  const replaySupportLayer = Layer.mergeAll(
+    ImageOpsLive,
+    faceBlurStack,
+    personDetector,
+    labelStoreLayer,
+    ratingsStoreLayer,
+  );
   return Layer.mergeAll(
     ImageOpsLive,
     faceBlurStack,
-    LabelStoreLive,
+    labelStoreLayer,
     ShadowStoreLive,
     LatestFrameLive,
     FrameStreamStatusLive,
     frameSourceLayer,
     gatedLabelerLayer,
     EvaluationStoreLive,
+    ratingsStoreLayer,
+    EvaluationReplayLive.pipe(Layer.provide(replaySupportLayer)),
     LiveOperatorSettingsLive,
     DashboardSessionsLive,
     DashboardLoginGuardLive,
-    EvaluationRatingsStoreLive,
     reviewLayer,
     NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),
     UpdatesLive.pipe(Layer.provide(reviewLayer)),
@@ -128,5 +161,5 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     feedbackServices,
     ClientApiEventsLive,
     alertPhotoConfirmLayer,
-  ).pipe(Layer.provideMerge(shared));
+  ).pipe(Layer.provideMerge(shared), Layer.provideMerge(LlmReplayBudgetLive));
 };

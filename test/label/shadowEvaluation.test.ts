@@ -15,14 +15,15 @@ import {
 } from "../../src/label/Decision1LabelerTest.ts";
 import { EvaluationStoreLive } from "../../src/label/EvaluationStore.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
-import { Decision1Labeler } from "../../src/label/gemini/Decision1Labeler.ts";
 import { GatedLabeler, makeGatedLabeler } from "../../src/label/GatedLabeler.ts";
+import { Decision1Labeler } from "../../src/label/gemini/Decision1Labeler.ts";
 import {
   Labeler,
   LabelerBadResponse,
   type LabelerError,
   type ZoneLabel,
 } from "../../src/label/Labeler.ts";
+import { LlmReplayBudgetLive } from "../../src/label/LlmReplayBudget.ts";
 import { LlmUsage, LlmUsageLive } from "../../src/label/LlmUsage.ts";
 import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
@@ -106,6 +107,7 @@ const testLayer = (dir: string, options: Options) => {
   const settingsLayer = Layer.succeed(SettingsConfig, baseSettings(dir, options.settings ?? {}));
   const shared = Layer.mergeAll(
     settingsLayer,
+    LlmReplayBudgetLive.pipe(Layer.provide(settingsLayer)),
     LlmUsageLive,
     LiveOperatorSettingsTest,
     PersonDetectorTest(options.boxes ?? [[guestBox]]),

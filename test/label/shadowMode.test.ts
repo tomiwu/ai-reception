@@ -15,10 +15,10 @@ import { utcDayKey } from "../../src/core/utcDay.ts";
 import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
 import { LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
-import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { GatedLabelerLive } from "../../src/label/GatedLabeler.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
 import { LabelStoreLive } from "../../src/label/LabelStore.ts";
+import { LlmReplayBudgetLive } from "../../src/label/LlmReplayBudget.ts";
 import {
   type LocalClassifier,
   LocalClassifierError,
@@ -26,6 +26,7 @@ import {
 } from "../../src/label/LocalClassifier.ts";
 import { LocalClassifierTest } from "../../src/label/LocalClassifierTest.ts";
 import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
+import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { ShadowStoreLive } from "../../src/label/ShadowStore.ts";
 import { Review, ReviewNoop } from "../../src/notify/Review.ts";
 
@@ -75,6 +76,11 @@ const pipelineLayers = (
           PersonDetectorTest([]),
           FaceBlurNoop,
           ShadowEvaluationNoop,
+          LlmReplayBudgetLive.pipe(
+            Layer.provide(
+              Layer.succeed(SettingsConfig, { ...baseSettings(dataDir, localMode), ...patch }),
+            ),
+          ),
         ),
       ),
       Layer.provide(localLayer),

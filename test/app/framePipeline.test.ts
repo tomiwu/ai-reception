@@ -7,17 +7,18 @@ import {
   ReceptionStateServiceLive,
 } from "../../src/app/ReceptionStateService.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
-import { LatestFrame, LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { ImageOpsLive } from "../../src/frames/ImageOps.ts";
+import { LatestFrame, LatestFrameLive } from "../../src/frames/LatestFrame.ts";
 import { FaceBlurNoop } from "../../src/label/FaceBlur.ts";
-import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
 import { GatedLabelerLive } from "../../src/label/GatedLabeler.ts";
-import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
 import { LabelerTimeout } from "../../src/label/Labeler.ts";
-import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
-import { LabelStoreLive } from "../../src/label/LabelStore.ts";
-import { ShadowStoreLive } from "../../src/label/ShadowStore.ts";
 import { LabelerTest } from "../../src/label/LabelerTest.ts";
+import { LabelStoreLive } from "../../src/label/LabelStore.ts";
+import { LlmReplayBudgetLive } from "../../src/label/LlmReplayBudget.ts";
+import { LocalClassifierNoop } from "../../src/label/LocalClassifier.ts";
+import { PersonDetectorTest } from "../../src/label/PersonDetectorTest.ts";
+import { ShadowEvaluationNoop } from "../../src/label/ShadowEvaluation.ts";
+import { ShadowStoreLive } from "../../src/label/ShadowStore.ts";
 import { ReviewNoop } from "../../src/notify/Review.ts";
 
 const settings: Settings = {
@@ -67,6 +68,7 @@ describe("runFramePipeline", () => {
               LocalClassifierNoop,
               FaceBlurNoop,
               ShadowEvaluationNoop,
+              LlmReplayBudgetLive.pipe(Layer.provide(Layer.succeed(SettingsConfig, settings))),
             ),
           ),
         ),
