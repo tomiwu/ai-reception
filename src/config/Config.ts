@@ -367,6 +367,11 @@ const settingsShape = {
     Schema.withDecodingDefaultType(Effect.succeed(30)),
   ),
   evaluationStoreMaxRows: nonNegativeInt.pipe(Schema.optional),
+  dashboardAdminPassword: secret("dashboardAdminPassword").pipe(Schema.optional),
+  dashboardLoginMaxFailuresPerMinute: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(5)),
+  ),
 };
 
 export const SettingsSchema = Schema.Struct(settingsShape);
@@ -456,6 +461,8 @@ const fieldSuffix = {
   evaluationStore: "EVALUATION_STORE",
   evaluationStoreDays: "EVALUATION_STORE_DAYS",
   evaluationStoreMaxRows: "EVALUATION_STORE_MAX_ROWS",
+  dashboardAdminPassword: "DASHBOARD_ADMIN_PASSWORD",
+  dashboardLoginMaxFailuresPerMinute: "DASHBOARD_LOGIN_MAX_FAILURES_PER_MINUTE",
 } as const satisfies Record<Exclude<keyof typeof settingsShape, "dataMaxBytes">, string>;
 
 const suffixByField = new Map<string, string>(Object.entries(fieldSuffix));

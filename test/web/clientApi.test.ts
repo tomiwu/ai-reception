@@ -51,7 +51,10 @@ import {
   ClientStateEventSchema,
   FeedbackBodySchema,
 } from "../../src/web/api/schemas.ts";
+import { LiveOperatorSettingsTest } from "../../src/config/LiveOperatorSettings.ts";
 import { AllRoutes } from "../../src/web/server.ts";
+import { DashboardLoginGuardLive } from "../../src/web/settings/loginGuard.ts";
+import { DashboardSessionsLive } from "../../src/web/settings/sessions.ts";
 
 const clientToken = "example-bar-api-token-24chars-min";
 const bearer = { Authorization: `Bearer ${clientToken}` };
@@ -147,6 +150,9 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
         logs.push(line);
       }),
     ]),
+    LiveOperatorSettingsTest,
+    DashboardSessionsLive,
+    DashboardLoginGuardLive,
     EvaluationRatingsStoreLive,
     makeLabelStore(),
     FaceBlurNoop,

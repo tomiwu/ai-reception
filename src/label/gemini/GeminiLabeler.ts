@@ -1,11 +1,11 @@
 import { Buffer } from "node:buffer";
-import { createHash } from "node:crypto";
 import { Cause, Clock, Duration, Effect, Layer, Redacted, Schedule, Schema } from "effect";
 import {
   DEFAULT_GEMINI_MODEL,
   DEFAULT_GEMINI_THINKING_LEVEL,
   SettingsConfig,
 } from "../../config/Config.ts";
+import { LiveOperatorSettings } from "../../config/LiveOperatorSettings.ts";
 import type { Zone } from "../../core/zones.ts";
 import type { ZoneCrop } from "../../frames/ImageOps.ts";
 import {
@@ -19,13 +19,7 @@ import {
 } from "../Labeler.ts";
 import { LlmUsage } from "../LlmUsage.ts";
 
-export const GEMINI_INSTRUCTION =
-  "For each zone image, count persons and give a confidence from 0 to 1. In the guest zone, count only waiting guests: persons who wait for service at the reception counter. Do not count passers-by, persons who photograph a QR stand, or persons who look at a phone away from the counter. In the staff zone, count persons behind a counter or at a desk. Count only real persons, not pictures, reflections or mannequins.";
-
-export const GEMINI_PROMPT_VERSION_ID = createHash("sha256")
-  .update(GEMINI_INSTRUCTION)
-  .digest("hex")
-  .slice(0, 12);
+export { GEMINI_INSTRUCTION, GEMINI_PROMPT_VERSION_ID } from "../../core/geminiPrompt.ts";
 
 const LlmZoneEntrySchema = Schema.Struct({
   zone: Schema.Literals(["guest", "staff"] as const),
@@ -115,8 +109,12 @@ const responseSchemaForApi = {
   required: ["zones"],
 } as const;
 
-const buildRequestBody = (crops: ReadonlyArray<ZoneCrop>, thinkingLevel: string): unknown => {
-  const parts: Array<Record<string, unknown>> = [{ text: GEMINI_INSTRUCTION }];
+const buildRequestBody = (
+  crops: ReadonlyArray<ZoneCrop>,
+  thinkingLevel: string,
+  instruction: string,
+): unknown => {
+  const parts: Array<Record<string, unknown>> = [{ text: instruction }];
   for (const crop of crops) {
     parts.push({ text: `zone: ${crop.zone}` });
     parts.push({
@@ -142,6 +140,7 @@ const labelsFor = (
   zones: ReadonlyArray<LlmZone>,
   model: string,
   at: number,
+  promptVersion: string,
 ): Effect.Effect<ReadonlyArray<ZoneLabel>, LabelerBadResponse> => {
   const cropZones = orderedZones(crops.map((crop) => crop.zone));
   const responseZones = orderedZones(zones.map((entry) => entry.zone));
@@ -161,7 +160,7 @@ const labelsFor = (
       confidence: entry.confidence,
       model,
       at,
-      promptVersion: GEMINI_PROMPT_VERSION_ID,
+      promptVersion,
     });
   }
   return Effect.succeed(labels);
@@ -208,6 +207,7 @@ export const makeGeminiLabeler = (fetchImpl: FetchLike = (url, init) => fetch(ur
     Labeler,
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
+      const liveOperator = yield* LiveOperatorSettings;
       const usage = yield* LlmUsage;
       const apiKey = Redacted.value(settings.geminiApiKey);
       const model = settings.geminiModel ?? DEFAULT_GEMINI_MODEL;
@@ -222,7 +222,10 @@ export const makeGeminiLabeler = (fetchImpl: FetchLike = (url, init) => fetch(ur
       ): Effect.Effect<ReadonlyArray<ZoneLabel>, LabelerError> =>
         Effect.gen(function* () {
           const startedAt = yield* Clock.currentTimeMillis;
-          const body = JSON.stringify(buildRequestBody(crops, thinkingLevel));
+          const operator = yield* liveOperator.snapshot();
+          const body = JSON.stringify(
+            buildRequestBody(crops, thinkingLevel, operator.flashLitePrompt),
+          );
           const response = yield* Effect.tryPromise({
             try: async (signal) => {
               const raw = await fetchImpl(endpoint.href, {
@@ -276,7 +279,13 @@ export const makeGeminiLabeler = (fetchImpl: FetchLike = (url, init) => fetch(ur
           const zonesJson = yield* decodeLlmZones(zonesRaw).pipe(
             Effect.mapError(() => new LabelerBadResponse({ reason: "Invalid zone JSON" })),
           );
-          const labels = yield* labelsFor(crops, zonesJson.zones, model, startedAt);
+          const labels = yield* labelsFor(
+            crops,
+            zonesJson.zones,
+            model,
+            startedAt,
+            operator.flashLitePromptVersionId,
+          );
           const finishedAt = yield* Clock.currentTimeMillis;
           const promptTokens = parsed.usageMetadata?.promptTokenCount ?? 0;
           const candidateTokens = parsed.usageMetadata?.candidatesTokenCount ?? 0;

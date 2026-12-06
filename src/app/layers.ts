@@ -1,6 +1,9 @@
 import { Effect, Layer, Option, Ref } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { SettingsConfig, usesLocalShadow } from "../config/Config.ts";
+import { LiveOperatorSettingsLive } from "../config/LiveOperatorSettings.ts";
+import { DashboardLoginGuardLive } from "../web/settings/loginGuard.ts";
+import { DashboardSessionsLive } from "../web/settings/sessions.ts";
 import { makeDahuaSnapshotSource } from "../frames/dahua/DahuaSnapshotSource.ts";
 import { FrameStreamStatusLive } from "../frames/FrameStreamStatus.ts";
 import { ImageOpsLive } from "../frames/ImageOps.ts";
@@ -87,26 +90,22 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     Layer.provide(Layer.mergeAll(ImageOpsLive, makeOnnxYuNetFaceDetector())),
   );
   // One layer value for each shared model, so the model loads one time.
+  // All label layers read the one live operator settings value.
   const labelLayers = Layer.mergeAll(
     options.labelerLayer ?? GeminiLabelerLive,
     makeOnnxPersonDetector(),
     faceBlurStack,
-  );
+  ).pipe(Layer.provideMerge(LiveOperatorSettingsLive));
+  const decision1Layer = Decision1LabelerLive.pipe(Layer.provide(labelLayers));
   const shadowEvaluationLayer = ShadowEvaluationLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        EvaluationStoreLive,
-        Decision1LabelerLive.pipe(Layer.provide(faceBlurStack)),
-        labelLayers,
-      ),
-    ),
+    Layer.provide(Layer.mergeAll(EvaluationStoreLive, decision1Layer, labelLayers)),
   );
   const gatedLabelerLayer = GatedLabelerLive.pipe(
     Layer.provide(Layer.mergeAll(labelLayers, shadowEvaluationLayer)),
     Layer.provideMerge(localClassifierLayer),
   );
   const alertPhotoConfirmLayer = AlertPhotoConfirmLive.pipe(
-    Layer.provide(Layer.mergeAll(labelLayers, ImageOpsLive)),
+    Layer.provide(Layer.mergeAll(labelLayers, ImageOpsLive, decision1Layer)),
   );
   return Layer.mergeAll(
     ImageOpsLive,
@@ -118,6 +117,9 @@ export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
     frameSourceLayer,
     gatedLabelerLayer,
     EvaluationStoreLive,
+    LiveOperatorSettingsLive,
+    DashboardSessionsLive,
+    DashboardLoginGuardLive,
     EvaluationRatingsStoreLive,
     reviewLayer,
     NotifierLive.pipe(Layer.provide(Layer.mergeAll(frameSourceLayer, LatestFrameLive))),

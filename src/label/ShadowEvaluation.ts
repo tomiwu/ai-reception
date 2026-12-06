@@ -1,15 +1,15 @@
 import { Clock, Context, Effect, Layer, Result } from "effect";
 import { SettingsConfig } from "../config/Config.ts";
+import { LiveOperatorSettings } from "../config/LiveOperatorSettings.ts";
 import {
   type EvaluationRecord,
   flashLiteCostEstimate,
-  LIVE_EVALUATOR_ID,
   yoloxEvaluation,
 } from "../core/evaluationRecord.ts";
 import type { PersonBox } from "../core/personFilter.ts";
 import { configuredZones } from "../core/zones.ts";
-import { Decision1Labeler, type Decision1Result } from "./gemini/Decision1Labeler.ts";
 import { EvaluationStore } from "./EvaluationStore.ts";
+import { Decision1Labeler, type Decision1Result } from "./gemini/Decision1Labeler.ts";
 import type { LabelerError, ZoneLabel } from "./Labeler.ts";
 import { LlmUsage } from "./LlmUsage.ts";
 import { PersonDetector } from "./PersonDetector.ts";
@@ -89,6 +89,7 @@ export const makeShadowEvaluation = () =>
     ShadowEvaluation,
     Effect.gen(function* () {
       const settings = yield* SettingsConfig;
+      const liveOperator = yield* LiveOperatorSettings;
       const store = yield* EvaluationStore;
       const decision1 = yield* Decision1Labeler;
       const llmUsage = yield* LlmUsage;
@@ -120,13 +121,14 @@ export const makeShadowEvaluation = () =>
           );
           const flashLite = flashLiteEvaluation(result, latencyMs, tokens);
           // Decision 1 does not delay the live result and its failure does not change it.
+          const { liveAlertEvaluator } = yield* liveOperator.snapshot();
           yield* decision1.evaluate(frame.frameJpeg, frame.boxes).pipe(
             Effect.flatMap((answer) =>
               store.append({
                 frameId: String(frame.at),
                 at: frame.at,
                 trigger: frame.periodicSample ? "periodic_sample" : "alert_candidate",
-                liveEvaluator: LIVE_EVALUATOR_ID,
+                liveEvaluator: liveAlertEvaluator,
                 yolox,
                 flashLite,
                 decision1: decision1Evaluation(answer),
