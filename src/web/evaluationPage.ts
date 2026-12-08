@@ -24,6 +24,8 @@ export const evaluationPageHtml = `<!DOCTYPE html>
     img.frame { max-width: 10rem; max-height: 8rem; object-fit: contain; background: #111; border-radius: 0.35rem; }
     .no-photo { color: var(--muted); font-style: italic; }
     .answers { display: grid; gap: 0.35rem; }
+    .marks { display: flex; gap: 0.25rem; margin-top: 0.25rem; }
+    .marks button[aria-pressed="true"] { outline: 2px solid #93c5fd; }
     .truth { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.35rem; }
     .scoreboard { display: grid; gap: 1.25rem; }
     .scoreboard section { display: grid; gap: 0.5rem; }
@@ -223,13 +225,57 @@ export const evaluationPageHtml = `<!DOCTYPE html>
       runReplay({ evaluator: "decision1", draftQuestions: questions });
     });
 
-    const evaluatorHtml = (name, view) => {
+    const EVALUATORS = [
+      { key: "yolox", view: "yolox", name: "YOLOX" },
+      { key: "flash_lite", view: "flashLite", name: "Flash-Lite" },
+      { key: "decision1", view: "decision1", name: "Decision 1" },
+    ];
+
+    const markButtons = (evalKey, rating) => {
+      const mark = rating ? rating.evaluators[evalKey] : undefined;
+      const btn = (label, correct) => {
+        const pressed = mark && mark.correct === correct ? ' aria-pressed="true"' : "";
+        return "<button type=\\"button\\" data-eval-mark=\\"" + evalKey + "\\" data-correct=\\"" +
+          (correct ? "1" : "0") + "\\"" + pressed + ">" + label + "</button>";
+      };
+      return "<div class=\\"marks\\">" + btn("✓", true) + btn("✗", false) + "</div>";
+    };
+
+    const evaluatorHtml = (name, view, evalKey, rating) => {
       if (view.error) {
         return "<div><strong>" + name + "</strong>: error</div>";
       }
       return "<div class=\\"answers\\"><strong>" + name + "</strong>" +
         "<div>waiting guest: " + yn(view.waitingGuest) + "</div>" +
-        "<div>staff present: " + yn(view.staffPresent) + "</div></div>";
+        "<div>staff present: " + yn(view.staffPresent) + "</div>" +
+        markButtons(evalKey, rating) + "</div>";
+    };
+
+    const wireMarkButtons = (cell) => {
+      for (const button of cell.querySelectorAll("button[data-eval-mark]")) {
+        button.addEventListener("click", () => {
+          const key = button.getAttribute("data-eval-mark");
+          for (const peer of cell.querySelectorAll('button[data-eval-mark="' + key + '"]')) {
+            peer.removeAttribute("aria-pressed");
+          }
+          button.setAttribute("aria-pressed", "true");
+          button.setAttribute("data-clicked", "");
+        });
+      }
+    };
+
+    // Stored marks belong to the stored truth.
+    // When the truth changes, send only the marks that the rater clicked.
+    const readEvaluatorMarks = (tr, onlyClicked) => {
+      const out = {};
+      for (const { key } of EVALUATORS) {
+        const pressed = tr.querySelector('button[data-eval-mark="' + key + '"][aria-pressed="true"]' +
+          (onlyClicked ? "[data-clicked]" : ""));
+        if (pressed) {
+          out[key] = { correct: pressed.getAttribute("data-correct") === "1" };
+        }
+      }
+      return out;
     };
 
     const truthControls = (frame) => {
@@ -272,25 +318,30 @@ export const evaluationPageHtml = `<!DOCTYPE html>
         photo.append(img);
         const time = document.createElement("td");
         time.textContent = new Date(frame.at).toISOString();
-        const yolox = document.createElement("td");
-        yolox.innerHTML = evaluatorHtml("YOLOX", frame.evaluators.yolox);
-        const flash = document.createElement("td");
-        flash.innerHTML = evaluatorHtml("Flash-Lite", frame.evaluators.flashLite);
-        const d1 = document.createElement("td");
-        d1.innerHTML = evaluatorHtml("Decision 1", frame.evaluators.decision1);
+        const evaluatorCells = EVALUATORS.map(({ key, view, name }) => {
+          const cell = document.createElement("td");
+          cell.innerHTML = evaluatorHtml(name, frame.evaluators[view], key, frame.rating);
+          wireMarkButtons(cell);
+          return cell;
+        });
         const truth = document.createElement("td");
         truth.innerHTML = truthControls(frame);
         truth.querySelector("button[data-save]").addEventListener("click", async () => {
           const waitingGuest = truth.querySelector('input[name="wg-' + frame.frameId + '"]:checked').value === "1";
           const staffPresent = truth.querySelector('input[name="sp-' + frame.frameId + '"]:checked').value === "1";
+          const stored = frame.rating ? frame.rating.truth : undefined;
+          const truthChanged = !stored || stored.waitingGuest !== waitingGuest || stored.staffPresent !== staffPresent;
           await fetch("/api/evaluation/frames/" + encodeURIComponent(frame.frameId) + "/rating", {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ truth: { waitingGuest, staffPresent } }),
+            body: JSON.stringify({
+              truth: { waitingGuest, staffPresent },
+              evaluators: readEvaluatorMarks(tr, truthChanged),
+            }),
           });
           await Promise.all([load(), loadScoreboard()]);
         });
-        tr.append(photo, time, yolox, flash, d1, truth);
+        tr.append(photo, time, ...evaluatorCells, truth);
         rowsEl.append(tr);
       }
     };

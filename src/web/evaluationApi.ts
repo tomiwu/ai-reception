@@ -1,13 +1,13 @@
 import { Clock, Effect, Layer, Option, Result, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SettingsConfig } from "../config/Config.ts";
-import { EvaluationTruthSchema } from "../core/evaluationRating.ts";
+import { EvaluationRatingSchema, EvaluationTruthSchema } from "../core/evaluationRating.ts";
 import type { EvaluationRecord } from "../core/evaluationRecord.ts";
 import { buildEvaluationScoreboard } from "../core/evaluationScoreboard.ts";
 import {
   applyEvaluationFilters,
-  buildEvaluatorMarks,
   decision1Triplet,
+  evaluatorMarksForSave,
   flashLiteTriplet,
   hasDisagreement,
   sortEvaluationRows,
@@ -23,38 +23,19 @@ import { LabelStore } from "../label/LabelStore.ts";
 
 const EvaluationPostSchema = Schema.Struct({
   truth: EvaluationTruthSchema,
+  evaluators: Schema.optional(EvaluationRatingSchema.fields.evaluators),
   by: Schema.String.pipe(Schema.optional),
 });
 
 const status = (code: number) => HttpServerResponse.empty({ status: code });
 
-const parseQuery = (url: URL): Record<string, string> => {
-  const out: Record<string, string> = {};
-  for (const [key, value] of url.searchParams.entries()) {
-    out[key] = value;
-  }
-  return out;
-};
+const DAY_MS = 86_400_000;
 
-const dayFromInput = (value: string | undefined): string | undefined => {
-  if (value === undefined || value.length === 0) {
-    return undefined;
-  }
-  return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : undefined;
-};
+const dayFromInput = (value: string | null): string | undefined =>
+  value !== null && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : undefined;
 
-const msFromDayInput = (value: string | undefined, end: boolean): number | undefined => {
-  const day = dayFromInput(value);
-  if (day === undefined) {
-    return undefined;
-  }
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
-  if (match?.[1] === undefined || match[2] === undefined || match[3] === undefined) {
-    return undefined;
-  }
-  const base = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  return end ? base + 86_400_000 - 1 : base;
-};
+const dayStartMs = (day: string): number =>
+  Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8, 10)));
 
 const evaluatorView = (record: EvaluationRecord) => ({
   yolox: {
@@ -78,21 +59,18 @@ const listFrames = Effect.gen(function* () {
   const settings = yield* SettingsConfig;
   const ratingsStore = yield* EvaluationRatingsStore;
   const request = yield* HttpServerRequest.HttpServerRequest;
-  const url = new URL(request.url, "http://127.0.0.1");
-  const query = parseQuery(url);
-  const fromDay = dayFromInput(query.from);
-  const toDay = dayFromInput(query.to);
+  const query = new URL(request.url, "http://127.0.0.1").searchParams;
+  const fromDay = dayFromInput(query.get("from"));
+  const toDay = dayFromInput(query.get("to"));
   const dataDir = settings.dataDir ?? "./data";
   const rows = yield* readEvaluationRecords(dataDir, fromDay, toDay);
   const ratings = yield* ratingsStore.byFrameId();
-  const fromAt = msFromDayInput(query.from, false);
-  const toAt = msFromDayInput(query.to, true);
   const filtered = applyEvaluationFilters(rows, ratings, {
-    ...(fromAt === undefined ? {} : { fromAt }),
-    ...(toAt === undefined ? {} : { toAt }),
-    ...(query.disagreement === "1" ? { disagreementOnly: true } : {}),
-    ...(query.rated === "1" ? { rated: true } : {}),
-    ...(query.unrated === "1" ? { unrated: true } : {}),
+    ...(fromDay === undefined ? {} : { fromAt: dayStartMs(fromDay) }),
+    ...(toDay === undefined ? {} : { toAt: dayStartMs(toDay) + DAY_MS - 1 }),
+    ...(query.get("disagreement") === "1" ? { disagreementOnly: true } : {}),
+    ...(query.get("rated") === "1" ? { rated: true } : {}),
+    ...(query.get("unrated") === "1" ? { unrated: true } : {}),
   });
   const sorted = sortEvaluationRows(filtered, ratings);
   return sorted.map((row) => {
@@ -158,7 +136,7 @@ const ratingHandler = Effect.gen(function* () {
     frameId,
     at: now,
     truth: body.value.truth,
-    evaluators: buildEvaluatorMarks(record, body.value.truth),
+    evaluators: evaluatorMarksForSave(record, body.value.truth, body.value.evaluators),
     channel: "dashboard" as const,
     by: body.value.by ?? "lan",
     source: "human_explicit" as const,

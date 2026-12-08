@@ -107,17 +107,25 @@ export const buildEvaluatorMarks = (
   };
 };
 
-export const disagreesWithHumanTruth = (
+// Marks that the rater sets on the dashboard replace the marks from human truth.
+export const evaluatorMarksForSave = (
   record: EvaluationRecord,
   truth: EvaluationTruth,
-): boolean => tripletsOf(record).some((triplet) => tripletMatchesTruth(triplet, truth) === false);
+  overrides?: EvaluationRating["evaluators"],
+): EvaluationRating["evaluators"] => ({ ...buildEvaluatorMarks(record, truth), ...overrides });
+
+// An evaluator disagrees with a rating when its answer is not the human truth.
+// It also disagrees when the rater marked its answer ✗.
+const disagreesWithRating = (record: EvaluationRecord, rating: EvaluationRating): boolean =>
+  tripletsOf(record).some((triplet) => tripletMatchesTruth(triplet, rating.truth) === false) ||
+  Object.values(rating.evaluators).some((mark) => mark?.correct === false);
 
 export const hasDisagreement = (
   record: EvaluationRecord,
   storedRating?: EvaluationRating,
 ): boolean =>
   hasEvaluatorDisagreement(record) ||
-  (storedRating !== undefined && disagreesWithHumanTruth(record, storedRating.truth));
+  (storedRating !== undefined && disagreesWithRating(record, storedRating));
 
 export type EvaluationListFilters = {
   readonly fromAt?: number;

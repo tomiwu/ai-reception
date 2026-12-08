@@ -190,6 +190,54 @@ describe("evaluation API", () => {
     }),
   );
 
+  it.live("stores manual per-evaluator marks with human truth", () =>
+    Effect.promise(async () => {
+      const dir = await mkdtemp(join(tmpdir(), "eval-marks-"));
+      const at = Date.parse("2026-01-11T12:00:00.000Z");
+      await seedStores(dir, [sampleRecord(at, 1)]);
+
+      await Effect.runPromise(
+        withServer(dir, (origin) =>
+          Effect.gen(function* () {
+            const posted = yield* Effect.promise(async () => {
+              const response = await fetch(
+                `${origin}/api/evaluation/frames/${encodeURIComponent(String(at))}/rating`,
+                {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: JSON.stringify({
+                    truth: { waitingGuest: true, staffPresent: false },
+                    evaluators: {
+                      yolox: { correct: false },
+                      flash_lite: { correct: true },
+                      decision1: { correct: true },
+                    },
+                  }),
+                },
+              );
+              return response.json() as Promise<{
+                rating: { evaluators: Record<string, { correct: boolean }> };
+              }>;
+            });
+            expect(posted.rating.evaluators.yolox).toEqual({ correct: false });
+            expect(posted.rating.evaluators.flash_lite).toEqual({ correct: true });
+
+            const list = yield* Effect.promise(async () => {
+              const response = await fetch(`${origin}/api/evaluation/frames?rated=1`);
+              return response.json() as Promise<
+                Array<{
+                  frameId: string;
+                  rating: { evaluators: Record<string, { correct: boolean }> };
+                }>
+              >;
+            });
+            expect(list[0]?.rating.evaluators.yolox).toEqual({ correct: false });
+          }),
+        ),
+      );
+    }),
+  );
+
   it.live("GET /evaluation returns the evaluation page HTML", () =>
     Effect.promise(async () => {
       const dir = await mkdtemp(join(tmpdir(), "eval-page-"));
@@ -206,6 +254,7 @@ describe("evaluation API", () => {
             expect(page.text).toContain("Replay live Flash-Lite prompt");
             expect(page.text).toContain("Replay live Decision 1 questions");
             expect(page.text).toContain("Replay draft questions");
+            expect(page.text).toContain("data-eval-mark");
           }),
         ),
       );
