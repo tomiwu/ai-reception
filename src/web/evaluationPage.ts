@@ -225,13 +225,18 @@ export const evaluationPageHtml = `<!DOCTYPE html>
       runReplay({ evaluator: "decision1", draftQuestions: questions });
     });
 
+    const EVALUATORS = [
+      { key: "yolox", view: "yolox", name: "YOLOX" },
+      { key: "flash_lite", view: "flashLite", name: "Flash-Lite" },
+      { key: "decision1", view: "decision1", name: "Decision 1" },
+    ];
+
     const markButtons = (evalKey, rating) => {
-      const mark = rating && rating.evaluators ? rating.evaluators[evalKey] : undefined;
-      const correct = mark ? mark.correct : undefined;
-      const btn = (label, value) => {
-        const pressed = correct === value ? ' aria-pressed="true"' : "";
+      const mark = rating ? rating.evaluators[evalKey] : undefined;
+      const btn = (label, correct) => {
+        const pressed = mark && mark.correct === correct ? ' aria-pressed="true"' : "";
         return "<button type=\\"button\\" data-eval-mark=\\"" + evalKey + "\\" data-correct=\\"" +
-          (value ? "1" : "0") + "\\"" + pressed + ">" + label + "</button>";
+          (correct ? "1" : "0") + "\\"" + pressed + ">" + label + "</button>";
       };
       return "<div class=\\"marks\\">" + btn("✓", true) + btn("✗", false) + "</div>";
     };
@@ -254,19 +259,23 @@ export const evaluationPageHtml = `<!DOCTYPE html>
             peer.removeAttribute("aria-pressed");
           }
           button.setAttribute("aria-pressed", "true");
+          button.setAttribute("data-clicked", "");
         });
       }
     };
 
-    const readEvaluatorMarks = (tr) => {
+    // Stored marks belong to the stored truth.
+    // When the truth changes, send only the marks that the rater clicked.
+    const readEvaluatorMarks = (tr, onlyClicked) => {
       const out = {};
-      for (const key of ["yolox", "flash_lite", "decision1"]) {
-        const pressed = tr.querySelector('button[data-eval-mark="' + key + '"][aria-pressed="true"]');
+      for (const { key } of EVALUATORS) {
+        const pressed = tr.querySelector('button[data-eval-mark="' + key + '"][aria-pressed="true"]' +
+          (onlyClicked ? "[data-clicked]" : ""));
         if (pressed) {
           out[key] = { correct: pressed.getAttribute("data-correct") === "1" };
         }
       }
-      return Object.keys(out).length === 0 ? undefined : out;
+      return out;
     };
 
     const truthControls = (frame) => {
@@ -309,32 +318,30 @@ export const evaluationPageHtml = `<!DOCTYPE html>
         photo.append(img);
         const time = document.createElement("td");
         time.textContent = new Date(frame.at).toISOString();
-        const yolox = document.createElement("td");
-        yolox.innerHTML = evaluatorHtml("YOLOX", frame.evaluators.yolox, "yolox", frame.rating);
-        wireMarkButtons(yolox);
-        const flash = document.createElement("td");
-        flash.innerHTML = evaluatorHtml("Flash-Lite", frame.evaluators.flashLite, "flash_lite", frame.rating);
-        wireMarkButtons(flash);
-        const d1 = document.createElement("td");
-        d1.innerHTML = evaluatorHtml("Decision 1", frame.evaluators.decision1, "decision1", frame.rating);
-        wireMarkButtons(d1);
+        const evaluatorCells = EVALUATORS.map(({ key, view, name }) => {
+          const cell = document.createElement("td");
+          cell.innerHTML = evaluatorHtml(name, frame.evaluators[view], key, frame.rating);
+          wireMarkButtons(cell);
+          return cell;
+        });
         const truth = document.createElement("td");
         truth.innerHTML = truthControls(frame);
         truth.querySelector("button[data-save]").addEventListener("click", async () => {
           const waitingGuest = truth.querySelector('input[name="wg-' + frame.frameId + '"]:checked').value === "1";
           const staffPresent = truth.querySelector('input[name="sp-' + frame.frameId + '"]:checked').value === "1";
-          const evaluators = readEvaluatorMarks(tr);
+          const stored = frame.rating ? frame.rating.truth : undefined;
+          const truthChanged = !stored || stored.waitingGuest !== waitingGuest || stored.staffPresent !== staffPresent;
           await fetch("/api/evaluation/frames/" + encodeURIComponent(frame.frameId) + "/rating", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               truth: { waitingGuest, staffPresent },
-              ...(evaluators === undefined ? {} : { evaluators }),
+              evaluators: readEvaluatorMarks(tr, truthChanged),
             }),
           });
           await Promise.all([load(), loadScoreboard()]);
         });
-        tr.append(photo, time, yolox, flash, d1, truth);
+        tr.append(photo, time, ...evaluatorCells, truth);
         rowsEl.append(tr);
       }
     };

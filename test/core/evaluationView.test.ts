@@ -166,4 +166,15 @@ describe("evaluation view", () => {
     expect(marks.yolox?.correct).toBe(false);
     expect(marks.flash_lite?.correct).toBe(true);
   });
+
+  it("counts a ✗ mark from the rater as a disagreement", () => {
+    const row = okRecord();
+    const truth = { waitingGuest: true, staffPresent: false };
+    expect(hasDisagreement(row, rating(truth))).toBe(false);
+    const marked: EvaluationRating = {
+      ...rating(truth),
+      evaluators: { yolox: { correct: false } },
+    };
+    expect(hasDisagreement(row, marked)).toBe(true);
+  });
 });

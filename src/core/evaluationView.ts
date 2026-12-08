@@ -107,32 +107,25 @@ export const buildEvaluatorMarks = (
   };
 };
 
-// Manual marks from the dashboard override auto marks for the same evaluator keys.
+// Marks that the rater sets on the dashboard replace the marks from human truth.
 export const evaluatorMarksForSave = (
   record: EvaluationRecord,
   truth: EvaluationTruth,
   overrides?: EvaluationRating["evaluators"],
-): EvaluationRating["evaluators"] => {
-  const base = buildEvaluatorMarks(record, truth);
-  return {
-    ...base,
-    ...(overrides?.yolox === undefined ? {} : { yolox: overrides.yolox }),
-    ...(overrides?.flash_lite === undefined ? {} : { flash_lite: overrides.flash_lite }),
-    ...(overrides?.decision1 === undefined ? {} : { decision1: overrides.decision1 }),
-  };
-};
+): EvaluationRating["evaluators"] => ({ ...buildEvaluatorMarks(record, truth), ...overrides });
 
-export const disagreesWithHumanTruth = (
-  record: EvaluationRecord,
-  truth: EvaluationTruth,
-): boolean => tripletsOf(record).some((triplet) => tripletMatchesTruth(triplet, truth) === false);
+// An evaluator disagrees with a rating when its answer is not the human truth.
+// It also disagrees when the rater marked its answer ✗.
+const disagreesWithRating = (record: EvaluationRecord, rating: EvaluationRating): boolean =>
+  tripletsOf(record).some((triplet) => tripletMatchesTruth(triplet, rating.truth) === false) ||
+  Object.values(rating.evaluators).some((mark) => mark?.correct === false);
 
 export const hasDisagreement = (
   record: EvaluationRecord,
   storedRating?: EvaluationRating,
 ): boolean =>
   hasEvaluatorDisagreement(record) ||
-  (storedRating !== undefined && disagreesWithHumanTruth(record, storedRating.truth));
+  (storedRating !== undefined && disagreesWithRating(record, storedRating));
 
 export type EvaluationListFilters = {
   readonly fromAt?: number;
