@@ -1,13 +1,13 @@
 import { Clock, Effect, Layer, Option, Result, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { SettingsConfig } from "../config/Config.ts";
-import { EvaluationTruthSchema } from "../core/evaluationRating.ts";
+import { EvaluationTruthSchema, EvaluatorMarkSchema } from "../core/evaluationRating.ts";
 import type { EvaluationRecord } from "../core/evaluationRecord.ts";
 import { buildEvaluationScoreboard } from "../core/evaluationScoreboard.ts";
 import {
   applyEvaluationFilters,
-  buildEvaluatorMarks,
   decision1Triplet,
+  evaluatorMarksForSave,
   flashLiteTriplet,
   hasDisagreement,
   sortEvaluationRows,
@@ -23,6 +23,13 @@ import { LabelStore } from "../label/LabelStore.ts";
 
 const EvaluationPostSchema = Schema.Struct({
   truth: EvaluationTruthSchema,
+  evaluators: Schema.optional(
+    Schema.Struct({
+      yolox: Schema.optionalKey(EvaluatorMarkSchema),
+      flash_lite: Schema.optionalKey(EvaluatorMarkSchema),
+      decision1: Schema.optionalKey(EvaluatorMarkSchema),
+    }),
+  ),
   by: Schema.String.pipe(Schema.optional),
 });
 
@@ -158,7 +165,7 @@ const ratingHandler = Effect.gen(function* () {
     frameId,
     at: now,
     truth: body.value.truth,
-    evaluators: buildEvaluatorMarks(record, body.value.truth),
+    evaluators: evaluatorMarksForSave(record, body.value.truth, body.value.evaluators),
     channel: "dashboard" as const,
     by: body.value.by ?? "lan",
     source: "human_explicit" as const,

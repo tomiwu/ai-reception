@@ -107,6 +107,21 @@ export const buildEvaluatorMarks = (
   };
 };
 
+// Manual marks from the dashboard override auto marks for the same evaluator keys.
+export const evaluatorMarksForSave = (
+  record: EvaluationRecord,
+  truth: EvaluationTruth,
+  overrides?: EvaluationRating["evaluators"],
+): EvaluationRating["evaluators"] => {
+  const base = buildEvaluatorMarks(record, truth);
+  return {
+    ...base,
+    ...(overrides?.yolox === undefined ? {} : { yolox: overrides.yolox }),
+    ...(overrides?.flash_lite === undefined ? {} : { flash_lite: overrides.flash_lite }),
+    ...(overrides?.decision1 === undefined ? {} : { decision1: overrides.decision1 }),
+  };
+};
+
 export const disagreesWithHumanTruth = (
   record: EvaluationRecord,
   truth: EvaluationTruth,

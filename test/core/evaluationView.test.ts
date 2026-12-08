@@ -3,6 +3,7 @@ import type { EvaluationRecord } from "../../src/core/evaluationRecord.ts";
 import {
   applyEvaluationFilters,
   buildEvaluatorMarks,
+  evaluatorMarksForSave,
   compareEvaluationRows,
   flashLiteTriplet,
   hasDisagreement,
@@ -156,5 +157,13 @@ describe("evaluation view", () => {
     expect(marks.decision1?.correct).toBe(true);
     const bad = buildEvaluatorMarks(row, { waitingGuest: false, staffPresent: false });
     expect(bad.yolox?.correct).toBe(false);
+  });
+
+  it("lets manual marks override auto marks for one evaluator", () => {
+    const row = okRecord();
+    const truth = { waitingGuest: true, staffPresent: false };
+    const marks = evaluatorMarksForSave(row, truth, { yolox: { correct: false } });
+    expect(marks.yolox?.correct).toBe(false);
+    expect(marks.flash_lite?.correct).toBe(true);
   });
 });
