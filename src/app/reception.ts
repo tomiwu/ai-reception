@@ -35,18 +35,15 @@ export type ReceptionOptions = {
   readonly settings: VisitSettings;
   readonly occupancy: Stream.Stream<Occupancy>;
   readonly camera: Stream.Stream<CameraSignal>;
-  /** Fakes the Telegram-first-alert signal in unit tests. Do not set in production. */
-  readonly testExtraInputs?: Stream.Stream<VisitInput>;
 };
 
 const millisToSeconds = (millis: number): number => Math.max(0, Math.floor(millis / 1000));
 
+const logTelegramFailure = (error: TelegramError) =>
+  Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`);
+
 const runNotify = (effect: Effect.Effect<void, TelegramError>) =>
-  effect.pipe(
-    Effect.catchTag("TelegramError", (error) =>
-      Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`),
-    ),
-  );
+  effect.pipe(Effect.catchTag("TelegramError", logTelegramFailure));
 
 type WaitCommand = Extract<Command, { readonly _tag: "SendWaitMessage" }>;
 
@@ -54,9 +51,7 @@ type CommandDeps = {
   readonly startedAtRef: Ref.Ref<Map<string, number>>;
   readonly activeVisit: Ref.Ref<Option.Option<string>>;
   readonly notifyGate: Ref.Ref<VisitState>;
-  readonly visitSettings: VisitSettings;
-  readonly commandQueue: Queue.Queue<Command>;
-  readonly visitStore: VisitStateStore["Service"] | undefined;
+  readonly visitStore: VisitStateStore["Service"];
   readonly waitMs: number;
   readonly clientApi: ClientApiEvents["Service"] | undefined;
   readonly outcome: AlertOutcomeService["Service"] | undefined;
@@ -66,14 +61,11 @@ type CommandDeps = {
   readonly retryLater: (command: WaitCommand) => Effect.Effect<void>;
   readonly timeZone: string;
   readonly visitInputs: Queue.Enqueue<VisitInput>;
-  readonly useTestExtraInputs: boolean;
 };
 
 // A blocked alert is checked again only while its visit waits for staff.
 const stillWaits = (state: VisitState, visitId: string): boolean =>
-  (state._tag === "Waiting" || state._tag === "Leaving") &&
-  state.visitId === visitId &&
-  !state.acknowledged;
+  isOpenVisit(state) && state.visitId === visitId && !state.acknowledged;
 
 const handleCommand = (
   command: Command,
@@ -90,7 +82,6 @@ const handleCommand = (
     retryLater,
     timeZone,
     visitInputs,
-    useTestExtraInputs,
   }: CommandDeps,
 ) =>
   Effect.gen(function* () {
@@ -148,28 +139,14 @@ const handleCommand = (
       if (clientApi !== undefined) {
         yield* clientApi.onCommand(command, now);
       }
-      const stored = yield* notifier
+      const sent = yield* notifier
         .sendWait(
           { visitId: command.visitId, startedAtMillis: command.startedAt },
           Option.getOrUndefined(photo),
         )
-        .pipe(
-          Effect.catchTag("TelegramError", (error) =>
-            Effect.gen(function* () {
-              yield* Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`);
-              return undefined;
-            }),
-          ),
-        );
-      if (stored === undefined) {
-        return;
-      }
-      if (visitStore !== undefined) {
-        yield* visitStore.setTelegramMessages([
-          { messageId: stored.messageId, hasPhoto: stored.hasPhoto },
-        ]);
-      }
-      if (!useTestExtraInputs) {
+        .pipe(Effect.tapError(logTelegramFailure), Effect.option);
+      if (Option.isSome(sent)) {
+        yield* visitStore.setTelegramMessages([sent.value]);
         yield* Queue.offer(visitInputs, { _tag: "FirstAlertSent", at: now });
       }
       return;
@@ -194,6 +171,8 @@ const handleCommand = (
         next.delete(command.visitId);
         return next;
       });
+      // The next visit must not reply to the messages of this visit after a restart.
+      yield* visitStore.setTelegramMessages([]);
       return;
     }
 
@@ -239,7 +218,24 @@ export const runReception = (
     const updates = yield* Updates;
     const activeVisit = yield* ActiveVisit;
     const notifyGate = yield* VisitNotifyGate;
-    const startedAtRef = yield* Ref.make(new Map<string, number>());
+    const visitStore = yield* VisitStateStore;
+    const notifier = yield* Notifier;
+    // A visit restored after a restart with a sent first alert gets its later messages
+    // (reminders, "Staff came", "Guest left") as replies to the same alert.
+    const restored = yield* Ref.get(notifyGate);
+    const restoredAlert = isOpenVisit(restored) && restored.firstAlertSent ? restored : undefined;
+    const startedAtRef = yield* Ref.make(
+      new Map(
+        restoredAlert === undefined ? [] : [[restoredAlert.visitId, restoredAlert.startedAt]],
+      ),
+    );
+    if (restoredAlert !== undefined) {
+      yield* Ref.set(activeVisit, Option.some(restoredAlert.visitId));
+      const [message] = yield* visitStore.telegramMessages();
+      if (message !== undefined) {
+        yield* notifier.restoreVisitMessage(restoredAlert.visitId, message);
+      }
+    }
     const config = yield* SettingsConfig;
     const timeZone = config.tz ?? "Europe/Warsaw";
     const alertFrames = Option.getOrUndefined(yield* Effect.serviceOption(AlertFrames));
@@ -249,16 +245,6 @@ export const runReception = (
     const barFeedback = Option.getOrUndefined(yield* Effect.serviceOption(ClientFeedback));
     const outcome = Option.getOrUndefined(yield* Effect.serviceOption(AlertOutcomeService));
     const feedbackSink = Option.getOrUndefined(yield* Effect.serviceOption(FeedbackSink));
-    const visitStore = yield* VisitStateStore;
-    const notifier = yield* Notifier;
-    const restored = yield* Ref.get(notifyGate);
-    if (isOpenVisit(restored)) {
-      const messages = yield* visitStore.telegramMessages();
-      const first = messages[0];
-      if (first !== undefined) {
-        yield* notifier.restoreVisitMessage(restored.visitId, first.messageId, first.hasPhoto);
-      }
-    }
     // Each "I am coming" tap in Telegram is an alert answer.
     const recordTap = (tap: ButtonTap) =>
       feedbackSink === undefined
@@ -296,8 +282,6 @@ export const runReception = (
       startedAtRef,
       activeVisit,
       notifyGate,
-      visitSettings: options.settings,
-      commandQueue,
       visitStore,
       waitMs: options.settings.waitMs,
       clientApi,
@@ -312,7 +296,6 @@ export const runReception = (
         ),
       timeZone,
       visitInputs,
-      useTestExtraInputs: options.testExtraInputs !== undefined,
     };
     const dueRetries = Stream.fromQueue(retries).pipe(
       Stream.filterEffect((command) =>
@@ -337,7 +320,7 @@ export const runReception = (
           barFeedback?.dismisses ?? Stream.never,
         ),
         camera: options.camera,
-        extraInputs: options.testExtraInputs ?? Stream.fromQueue(visitInputs),
+        extraInputs: Stream.fromQueue(visitInputs),
       },
       commandQueue,
     );

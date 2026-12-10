@@ -278,17 +278,50 @@ describe("runReception alert-photo retry", () => {
         });
       }
       yield* Fiber.interrupt(fiber);
-      return checks;
+      return { checks, sentStartedAt: yield* Ref.get(sentAt) };
     });
 
   it.effect("checks a blocked visit again after the retry time, not before", () =>
     Effect.gen(function* () {
       const guestWaits = Stream.make({ guest: true, staff: false, at: 0 });
-      expect(yield* run([{ _tag: "Blocked" }, { _tag: "Send" }], guestWaits)).toEqual([
+      const { checks } = yield* run([{ _tag: "Blocked" }, { _tag: "Send" }], guestWaits);
+      expect(checks).toEqual([
         { confirms: 1, sent: 0 },
         { confirms: 1, sent: 0 },
         { confirms: 2, sent: 1 },
       ]);
+    }),
+  );
+
+  it.effect("sends one first alert with the same visit after a blocked alert and a gap", () =>
+    Effect.gen(function* () {
+      // A 10 s gap is shorter than the gone time (15 s). The retry at 40 s uses visit-10000.
+      const flicker = Stream.concat(
+        Stream.make<Array<Occupancy>>({ guest: true, staff: false, at: 0 }),
+        Stream.fromEffect(
+          Effect.as(Effect.sleep(Duration.millis(15_000)), {
+            guest: false,
+            staff: false,
+            at: 15_000,
+          }),
+        ),
+      ).pipe(
+        Stream.concat(
+          Stream.fromEffect(
+            Effect.as(Effect.sleep(Duration.millis(10_000)), {
+              guest: true,
+              staff: false,
+              at: 25_000,
+            }),
+          ),
+        ),
+      );
+      const { checks, sentStartedAt } = yield* run(
+        [{ _tag: "Blocked" }, { _tag: "Send" }],
+        flicker,
+      );
+      expect(checks.at(-1)).toEqual({ confirms: 2, sent: 1 });
+      expect(sentStartedAt).toEqual([10_000]);
     }),
   );
 
@@ -300,7 +333,7 @@ describe("runReception alert-photo retry", () => {
         Stream.make(waits),
         Stream.fromEffect(Effect.as(Effect.sleep(Duration.millis(15_000)), served)),
       );
-      expect(yield* run([{ _tag: "Blocked" }], staffCame)).toEqual([
+      expect((yield* run([{ _tag: "Blocked" }], staffCame)).checks).toEqual([
         { confirms: 1, sent: 0 },
         { confirms: 1, sent: 0 },
         { confirms: 1, sent: 0 },

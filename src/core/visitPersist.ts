@@ -1,13 +1,13 @@
-import { Schema } from "effect";
-import type { VisitState } from "./visit.ts";
-import { resumeOpenVisit } from "./visit.ts";
+import { Option, Schema } from "effect";
+import { resumeOpenVisit, type VisitState } from "./visit.ts";
 
 const telegramMessageSchema = Schema.Struct({
   messageId: Schema.Int,
   hasPhoto: Schema.Boolean,
 });
 
-export const visitPersistedSchema = Schema.Struct({
+// The content of `<DATA_DIR>/visit-state.json`.
+const visitPersistedSchema = Schema.Struct({
   stateTag: Schema.Literals([
     "idle",
     "awaiting_staff_leave",
@@ -23,7 +23,6 @@ export const visitPersistedSchema = Schema.Struct({
   acknowledged: Schema.optional(Schema.Boolean),
   firstAlertSent: Schema.optional(Schema.Boolean),
   firstAlertAt: Schema.optional(Schema.Number),
-  cameraStale: Schema.optional(Schema.Boolean),
   reminderNotBefore: Schema.optional(Schema.Number),
   waitingSince: Schema.optional(Schema.Number),
   cooldownUntil: Schema.optional(Schema.Number),
@@ -31,44 +30,12 @@ export const visitPersistedSchema = Schema.Struct({
   telegramMessages: Schema.optional(Schema.Array(telegramMessageSchema)),
 });
 
-export type VisitPersisted = typeof visitPersistedSchema.Type;
+type VisitPersisted = typeof visitPersistedSchema.Type;
 export type PersistedTelegramMessage = typeof telegramMessageSchema.Type;
 
-const openFieldsFrom = (value: VisitPersisted) => ({
-  visitId: value.visitId ?? "visit-0",
-  startedAt: value.startedAt ?? 0,
-  lastGuestSeenAt: value.lastGuestSeenAt ?? value.startedAt ?? 0,
-  remindersSent: value.remindersSent ?? 0,
-  acknowledged: value.acknowledged ?? false,
-  firstAlertSent: value.firstAlertSent ?? false,
-  firstAlertAt: value.firstAlertAt,
-  cameraStale: value.cameraStale ?? false,
-  reminderNotBefore: value.reminderNotBefore,
-});
-
-const openPersisted = (
-  state: Extract<VisitState, { readonly _tag: "Waiting" | "Leaving" }>,
-  telegramMessages: ReadonlyArray<PersistedTelegramMessage> | undefined,
-): VisitPersisted => ({
-  stateTag: state._tag === "Waiting" ? "waiting" : "leaving",
-  visitId: state.visitId,
-  startedAt: state.startedAt,
-  lastGuestSeenAt: state.lastGuestSeenAt,
-  remindersSent: state.remindersSent,
-  acknowledged: state.acknowledged,
-  firstAlertSent: state.firstAlertSent,
-  firstAlertAt: state.firstAlertAt,
-  cameraStale: state.cameraStale,
-  reminderNotBefore: state.reminderNotBefore,
-  telegramMessages:
-    telegramMessages === undefined || telegramMessages.length === 0
-      ? undefined
-      : [...telegramMessages],
-});
-
-export const encodeVisitState = (
+const encodeVisitState = (
   state: VisitState,
-  telegramMessages: ReadonlyArray<PersistedTelegramMessage> | undefined,
+  telegramMessages: ReadonlyArray<PersistedTelegramMessage>,
 ): VisitPersisted => {
   switch (state._tag) {
     case "Idle":
@@ -82,37 +49,77 @@ export const encodeVisitState = (
         cooldownGuestSince: state.guestSince,
       };
     case "Present":
-      return {
-        stateTag: "present",
-        waitingSince: state.waitingSince,
-      };
+      return { stateTag: "present", waitingSince: state.waitingSince };
     case "Waiting":
     case "Leaving":
-      return openPersisted(state, telegramMessages);
+      return {
+        stateTag: state._tag === "Waiting" ? "waiting" : "leaving",
+        visitId: state.visitId,
+        startedAt: state.startedAt,
+        lastGuestSeenAt: state.lastGuestSeenAt,
+        remindersSent: state.remindersSent,
+        acknowledged: state.acknowledged,
+        firstAlertSent: state.firstAlertSent,
+        firstAlertAt: state.firstAlertAt,
+        reminderNotBefore: state.reminderNotBefore,
+        telegramMessages: telegramMessages.length === 0 ? undefined : [...telegramMessages],
+      };
   }
 };
 
-export const decodeVisitState = (value: VisitPersisted): VisitState | undefined => {
+// Returns undefined when the file does not describe a valid state.
+// An open visit resumes in `Leaving`. The camera signal starts again after a restart,
+// thus the visit starts with `cameraStale` false.
+const decodeVisitState = (value: VisitPersisted): VisitState | undefined => {
   switch (value.stateTag) {
     case "idle":
       return { _tag: "Idle" };
     case "awaiting_staff_leave":
       return { _tag: "AwaitingStaffLeave" };
     case "cooldown":
-      if (value.cooldownUntil === undefined) {
-        return undefined;
-      }
-      return {
-        _tag: "Cooldown",
-        until: value.cooldownUntil,
-        guestSince: value.cooldownGuestSince,
-      };
+      return value.cooldownUntil === undefined
+        ? undefined
+        : { _tag: "Cooldown", until: value.cooldownUntil, guestSince: value.cooldownGuestSince };
     case "present":
       return { _tag: "Present", waitingSince: value.waitingSince };
     case "waiting":
-    case "leaving":
-      return resumeOpenVisit(openFieldsFrom(value));
+    case "leaving": {
+      const { visitId, startedAt, lastGuestSeenAt } = value;
+      if (visitId === undefined || startedAt === undefined || lastGuestSeenAt === undefined) {
+        return undefined;
+      }
+      return resumeOpenVisit({
+        visitId,
+        startedAt,
+        lastGuestSeenAt,
+        remindersSent: value.remindersSent ?? 0,
+        acknowledged: value.acknowledged ?? false,
+        firstAlertSent: value.firstAlertSent ?? false,
+        firstAlertAt: value.firstAlertAt,
+        cameraStale: false,
+        reminderNotBefore: value.reminderNotBefore,
+      });
+    }
   }
 };
 
-export const decodeVisitStateEffect = Schema.decodeUnknownEffect(visitPersistedSchema);
+export type LoadedVisitState = {
+  readonly state: VisitState;
+  readonly telegramMessages: ReadonlyArray<PersistedTelegramMessage>;
+};
+
+export const visitStateFileText = (
+  state: VisitState,
+  telegramMessages: ReadonlyArray<PersistedTelegramMessage>,
+): string => `${JSON.stringify(encodeVisitState(state, telegramMessages))}\n`;
+
+const decodeFile = Schema.decodeUnknownOption(Schema.fromJsonString(visitPersistedSchema));
+
+// Returns undefined when the text is not a valid visit state file.
+export const parseVisitStateFile = (text: string): LoadedVisitState | undefined => {
+  const value = Option.getOrUndefined(decodeFile(text));
+  const state = value === undefined ? undefined : decodeVisitState(value);
+  return value === undefined || state === undefined
+    ? undefined
+    : { state, telegramMessages: value.telegramMessages ?? [] };
+};

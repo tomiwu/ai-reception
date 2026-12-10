@@ -18,15 +18,12 @@ export type StoredMessage = {
 };
 
 export interface NotifierService {
-  readonly restoreVisitMessage: (
-    visitId: string,
-    messageId: number,
-    hasPhoto: boolean,
-  ) => Effect.Effect<void>;
+  // After a restart: later messages of the visit reply to this saved alert.
+  readonly restoreVisitMessage: (visitId: string, message: StoredMessage) => Effect.Effect<void>;
   readonly sendWait: (
     visit: Visit,
     photo: Frame | undefined,
-  ) => Effect.Effect<StoredMessage | undefined, TelegramError>;
+  ) => Effect.Effect<StoredMessage, TelegramError>;
   readonly sendReminder: (
     visit: Visit,
     reminderIndex: number,
@@ -76,12 +73,8 @@ export const NotifierLive: Layer.Layer<
         yield* client.editMessageText({ messageId: stored.messageId, text });
       });
 
-    const storeMessage = (visitId: string, messageId: number, hasPhoto: boolean) =>
-      Ref.update(messageIds, (map) => {
-        const next = new Map(map);
-        next.set(visitId, { messageId, hasPhoto });
-        return next;
-      });
+    const storeMessage = (visitId: string, message: StoredMessage) =>
+      Ref.update(messageIds, (map) => new Map(map).set(visitId, message));
 
     const sendWaitText = (visit: Visit, text: string) =>
       Effect.gen(function* () {
@@ -89,14 +82,13 @@ export const NotifierLive: Layer.Layer<
           text,
           replyMarkup: waitMarkup(visit.visitId),
         });
-        const stored = { messageId, hasPhoto: false };
-        yield* storeMessage(visit.visitId, messageId, false);
-        return stored;
+        const message = { messageId, hasPhoto: false };
+        yield* storeMessage(visit.visitId, message);
+        return message;
       });
 
     return {
-      restoreVisitMessage: (visitId, messageId, hasPhoto) =>
-        storeMessage(visitId, messageId, hasPhoto),
+      restoreVisitMessage: storeMessage,
       sendWait: (visit, photo) =>
         Effect.gen(function* () {
           const text = waitMessageText(visit.startedAtMillis, timeZone);
@@ -124,7 +116,7 @@ export const NotifierLive: Layer.Layer<
             return yield* sendWaitText(visit, text);
           }
           const message = { messageId: sent.value.messageId, hasPhoto: true };
-          yield* storeMessage(visit.visitId, message.messageId, true);
+          yield* storeMessage(visit.visitId, message);
           return message;
         }),
 

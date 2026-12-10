@@ -517,10 +517,25 @@ const toConfigError = (error: Schema.SchemaError): ConfigError => {
 
 const decodeSettings = Schema.decodeUnknownEffect(SettingsSchema, { errors: "all" });
 
+// Issue 118 replaced this key with `VISIT_GONE_SECONDS`. The service ignores it.
+const replacedKeys = [
+  { key: `${PREFIX}_EMPTY_SECONDS`, replacement: `${PREFIX}_VISIT_GONE_SECONDS` },
+] as const;
+
+const warnReplacedKeys = (env: { readonly [key: string]: string | undefined }) =>
+  Effect.forEach(
+    replacedKeys.filter(({ key }) => env[key] !== undefined),
+    (item) => Effect.logWarning({ event: "config_key_replaced", ...item }),
+    { discard: true },
+  );
+
 export const loadSettings = (env: {
   readonly [key: string]: string | undefined;
 }): Effect.Effect<Settings, ConfigError> =>
-  decodeSettings(readEnvRecord(env)).pipe(Effect.mapError(toConfigError));
+  decodeSettings(readEnvRecord(env)).pipe(
+    Effect.mapError(toConfigError),
+    Effect.tap(() => warnReplacedKeys(env)),
+  );
 
 export class SettingsConfig extends Context.Service<SettingsConfig, Settings>()("SettingsConfig") {}
 

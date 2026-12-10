@@ -21,16 +21,6 @@ export const visitSettingsFrom = (settings: Settings): VisitSettings => ({
   maxReminders: settings.maxReminders ?? 5,
 });
 
-const warnLegacyEmptySeconds = Effect.gen(function* () {
-  if (process.env.AI_RECEPTION_EMPTY_SECONDS !== undefined) {
-    yield* Effect.logWarning({
-      event: "config_deprecated",
-      key: "AI_RECEPTION_EMPTY_SECONDS",
-      replacement: "AI_RECEPTION_VISIT_GONE_SECONDS",
-    });
-  }
-});
-
 // No secrets. The camera URL has no credentials, but only the host is logged.
 const logStartup = (settings: Settings) =>
   Effect.logInfo({
@@ -69,7 +59,6 @@ const logLlmUsage = Effect.gen(function* () {
 // Frames -> zone crops -> gated labels -> occupancy -> visit machine -> Telegram.
 export const runService = Effect.gen(function* () {
   const settings = yield* SettingsConfig;
-  yield* warnLegacyEmptySeconds;
   yield* logStartup(settings);
   const { stream, status } = yield* makeFrameStream(settings.frameSeconds ?? 2);
   const reception = yield* ReceptionStateService;

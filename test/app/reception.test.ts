@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 import {
   Clock,
@@ -18,11 +21,15 @@ import { cameraStatusStream } from "../../src/app/cameraStatus.ts";
 import { AlertOutcomeService } from "../../src/app/AlertOutcomeService.ts";
 import { AlertPhotoConfirmPassLive } from "../../src/app/AlertPhotoConfirm.ts";
 import { runReception } from "../../src/app/reception.ts";
-import { VisitStateStoreMemory } from "../../src/app/VisitStateStore.ts";
+import { VisitNotifyGateLive } from "../../src/app/VisitNotifyGate.ts";
+import {
+  makeVisitStateStore,
+  VisitStateStore,
+  VisitStateStoreMemory,
+} from "../../src/app/VisitStateStore.ts";
 import { visitGateTestLayer } from "../helpers/visitTestLayers.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
-import type { VisitInput, VisitSettings } from "../../src/core/visit.ts";
-import { testFirstAlertStream } from "../helpers/visitTestUtil.ts";
+import type { VisitSettings } from "../../src/core/visit.ts";
 import type { FrameStreamStatus } from "../../src/frames/frameStream.ts";
 import { editMessageText } from "../../src/notify/messages.ts";
 import { Notifier, type NotifierService } from "../../src/notify/Notifier.ts";
@@ -160,20 +167,10 @@ const guestAt = (leaveAt: number) =>
     ),
   );
 
-const firstAlertAt = 10_000;
-
 const receptionOpts = (
   occupancy: Stream.Stream<{ guest: boolean; staff: boolean; at: number }>,
-  alertAt = firstAlertAt,
   camera: Stream.Stream<{ _tag: "CameraStale" | "CameraOk"; at: number }> = noCamera,
-  testExtraInputs: Stream.Stream<VisitInput> | undefined = testFirstAlertStream(alertAt),
-) =>
-  ({
-    settings,
-    occupancy,
-    camera,
-    testExtraInputs,
-  }) as const;
+) => ({ settings, occupancy, camera });
 
 describe("reception", () => {
   it.effect(
@@ -189,7 +186,7 @@ describe("reception", () => {
           handleCallback: () => Effect.void,
         });
         const fiber = yield* runReception(
-          receptionOpts(Stream.fromIterable([{ guest: true, staff: false, at: 4_000 }]), 14_000),
+          receptionOpts(Stream.fromIterable([{ guest: true, staff: false, at: 4_000 }])),
         ).pipe(
           Effect.provide(
             Layer.mergeAll(
@@ -465,6 +462,87 @@ describe("reception", () => {
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
 
+  it.effect(
+    "resumes a saved visit after a restart: no new first alert, same alert for later messages",
+    () =>
+      Effect.gen(function* () {
+        const dir = yield* Effect.acquireRelease(
+          Effect.promise(() => mkdtemp(join(tmpdir(), "reception-restart-"))),
+          (path) => Effect.promise(() => rm(path, { recursive: true, force: true })),
+        );
+        const path = join(dir, "visit-state.json");
+        // The service stopped at 95 s. The alert of visit-10000 went out, with 1 reminder.
+        const before = yield* makeVisitStateStore(path);
+        yield* before.setTelegramMessages([{ messageId: 4242, hasPhoto: false }]);
+        yield* before.saveState({
+          _tag: "Waiting",
+          visitId: "visit-10000",
+          startedAt: 10_000,
+          lastGuestSeenAt: 95_000,
+          remindersSent: 1,
+          acknowledged: false,
+          firstAlertSent: true,
+          firstAlertAt: 10_000,
+          cameraStale: false,
+          reminderNotBefore: undefined,
+        });
+        yield* TestClock.adjust(100_000);
+
+        // The guest is still there at the restart and leaves at 200 s.
+        const occupancy = Stream.concat(
+          Stream.make({ guest: true, staff: false, at: 100_000 }),
+          Stream.fromEffect(
+            Effect.as(Effect.sleep(Duration.millis(100_000)), {
+              guest: false,
+              staff: false,
+              at: 200_000,
+            }),
+          ),
+        );
+        const activeVisit = yield* Ref.make(Option.none<string>());
+        const restoredMessages: Array<unknown> = [];
+        // Load from the file. Later saves stay in memory: real file I/O does not follow TestClock.
+        const after = { ...(yield* makeVisitStateStore(path)), saveState: () => Effect.void };
+        const fiber = yield* Effect.gen(function* () {
+          const recorder = yield* NotifierTestRecorder;
+          const notifier = yield* Notifier;
+          const recording = Layer.succeed(Notifier, {
+            ...notifier,
+            restoreVisitMessage: (visitId, message) =>
+              Effect.sync(() => restoredMessages.push([visitId, message.messageId])),
+          });
+          const fiber = yield* runReception(receptionOpts(occupancy)).pipe(
+            Effect.provide(recording),
+            Effect.forkDetach,
+          );
+          yield* Effect.yieldNow;
+          assert.deepStrictEqual(yield* Ref.get(activeVisit), Option.some("visit-10000"));
+          yield* TestClock.adjust(120_000);
+          const calls = yield* recorder.calls;
+          assert.deepStrictEqual(
+            calls.map((call) => [call._tag, call.visit.visitId]),
+            [
+              ["sendReminder", "visit-10000"],
+              ["sendReminder", "visit-10000"],
+              ["sendEventReply", "visit-10000"],
+            ],
+          );
+          return fiber;
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.fresh(NotifierTestLive),
+              VisitNotifyGateLive.pipe(Layer.provideMerge(Layer.succeed(VisitStateStore, after))),
+              updatesLayer(activeVisit, blockingClient()),
+              Layer.succeed(SettingsConfig, chatSettings),
+            ),
+          ),
+        );
+        yield* Fiber.interrupt(fiber);
+        assert.deepStrictEqual(restoredMessages, [["visit-10000", 4242]]);
+      }) as unknown as Effect.Effect<void, never, Scope.Scope>,
+  );
+
   it.effect("closes a served visit when the guest leaves, with no guest-left message", () =>
     Effect.gen(function* () {
       const activeVisit = yield* Ref.make(Option.none<string>());
@@ -577,7 +655,9 @@ describe("reception", () => {
         };
 
         const fiber = yield* Effect.gen(function* () {
-          const fiber = yield* runReception(receptionOpts(guestHeld)).pipe(Effect.forkDetach);
+          const fiber = yield* runReception(receptionOpts(guestAt(200_000))).pipe(
+            Effect.forkDetach,
+          );
 
           yield* Effect.yieldNow;
           yield* TestClock.adjust(10_001);
@@ -587,6 +667,11 @@ describe("reception", () => {
           let seen = yield* Ref.get(calls);
           assert(seen.some((call) => call._tag === "sendWait"));
           assert.deepStrictEqual(reminderSeconds(seen), [120]);
+
+          // The guest leaves at 200 s. "Guest left" follows after the gone time.
+          yield* TestClock.adjust(90_000);
+          seen = yield* Ref.get(calls);
+          assert(seen.some((call) => call._tag === "sendEventReply"));
 
           return fiber;
         }).pipe(
@@ -639,9 +724,7 @@ describe("reception", () => {
           edit: (visit, kind) => record({ _tag: "edit", visit, kind }),
         };
 
-        const fiber = yield* runReception(
-          receptionOpts(guestAt(65_000), firstAlertAt, noCamera, undefined),
-        ).pipe(
+        const fiber = yield* runReception(receptionOpts(guestAt(65_000))).pipe(
           Effect.provide(
             Layer.mergeAll(
               Layer.succeed(Notifier, notifier),
@@ -691,7 +774,6 @@ describe("reception", () => {
           const fiber = yield* runReception(
             receptionOpts(
               Stream.fromIterable([{ guest: true, staff: false, at: 0 }]),
-              firstAlertAt,
               cameraStatusStream(status, 30_000),
             ),
           ).pipe(Effect.forkDetach);

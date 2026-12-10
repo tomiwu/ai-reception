@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Redacted } from "effect";
+import { Effect, Logger, Redacted } from "effect";
 import {
   ConfigError,
   ConfigLive,
@@ -103,6 +103,26 @@ describe("loadSettings", () => {
         );
         expect(error.keys).toEqual([`${PREFIX}_DECISION1_QUESTIONS_JSON`]);
       }
+    }),
+  );
+
+  it.effect("ignores the replaced EMPTY_SECONDS key and logs one warning", () =>
+    Effect.gen(function* () {
+      const warnings: Array<string> = [];
+      const settings = yield* loadSettings({ ...validEnv, [`${PREFIX}_EMPTY_SECONDS`]: "15" }).pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make<unknown, void>((options) => {
+              warnings.push(`${options.logLevel} ${JSON.stringify(options.message)}`);
+            }),
+          ]),
+        ),
+      );
+      expect(settings.visitGoneSeconds).toBe(180);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("Warn");
+      expect(warnings[0]).toContain(`${PREFIX}_EMPTY_SECONDS`);
+      expect(warnings[0]).toContain(`${PREFIX}_VISIT_GONE_SECONDS`);
     }),
   );
 

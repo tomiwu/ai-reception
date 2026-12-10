@@ -2,14 +2,27 @@ import { describe, expect, it } from "vitest";
 import {
   type Command,
   nextWakeUp,
+  resumeOpenVisit,
   step,
   type VisitInput,
+  type VisitSettings,
   type VisitState,
+  visitLogEvents,
 } from "../../src/core/visit.ts";
-import { defaultVisitSettings, firstAlert, testVisitSettings } from "../helpers/visitTestUtil.ts";
 
-const settings = testVisitSettings;
-const issueSettings = defaultVisitSettings;
+// The defaults of issue 118.
+const issueSettings: VisitSettings = {
+  waitMs: 10_000,
+  visitGoneMs: 180_000,
+  reopenCooldownMs: 120_000,
+  reminderMs: 60_000,
+  maxReminders: 5,
+};
+
+// A short gone time for the older table tests.
+const settings: VisitSettings = { ...issueSettings, visitGoneMs: 15_000 };
+
+const firstAlert = (at: number): VisitInput => ({ _tag: "FirstAlertSent", at });
 
 const waitingDefaults = {
   firstAlertSent: true,
@@ -121,6 +134,7 @@ describe("visit step", () => {
     };
     const { state, commands } = applyInput(waiting, occ(false, 100_000));
     expect(commands).toEqual([]);
+    // The gone time counts from the change to empty, not from the last occupied change.
     expect(state).toEqual({
       _tag: "Leaving",
       visitId: "visit-10000",
@@ -128,8 +142,9 @@ describe("visit step", () => {
       remindersSent: 0,
       acknowledged: false,
       ...waitingDefaults,
+      lastGuestSeenAt: 100_000,
     });
-    expect(nextWakeUp(settings, state)).toBe(25_000);
+    expect(nextWakeUp(settings, state)).toBe(115_000);
   });
 
   it("ends the visit after EMPTY_SECONDS and edits the message", () => {
@@ -450,7 +465,7 @@ describe("visit step", () => {
     ]);
     const sameTime = applyInput(first.state, tick(140_000));
     expect(sameTime.commands).toEqual([]);
-    expect(nextWakeUp(settings, sameTime.state)).toBe(200_000);
+    expect(applyInput(sameTime.state, tick(199_999)).commands).toEqual([]);
     const second = applyInput(sameTime.state, tick(200_000));
     expect(second.commands).toEqual([
       {
@@ -479,7 +494,10 @@ describe("visit step", () => {
     expect(first.commands.map((command) => command._tag)).toEqual(["SendReminder"]);
     const burst = applyInput(first.state, tick(260_000));
     expect(burst.commands).toEqual([]);
-    expect(nextWakeUp(settings, burst.state)).toBe(320_000);
+    expect(applyInput(burst.state, tick(319_999)).commands).toEqual([]);
+    expect(applyInput(burst.state, tick(320_000)).commands.map((c) => c._tag)).toEqual([
+      "SendReminder",
+    ]);
   });
 
   it("keeps reminders paused when the guest returns during a camera gap", () => {
@@ -622,7 +640,7 @@ describe("visit command helpers", () => {
     expect(nextWakeUp(settings, idle)).toBeUndefined();
   });
 
-  it("has no reminder wake time after acknowledge", () => {
+  it("wakes only to refresh the guest seen time after acknowledge", () => {
     const waiting: VisitState = {
       _tag: "Waiting",
       visitId: "visit-10000",
@@ -631,7 +649,11 @@ describe("visit command helpers", () => {
       acknowledged: true,
       ...waitingDefaults,
     };
-    expect(nextWakeUp(settings, waiting)).toBeUndefined();
+    // A third of the gone time (15 s) after the guest was last seen at 10 s.
+    expect(nextWakeUp(settings, waiting)).toBe(15_000);
+    const refreshed = applyInput(waiting, tick(15_000));
+    expect(refreshed.commands).toEqual([]);
+    expect(refreshed.state).toMatchObject({ lastGuestSeenAt: 15_000 });
   });
 
   it("wakes only for visit end when leaving and acknowledged", () => {
@@ -793,17 +815,18 @@ describe("visit acknowledge guards", () => {
     expect(nextWakeUp(settings, state)).toBeUndefined();
   });
 
-  it("sends a new wait message after staff leaves and the guest waits again", () => {
+  it("opens a new visit only after the guest stays for the gone time when staff left", () => {
     const { commands } = runAll(idle, [
       occ(true, 0),
       tick(10_000),
       occ(true, 20_000, true),
       occ(true, 30_000),
-      tick(150_000),
+      tick(44_999),
+      tick(45_000),
     ]);
     expect(commands.filter((c) => c._tag === "SendWaitMessage")).toEqual([
       { _tag: "SendWaitMessage", visitId: "visit-10000", startedAt: 10_000 },
-      { _tag: "SendWaitMessage", visitId: "visit-40000", startedAt: 40_000 },
+      { _tag: "SendWaitMessage", visitId: "visit-45000", startedAt: 45_000 },
     ]);
   });
 
@@ -823,101 +846,292 @@ describe("visit acknowledge guards", () => {
   });
 });
 
-describe("issue 118 visit persistence rules", () => {
-  const runAllIssue = (inputs: ReadonlyArray<VisitInput>) =>
+describe("issue 118: one visit for each waiting guest", () => {
+  const run = (inputs: ReadonlyArray<VisitInput>, start: VisitState = idle) =>
     inputs.reduce<{ state: VisitState; commands: ReadonlyArray<Command> }>(
       (acc, input) => {
         const result = step(issueSettings, acc.state, input);
         return { state: result.state, commands: [...acc.commands, ...result.commands] };
       },
-      { state: idle, commands: [] },
+      { state: start, commands: [] },
     );
 
-  it("keeps one visit across a 30 s guest gap", () => {
-    const { commands } = runAllIssue([
-      occ(true, 0),
-      tick(10_000),
-      firstAlert(10_000),
+  const ticks = (from: number, to: number): ReadonlyArray<VisitInput> =>
+    Array.from({ length: Math.floor((to - from) / 10_000) + 1 }, (_, i) => tick(from + i * 10_000));
+
+  const ofTag = <T extends Command["_tag"]>(commands: ReadonlyArray<Command>, tag: T) =>
+    commands.filter((c): c is Extract<Command, { readonly _tag: T }> => c._tag === tag);
+
+  const replies = (commands: ReadonlyArray<Command>) =>
+    ofTag(commands, "SendEventReply").map((c) => c.kind);
+
+  // The guest arrives at 0. The first alert goes out at 10 s.
+  const alerted: ReadonlyArray<VisitInput> = [occ(true, 0), tick(10_000), firstAlert(10_000)];
+
+  it("keeps one visit, one first alert and the reminders across a 30 s gap", () => {
+    const { state, commands } = run([
+      ...alerted,
       occ(false, 20_000),
       tick(50_000),
       occ(true, 50_000),
-      tick(120_000),
+      ...ticks(60_000, 130_000),
     ]);
-    expect(commands.filter((c) => c._tag === "SendWaitMessage").length).toBe(1);
-    const ids = new Set(
-      commands
-        .filter((c) => c._tag === "SendWaitMessage" || c._tag === "SendReminder")
-        .map((c) => c.visitId),
-    );
-    expect(ids.size).toBe(1);
+    expect(ofTag(commands, "SendWaitMessage")).toHaveLength(1);
+    expect(ofTag(commands, "SendReminder").map((c) => [c.visitId, c.n])).toEqual([
+      ["visit-10000", 1],
+      ["visit-10000", 2],
+    ]);
+    expect(ofTag(commands, "EndVisit")).toEqual([]);
+    expect(state).toMatchObject({ _tag: "Waiting", visitId: "visit-10000" });
   });
 
-  it("replays the 10 Dec gap pattern with one first alert", () => {
-    const gaps = [42_000, 60_000, 30_000];
-    const inputs: VisitInput[] = [occ(true, 0), tick(10_000), firstAlert(10_000)];
+  it("keeps the visit after a short gap when the guest waited longer than the gone time", () => {
+    const { commands } = run([
+      ...alerted,
+      ...ticks(20_000, 400_000),
+      occ(false, 400_000),
+      ...ticks(410_000, 430_000),
+      occ(true, 430_000),
+      ...ticks(440_000, 600_000),
+    ]);
+    expect(ofTag(commands, "SendWaitMessage")).toHaveLength(1);
+    expect(ofTag(commands, "EndVisit")).toEqual([]);
+    expect(replies(commands)).toEqual([]);
+  });
+
+  it("replays the 10 Dec gaps (42 s, 60 s, 30 s) with one first alert, not 4", () => {
+    const inputs: Array<VisitInput> = [...alerted];
     let t = 10_000;
-    for (const gapMs of gaps) {
-      t += 1_000;
-      inputs.push(occ(false, t));
-      t += gapMs;
-      inputs.push(tick(t));
-      t += 1_000;
-      inputs.push(occ(true, t));
+    for (const gapMs of [42_000, 60_000, 30_000]) {
+      inputs.push(...ticks(t + 10_000, t + 120_000), occ(false, t + 120_000));
+      t += 120_000 + gapMs;
+      inputs.push(...ticks(t - gapMs + 10_000, t), occ(true, t));
     }
-    const { commands } = runAllIssue(inputs);
-    expect(commands.filter((c) => c._tag === "SendWaitMessage").length).toBe(1);
+    inputs.push(...ticks(t + 10_000, t + 120_000));
+    const { state, commands } = run(inputs);
+    expect(ofTag(commands, "SendWaitMessage")).toHaveLength(1);
+    expect(ofTag(commands, "EndVisit")).toEqual([]);
+    expect(ofTag(commands, "SendReminder")).toHaveLength(issueSettings.maxReminders);
+    expect(state).toMatchObject({ _tag: "Waiting", visitId: "visit-10000" });
   });
 
-  it("closes as gone after visitGoneSeconds with one guest left", () => {
-    const { state, commands } = runAllIssue([
-      occ(true, 0),
-      tick(10_000),
-      firstAlert(10_000),
+  it("closes as gone with one Guest left after 180 s, then a new guest gets a new visit", () => {
+    const gone = run([...alerted, occ(false, 20_000), tick(199_999)]);
+    expect(replies(gone.commands)).toEqual([]);
+    const closed = run([tick(200_000), tick(260_000)], gone.state);
+    expect(closed.commands).toEqual([
+      {
+        _tag: "SendEventReply",
+        visitId: "visit-10000",
+        kind: "guest_left",
+        atMillis: 200_000,
+        waitedSeconds: 190,
+      },
+      { _tag: "EndVisit", visitId: "visit-10000" },
+    ]);
+    expect(closed.state).toEqual(idle);
+    const next = run([occ(true, 300_000), tick(310_000)], closed.state);
+    expect(ofTag(next.commands, "SendWaitMessage")).toEqual([
+      { _tag: "SendWaitMessage", visitId: "visit-310000", startedAt: 310_000 },
+    ]);
+  });
+
+  it("sends no message for a gap when Gemini blocked the first alert, and keeps the visit id", () => {
+    const blocked: ReadonlyArray<VisitInput> = [occ(true, 0), tick(10_000)];
+    const { state, commands } = run([
+      ...blocked,
       occ(false, 20_000),
-      tick(20_000 + issueSettings.visitGoneMs),
+      tick(50_000),
+      occ(true, 50_000),
+      ...ticks(60_000, 200_000),
     ]);
-    expect(
-      commands.filter((c) => c._tag === "SendEventReply" && c.kind === "guest_left").length,
-    ).toBe(1);
-    expect(state).toEqual({ _tag: "Idle" });
+    expect(commands).toEqual([
+      { _tag: "SendWaitMessage", visitId: "visit-10000", startedAt: 10_000 },
+    ]);
+    expect(state).toMatchObject({ _tag: "Waiting", visitId: "visit-10000" });
+    const gone = run([occ(false, 210_000), tick(390_000)], state);
+    expect(gone.commands).toEqual([{ _tag: "EndVisit", visitId: "visit-10000" }]);
   });
 
-  it("sends at most one reminder after a 150 s guest gap", () => {
-    const { commands } = runAllIssue([
+  it("keeps the gap when the first alert goes out during the gap, and closes as gone", () => {
+    const { state, commands } = run([
       occ(true, 0),
       tick(10_000),
-      firstAlert(10_000),
-      tick(70_000),
-      occ(false, 80_000),
-      tick(230_000),
-      occ(true, 230_000),
-      tick(400_000),
+      occ(false, 20_000),
+      firstAlert(130_000),
+      tick(200_000),
     ]);
-    const afterGap = commands.filter((c) => c._tag === "SendReminder" && c.n >= 2);
-    expect(afterGap.length).toBeLessThanOrEqual(1);
+    expect(replies(commands)).toEqual(["guest_left"]);
+    expect(state).toEqual(idle);
   });
 
-  it("does not start a visit during staff cooldown at 60 s", () => {
-    const { commands } = runAllIssue([
-      occ(true, 0),
-      tick(10_000),
-      occ(true, 20_000, true),
+  it("sends Staff came once with EndVisit, and no Guest left later", () => {
+    const { state, commands } = run([
+      ...alerted,
+      occ(true, 40_000, true),
+      occ(true, 45_000, true),
+      occ(false, 50_000, true),
+      tick(600_000),
+    ]);
+    expect(replies(commands)).toEqual(["staff_came"]);
+    expect(ofTag(commands, "EndVisit")).toEqual([{ _tag: "EndVisit", visitId: "visit-10000" }]);
+    expect(state).toEqual({ _tag: "AwaitingStaffLeave" });
+  });
+
+  // Staff serves at 20 s and leaves at 30 s. The cooldown lasts until 150 s.
+  const served: ReadonlyArray<VisitInput> = [...alerted, occ(true, 20_000, true)];
+
+  it("sends no alert for a guest 60 s after staff left, until the guest stayed 180 s", () => {
+    const early = run([
+      ...served,
       occ(false, 30_000),
       occ(true, 90_000),
-      tick(100_000),
+      ...ticks(100_000, 260_000),
     ]);
-    expect(commands.filter((c) => c._tag === "SendWaitMessage").length).toBe(1);
+    expect(ofTag(early.commands, "SendWaitMessage")).toHaveLength(1);
+    const stayed = run([tick(270_000)], early.state);
+    expect(ofTag(stayed.commands, "SendWaitMessage")).toEqual([
+      { _tag: "SendWaitMessage", visitId: "visit-270000", startedAt: 270_000 },
+    ]);
   });
 
-  it("allows a visit after the guest stays through the gone time during cooldown", () => {
-    const { commands } = runAllIssue([
-      occ(true, 0),
-      tick(10_000),
-      occ(true, 20_000, true),
+  it("counts the 180 s again after a break of the guest zone in the cooldown", () => {
+    const { state, commands } = run([
+      ...served,
       occ(false, 30_000),
-      occ(true, 40_000),
-      tick(40_000 + issueSettings.visitGoneMs),
+      occ(true, 60_000),
+      occ(false, 100_000),
+      occ(true, 105_000),
+      ...ticks(110_000, 280_000),
     ]);
-    expect(commands.filter((c) => c._tag === "SendWaitMessage").length).toBe(2);
+    expect(ofTag(commands, "SendWaitMessage")).toHaveLength(1);
+    expect(ofTag(run([tick(285_000)], state).commands, "SendWaitMessage")).toHaveLength(1);
+  });
+
+  it("uses the normal wait rule for a guest 130 s after staff left", () => {
+    const { commands } = run([...served, occ(false, 30_000), tick(150_000), occ(true, 160_000)]);
+    expect(ofTag(commands, "SendWaitMessage")).toHaveLength(1);
+    const next = run([
+      ...served,
+      occ(false, 30_000),
+      tick(150_000),
+      occ(true, 160_000),
+      tick(170_000),
+    ]);
+    expect(ofTag(next.commands, "SendWaitMessage").at(-1)).toEqual({
+      _tag: "SendWaitMessage",
+      visitId: "visit-170000",
+      startedAt: 170_000,
+    });
+  });
+
+  it("starts the cooldown only when the staff zone is empty", () => {
+    const { state } = run([...served, occ(false, 30_000, true), tick(600_000)]);
+    expect(state).toEqual({ _tag: "AwaitingStaffLeave" });
+  });
+
+  it("does not start a visit after a staff flicker in the cooldown", () => {
+    const { commands } = run([
+      ...served,
+      occ(false, 30_000),
+      occ(false, 60_000, true),
+      occ(false, 200_000),
+      occ(true, 210_000),
+      ...ticks(220_000, 380_000),
+    ]);
+    expect(ofTag(commands, "SendWaitMessage")).toHaveLength(1);
+  });
+
+  it("resumes a saved visit with no new first alert when the guest is still there", () => {
+    const saved = resumeOpenVisit({
+      visitId: "visit-10000",
+      startedAt: 10_000,
+      lastGuestSeenAt: 100_000,
+      remindersSent: 1,
+      acknowledged: false,
+      firstAlertSent: true,
+      firstAlertAt: 10_000,
+      cameraStale: false,
+      reminderNotBefore: undefined,
+    });
+    const { state, commands } = run([occ(true, 150_000), ...ticks(160_000, 400_000)], saved);
+    expect(ofTag(commands, "SendWaitMessage")).toEqual([]);
+    expect(ofTag(commands, "SendReminder")[0]).toMatchObject({ visitId: "visit-10000", n: 2 });
+    expect(state).toMatchObject({ _tag: "Waiting", visitId: "visit-10000" });
+  });
+
+  it("sends one Guest left for a saved visit older than the gone time", () => {
+    const saved = resumeOpenVisit({
+      visitId: "visit-10000",
+      startedAt: 10_000,
+      lastGuestSeenAt: 100_000,
+      remindersSent: 1,
+      acknowledged: false,
+      firstAlertSent: true,
+      firstAlertAt: 10_000,
+      cameraStale: false,
+      reminderNotBefore: undefined,
+    });
+    expect(nextWakeUp(issueSettings, saved)).toBe(280_000);
+    const { commands } = run([tick(900_000), tick(901_000)], saved);
+    expect(replies(commands)).toEqual(["guest_left"]);
+  });
+
+  it("sends at most 1 reminder for a 150 s gap, then continues on the normal step", () => {
+    const { commands } = run([
+      ...alerted,
+      ...ticks(20_000, 80_000),
+      occ(false, 80_000),
+      ...ticks(90_000, 230_000),
+      occ(true, 230_000),
+      ...ticks(240_000, 420_000),
+    ]);
+    const sentAt = (n: number) => {
+      const reminder = ofTag(commands, "SendReminder").find((c) => c.n === n);
+      return reminder === undefined ? undefined : reminder.waitedSeconds + 10_000;
+    };
+    expect(sentAt(1)).toBe(70_000);
+    expect(sentAt(2)).toBe(290_000);
+    expect(sentAt(3)).toBe(350_000);
+    expect(sentAt(4)).toBe(410_000);
+  });
+});
+
+describe("visit log events", () => {
+  const events = (before: VisitState, input: VisitInput) =>
+    visitLogEvents(before, input, step(issueSettings, before, input)).map((e) => e.event);
+
+  const waiting: VisitState = {
+    _tag: "Waiting",
+    visitId: "visit-10000",
+    startedAt: 10_000,
+    remindersSent: 0,
+    acknowledged: false,
+    ...waitingDefaults,
+  };
+
+  it("names each visit event of a step", () => {
+    expect(events({ _tag: "Present", waitingSince: 0 }, tick(10_000))).toEqual(["visit_opened"]);
+    expect(events({ ...waiting, firstAlertSent: false }, firstAlert(10_000))).toEqual([
+      "visit_first_alert",
+    ]);
+    expect(events(waiting, tick(70_000))).toEqual(["visit_reminder"]);
+    expect(events(waiting, occ(false, 20_000))).toEqual(["visit_gap_started"]);
+    expect(events({ ...waiting, _tag: "Leaving" }, occ(true, 20_000))).toEqual(["visit_gap_ended"]);
+    expect(events(waiting, occ(true, 20_000, true))).toEqual(["visit_staff_came", "visit_closed"]);
+    expect(events({ ...waiting, _tag: "Leaving" }, tick(200_000))).toEqual([
+      "visit_guest_left",
+      "visit_closed",
+    ]);
+  });
+
+  it("gives the close reason", () => {
+    const reason = (input: VisitInput) =>
+      visitLogEvents(waiting, input, step(issueSettings, waiting, input)).at(-1)?.reason;
+    expect(reason(occ(true, 20_000, true))).toBe("staff_came");
+    expect(reason(ack("visit-10000", "Anna"))).toBe("coming");
+    expect(
+      reason({ _tag: "Dismiss", visitId: "visit-10000", by: "Anna", reason: "false_alarm" }),
+    ).toBe("false_alarm");
   });
 });

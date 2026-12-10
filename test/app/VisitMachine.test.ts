@@ -107,7 +107,7 @@ describe("VisitMachine", () => {
   );
 
   it.effect(
-    "ends a visit after visit gone time without a new wait message",
+    "ends a visit when no guest was seen for the gone time",
     () =>
       Effect.gen(function* () {
         const commandQueue = yield* Queue.bounded<Command>(16);
@@ -131,12 +131,13 @@ describe("VisitMachine", () => {
         const leftEdit = yield* Queue.take(commandQueue);
         yield* Fiber.interrupt(machine);
 
+        // The gone time counts from the empty guest zone at 20 s, not from the visit start.
         assert.deepStrictEqual(leftEdit, {
           _tag: "SendEventReply",
           visitId: "visit-10000",
           kind: "guest_left",
-          atMillis: 25_000,
-          waitedSeconds: 15,
+          atMillis: 35_000,
+          waitedSeconds: 25,
         });
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );
@@ -276,8 +277,8 @@ describe("VisitMachine", () => {
           _tag: "SendEventReply",
           visitId: "visit-10000",
           kind: "guest_left",
-          atMillis: 40_000,
-          waitedSeconds: 30,
+          atMillis: 50_000,
+          waitedSeconds: 40,
         });
         assert.deepStrictEqual(commands.at(-1), { _tag: "EndVisit", visitId: "visit-10000" });
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
@@ -467,7 +468,7 @@ describe("VisitMachine", () => {
   );
 
   it.effect(
-    "sends a new wait message after staff leaves and the guest waits again",
+    "opens a new visit when the guest stays for the gone time after staff leaves",
     () =>
       Effect.gen(function* () {
         const commandQueue = yield* Queue.bounded<Command>(16);
@@ -490,10 +491,11 @@ describe("VisitMachine", () => {
         const secondWait = yield* Queue.take(commandQueue);
         yield* Fiber.interrupt(machine);
 
+        // Staff left at 30 s. In the cooldown, the guest must stay for the gone time (15 s).
         assert.deepStrictEqual(secondWait, {
           _tag: "SendWaitMessage",
-          visitId: "visit-40000",
-          startedAt: 40_000,
+          visitId: "visit-45000",
+          startedAt: 45_000,
         });
       }) as unknown as Effect.Effect<void, never, Scope.Scope>,
   );

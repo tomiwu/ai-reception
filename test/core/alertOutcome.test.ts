@@ -74,8 +74,8 @@ const cases: ReadonlyArray<{
     expected: { tag: "useful", staffArrivalSeconds: 40, weight: 1 },
   },
   {
-    name: "a short empty gap does not mark missed",
-    events: [occupancy(10, true, false), occupancy(20, false, false), occupancy(40, true, false)],
+    name: "a 40 s empty gap does not mark missed",
+    events: [occupancy(10, true, false), occupancy(20, false, false), occupancy(60, true, false)],
     expected: { tag: "pending" },
   },
 ];

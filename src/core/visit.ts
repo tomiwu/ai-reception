@@ -32,7 +32,7 @@ export type VisitInput =
   | { readonly _tag: "CameraOk"; readonly at: number }
   | { readonly _tag: "FirstAlertSent"; readonly at: number };
 
-type OpenVisitFields = {
+export type OpenVisitFields = {
   readonly visitId: string;
   readonly startedAt: number;
   readonly lastGuestSeenAt: number;
@@ -86,19 +86,12 @@ export type StepResult = {
   readonly commands: ReadonlyArray<Command>;
 };
 
-export type VisitLogEvent =
-  | "visit_opened"
-  | "visit_first_alert"
-  | "visit_reminder"
-  | "visit_staff_came"
-  | "visit_guest_left"
-  | "visit_closed"
-  | "visit_gap_started"
-  | "visit_gap_ended"
-  | "visit_restored";
-
 type OpenVisit = Extract<VisitState, { readonly _tag: "Waiting" | "Leaving" }>;
 type WaitingVisit = Extract<VisitState, { readonly _tag: "Waiting" }>;
+type Cooldown = Extract<VisitState, { readonly _tag: "Cooldown" }>;
+
+const idle: VisitState = { _tag: "Idle" };
+const awaitingStaffLeave: VisitState = { _tag: "AwaitingStaffLeave" };
 
 const stay = (state: VisitState): StepResult => ({ state, commands: [] });
 
@@ -109,35 +102,12 @@ const present = (waitingSince: number | undefined): VisitState => ({
   waitingSince,
 });
 
-const openVisitFields = (startedAt: number, at: number): OpenVisitFields => ({
-  visitId: visitIdFor(startedAt),
-  startedAt,
-  lastGuestSeenAt: at,
-  remindersSent: 0,
-  acknowledged: false,
-  firstAlertSent: false,
-  firstAlertAt: undefined,
-  cameraStale: false,
-  reminderNotBefore: undefined,
-});
+export const isOpenVisit = (state: VisitState): state is OpenVisit =>
+  state._tag === "Waiting" || state._tag === "Leaving";
 
-const beginWaiting = (startedAt: number, at: number): WaitingVisit => ({
-  _tag: "Waiting",
-  ...openVisitFields(startedAt, at),
-});
-
-const resumeWaiting = (state: OpenVisit, at: number): WaitingVisit => ({
-  _tag: "Waiting",
-  visitId: state.visitId,
-  startedAt: state.startedAt,
-  lastGuestSeenAt: at,
-  remindersSent: state.remindersSent,
-  acknowledged: state.acknowledged,
-  firstAlertSent: state.firstAlertSent,
-  firstAlertAt: state.firstAlertAt,
-  cameraStale: state.cameraStale,
-  reminderNotBefore: state.reminderNotBefore,
-});
+// While the guest stays, the occupancy does not change. A tick at this interval moves
+// `lastGuestSeenAt` forward. Thus the saved visit is recent enough after a restart.
+const guestSeenRefreshMs = (settings: VisitSettings): number => settings.visitGoneMs / 3;
 
 export const acceptsReminder = (state: VisitState, visitId: string): boolean =>
   state._tag === "Waiting" &&
@@ -146,19 +116,20 @@ export const acceptsReminder = (state: VisitState, visitId: string): boolean =>
   !state.acknowledged &&
   !state.cameraStale;
 
-const alertAnchor = (state: WaitingVisit): number => state.firstAlertAt ?? state.startedAt;
-
-const nextReminderAt = (settings: VisitSettings, state: WaitingVisit): number | undefined => {
-  if (!state.firstAlertSent || state.acknowledged || state.cameraStale) {
+// Reminders count from the first alert of the visit.
+const nextReminderAt = (settings: VisitSettings, state: OpenVisit): number | undefined => {
+  if (
+    !state.firstAlertSent ||
+    state.acknowledged ||
+    state.cameraStale ||
+    state.remindersSent >= settings.maxReminders
+  ) {
     return undefined;
   }
-  if (state.remindersSent >= settings.maxReminders) {
-    return undefined;
-  }
-  if (state.reminderNotBefore !== undefined) {
-    return state.reminderNotBefore;
-  }
-  return alertAnchor(state) + (state.remindersSent + 1) * settings.reminderMs;
+  return (
+    state.reminderNotBefore ??
+    (state.firstAlertAt ?? state.startedAt) + (state.remindersSent + 1) * settings.reminderMs
+  );
 };
 
 const withReminder = (settings: VisitSettings, state: WaitingVisit, now: number): StepResult => {
@@ -182,13 +153,17 @@ const withReminder = (settings: VisitSettings, state: WaitingVisit, now: number)
   };
 };
 
-const gapEndedReminderNotBefore = (
+// After a pause (no guest or no camera), a reminder that became due in the pause
+// moves to one step after `at`. Thus there is no burst of missed reminders.
+const resumeReminders = (
   settings: VisitSettings,
   state: WaitingVisit,
   at: number,
-): number | undefined => {
-  const scheduled = alertAnchor(state) + (state.remindersSent + 1) * settings.reminderMs;
-  return at >= scheduled ? at + settings.reminderMs : state.reminderNotBefore;
+): WaitingVisit => {
+  const dueAt = nextReminderAt(settings, state);
+  return dueAt !== undefined && at >= dueAt
+    ? { ...state, reminderNotBefore: at + settings.reminderMs }
+    : state;
 };
 
 const maybeStartWaiting = (
@@ -200,83 +175,87 @@ const maybeStartWaiting = (
     return stay(present(waitingSince));
   }
   const startedAt = waitingSince + settings.waitMs;
+  const visitId = visitIdFor(startedAt);
   return {
-    state: beginWaiting(startedAt, now),
-    commands: [
-      {
-        _tag: "SendWaitMessage",
-        visitId: visitIdFor(startedAt),
-        startedAt,
-      },
-    ],
+    state: {
+      _tag: "Waiting",
+      visitId,
+      startedAt,
+      lastGuestSeenAt: now,
+      remindersSent: 0,
+      acknowledged: false,
+      firstAlertSent: false,
+      firstAlertAt: undefined,
+      cameraStale: false,
+      reminderNotBefore: undefined,
+    },
+    commands: [{ _tag: "SendWaitMessage", visitId, startedAt }],
   };
 };
 
-const waitedSecondsAt = (startedAt: number, at: number): number =>
-  Math.max(0, Math.floor((at - startedAt) / 1_000));
+const eventReply = (state: OpenVisit, kind: "staff_came" | "guest_left", at: number): Command => ({
+  _tag: "SendEventReply",
+  visitId: state.visitId,
+  kind,
+  atMillis: at,
+  waitedSeconds: Math.max(0, Math.floor((at - state.startedAt) / 1_000)),
+});
 
 const staffClose = (state: OpenVisit, at: number): StepResult => ({
-  state: { _tag: "AwaitingStaffLeave" },
+  state: awaitingStaffLeave,
+  commands: [eventReply(state, "staff_came", at), { _tag: "EndVisit", visitId: state.visitId }],
+});
+
+// "Guest left" goes out only when the visit had a first alert.
+const closeGone = (state: OpenVisit, now: number): StepResult => ({
+  state: idle,
   commands: [
-    {
-      _tag: "SendEventReply",
-      visitId: state.visitId,
-      kind: "staff_came",
-      atMillis: at,
-      waitedSeconds: waitedSecondsAt(state.startedAt, at),
-    },
+    ...(state.firstAlertSent ? [eventReply(state, "guest_left", now)] : []),
     { _tag: "EndVisit", visitId: state.visitId },
   ],
 });
 
-const closeGone = (state: OpenVisit, now: number): StepResult => {
-  const end: Command = { _tag: "EndVisit", visitId: state.visitId };
-  if (!state.firstAlertSent) {
-    return { state: { _tag: "Idle" }, commands: [end] };
+// In the cooldown, a guest opens a visit only after `visitGoneMs` with no gap.
+// After the cooldown, with no guest in the zone, the normal wait rule applies again.
+const cooldownStep = (settings: VisitSettings, state: Cooldown, now: number): StepResult => {
+  if (state.guestSince === undefined) {
+    return stay(now < state.until ? state : idle);
   }
-  return {
-    state: { _tag: "Idle" },
-    commands: [
-      {
-        _tag: "SendEventReply",
-        visitId: state.visitId,
-        kind: "guest_left",
-        atMillis: now,
-        waitedSeconds: waitedSecondsAt(state.startedAt, now),
-      },
-      end,
-    ],
-  };
+  if (now - state.guestSince < settings.visitGoneMs) {
+    return stay(state);
+  }
+  return maybeStartWaiting(settings, now - settings.waitMs, now);
 };
 
-const cooldownFrom = (settings: VisitSettings, at: number): VisitState => ({
-  _tag: "Cooldown",
-  until: at + settings.reopenCooldownMs,
-  guestSince: undefined,
-});
-
-const cooldownGuestStep = (
+const onCooldownOccupancy = (
   settings: VisitSettings,
-  state: Extract<VisitState, { readonly _tag: "Cooldown" }>,
+  state: Cooldown,
+  guest: boolean,
   at: number,
 ): StepResult => {
-  const guestSince = state.guestSince ?? at;
-  const next = { ...state, guestSince };
-  if (at - guestSince >= settings.visitGoneMs) {
-    return maybeStartWaiting(settings, at - settings.waitMs, at);
+  if (!guest) {
+    return stay(at < state.until ? { ...state, guestSince: undefined } : idle);
   }
-  return stay(next);
+  if (state.guestSince !== undefined) {
+    return cooldownStep(settings, state, at);
+  }
+  return stay(at < state.until ? { ...state, guestSince: at } : present(at));
 };
 
-const onGuest = (
+const onOccupancy = (
   settings: VisitSettings,
   state: VisitState,
-  staff: boolean,
-  at: number,
+  { guest, staff, at }: Occupancy,
 ): StepResult => {
   switch (state._tag) {
     case "Idle":
-      return stay(present(staff ? undefined : at));
+      return stay(guest ? present(staff ? undefined : at) : idle);
+    case "Present":
+      return guest
+        ? maybeStartWaiting(settings, staff ? undefined : (state.waitingSince ?? at), at)
+        : stay(idle);
+    // The cooldown starts when the staff zone becomes empty. When staff comes back
+    // (also a short staff flicker), the cooldown starts again after staff leaves.
     case "AwaitingStaffLeave":
       if (staff) {
         return stay(state);
@@ -284,47 +263,24 @@ const onGuest = (
       return stay({
         _tag: "Cooldown",
         until: at + settings.reopenCooldownMs,
-        guestSince: at,
+        guestSince: guest ? at : undefined,
       });
     case "Cooldown":
-      if (staff) {
-        return stay({ ...state, guestSince: undefined });
-      }
-      return cooldownGuestStep(settings, state, at);
-    case "Present":
-      return maybeStartWaiting(settings, staff ? undefined : (state.waitingSince ?? at), at);
+      return staff ? stay(awaitingStaffLeave) : onCooldownOccupancy(settings, state, guest, at);
     case "Waiting":
     case "Leaving":
+      if (!guest) {
+        // The guest was in the zone until this change. The gone time starts here.
+        return stay(
+          state._tag === "Waiting" ? { ...state, _tag: "Leaving", lastGuestSeenAt: at } : state,
+        );
+      }
       if (staff) {
         return staffClose(state, at);
       }
-      if (state._tag === "Leaving") {
-        const waiting = resumeWaiting(state, at);
-        return {
-          state: {
-            ...waiting,
-            reminderNotBefore: gapEndedReminderNotBefore(settings, waiting, at),
-          },
-          commands: [],
-        };
-      }
-      return withReminder(settings, { ...state, lastGuestSeenAt: at }, at);
-  }
-};
-
-const onEmpty = (settings: VisitSettings, state: VisitState, at: number): StepResult => {
-  switch (state._tag) {
-    case "Idle":
-    case "Present":
-      return stay({ _tag: "Idle" });
-    case "AwaitingStaffLeave":
-      return stay(cooldownFrom(settings, at));
-    case "Cooldown":
-      return stay({ ...state, guestSince: undefined });
-    case "Waiting":
-      return stay({ ...state, _tag: "Leaving" });
-    case "Leaving":
-      return stay(state);
+      return state._tag === "Waiting"
+        ? withReminder(settings, { ...state, lastGuestSeenAt: at }, at)
+        : stay(resumeReminders(settings, { ...state, _tag: "Waiting", lastGuestSeenAt: at }, at));
   }
 };
 
@@ -334,28 +290,20 @@ const onTick = (settings: VisitSettings, state: VisitState, now: number): StepRe
     case "AwaitingStaffLeave":
       return stay(state);
     case "Cooldown":
-      if (now < state.until) {
-        return stay(state);
-      }
-      if (state.guestSince !== undefined) {
-        return maybeStartWaiting(settings, state.guestSince, now);
-      }
-      return stay({ _tag: "Idle" });
+      return cooldownStep(settings, state, now);
     case "Present":
       return maybeStartWaiting(settings, state.waitingSince, now);
     case "Waiting":
-      return withReminder(settings, state, now);
-    case "Leaving": {
-      if (now - state.lastGuestSeenAt < settings.visitGoneMs) {
-        return stay(state);
-      }
-      return closeGone(state, now);
-    }
+      return withReminder(settings, { ...state, lastGuestSeenAt: now }, now);
+    case "Leaving":
+      return now - state.lastGuestSeenAt < settings.visitGoneMs
+        ? stay(state)
+        : closeGone(state, now);
   }
 };
 
 const onCameraStale = (state: VisitState): StepResult => {
-  if ((state._tag !== "Waiting" && state._tag !== "Leaving") || state.cameraStale) {
+  if (!isOpenVisit(state) || state.cameraStale) {
     return stay(state);
   }
   return {
@@ -365,45 +313,30 @@ const onCameraStale = (state: VisitState): StepResult => {
 };
 
 const onCameraOk = (settings: VisitSettings, state: VisitState, at: number): StepResult => {
-  if ((state._tag !== "Waiting" && state._tag !== "Leaving") || !state.cameraStale) {
+  if (!isOpenVisit(state) || !state.cameraStale) {
     return stay(state);
   }
-  if (state._tag === "Leaving") {
-    return stay({ ...state, cameraStale: false });
-  }
-  const scheduled = alertAnchor(state) + (state.remindersSent + 1) * settings.reminderMs;
-  const reminderNotBefore = at >= scheduled ? at + settings.reminderMs : undefined;
-  return stay({
-    ...state,
-    cameraStale: false,
-    reminderNotBefore,
-  });
+  return stay(
+    state._tag === "Waiting"
+      ? resumeReminders(settings, { ...state, cameraStale: false }, at)
+      : { ...state, cameraStale: false },
+  );
 };
 
-const onFirstAlertSent = (state: VisitState, at: number): StepResult => {
-  if (state._tag !== "Waiting" && state._tag !== "Leaving") {
-    return stay(state);
-  }
-  if (state.firstAlertSent) {
-    return stay(state);
-  }
-  const waiting: WaitingVisit =
-    state._tag === "Waiting"
-      ? { ...state, firstAlertSent: true, firstAlertAt: at }
-      : resumeWaiting({ ...state, firstAlertSent: true, firstAlertAt: at }, at);
-  return { state: waiting, commands: [] };
-};
+// The first alert can go out in a guest gap (a Gemini retry). The visit keeps its state.
+const onFirstAlertSent = (state: VisitState, at: number): StepResult =>
+  isOpenVisit(state) && !state.firstAlertSent
+    ? stay({ ...state, firstAlertSent: true, firstAlertAt: at })
+    : stay(state);
 
 // The open visit that a button press can answer: the same visit, not answered before.
 const answerable = (state: VisitState, visitId: string): state is OpenVisit =>
-  (state._tag === "Waiting" || state._tag === "Leaving") &&
-  state.visitId === visitId &&
-  !state.acknowledged;
+  isOpenVisit(state) && state.visitId === visitId && !state.acknowledged;
 
 // After "I am coming" or "False alarm": edit the alert and close the visit.
 // Thus the visit gets no "staff came" or "guest left" message.
 const editAndEnd = (edit: Extract<Command, { readonly _tag: "EditMessage" }>): StepResult => ({
-  state: { _tag: "Idle" },
+  state: idle,
   commands: [edit, { _tag: "EndVisit", visitId: edit.visitId }],
 });
 
@@ -427,9 +360,7 @@ const onDismiss = (
 export const step = (settings: VisitSettings, state: VisitState, input: VisitInput): StepResult => {
   switch (input._tag) {
     case "Occupancy":
-      return input.guest
-        ? onGuest(settings, state, input.staff, input.at)
-        : onEmpty(settings, state, input.at);
+      return onOccupancy(settings, state, input);
     case "Tick":
       return onTick(settings, state, input.now);
     case "Acknowledge":
@@ -451,21 +382,86 @@ export const nextWakeUp = (settings: VisitSettings, state: VisitState): number |
     case "AwaitingStaffLeave":
       return undefined;
     case "Cooldown":
-      return state.until;
+      return state.guestSince === undefined ? state.until : state.guestSince + settings.visitGoneMs;
     case "Present":
       return state.waitingSince === undefined ? undefined : state.waitingSince + settings.waitMs;
-    case "Waiting":
-      return nextReminderAt(settings, state);
+    case "Waiting": {
+      const refreshAt = state.lastGuestSeenAt + guestSeenRefreshMs(settings);
+      return Math.min(nextReminderAt(settings, state) ?? refreshAt, refreshAt);
+    }
     case "Leaving":
       return state.lastGuestSeenAt + settings.visitGoneMs;
   }
 };
 
-export const isOpenVisit = (state: VisitState): state is OpenVisit =>
-  state._tag === "Waiting" || state._tag === "Leaving";
-
-// After a restart, an open visit resumes in `Leaving` so the gone timer still applies.
+// After a restart, an open visit resumes in `Leaving`. Thus the gone time still applies,
+// and a guest who is still in the zone continues the same visit.
 export const resumeOpenVisit = (fields: OpenVisitFields): VisitState => ({
   _tag: "Leaving",
   ...fields,
 });
+
+export type VisitLogEvent = {
+  readonly event:
+    | "visit_opened"
+    | "visit_first_alert"
+    | "visit_reminder"
+    | "visit_staff_came"
+    | "visit_guest_left"
+    | "visit_closed"
+    | "visit_gap_started"
+    | "visit_gap_ended";
+  readonly reason: string;
+};
+
+const closeReason = (input: VisitInput, commands: ReadonlyArray<Command>): string => {
+  if (input._tag === "Acknowledge") {
+    return "coming";
+  }
+  if (input._tag === "Dismiss") {
+    return "false_alarm";
+  }
+  return commands.some((c) => c._tag === "SendEventReply" && c.kind === "staff_came")
+    ? "staff_came"
+    : "gone";
+};
+
+// The visit events of one step, for the log (R9 of issue 118).
+export const visitLogEvents = (
+  before: VisitState,
+  input: VisitInput,
+  { state: after, commands }: StepResult,
+): ReadonlyArray<VisitLogEvent> => {
+  const events: Array<VisitLogEvent> = [];
+  if (!isOpenVisit(before) && isOpenVisit(after)) {
+    events.push({
+      event: "visit_opened",
+      reason: before._tag === "Cooldown" ? "guest_stayed_in_cooldown" : "wait_threshold",
+    });
+  }
+  if (isOpenVisit(before) && !before.firstAlertSent && isOpenVisit(after) && after.firstAlertSent) {
+    events.push({ event: "visit_first_alert", reason: "telegram_sent" });
+  }
+  if (before._tag === "Waiting" && after._tag === "Leaving") {
+    events.push({ event: "visit_gap_started", reason: "no_guest" });
+  }
+  if (before._tag === "Leaving" && after._tag === "Waiting") {
+    events.push({ event: "visit_gap_ended", reason: "guest_back" });
+  }
+  for (const command of commands) {
+    if (command._tag === "SendReminder") {
+      events.push({ event: "visit_reminder", reason: `reminder_${command.n}` });
+    }
+    if (command._tag === "SendEventReply") {
+      events.push(
+        command.kind === "staff_came"
+          ? { event: "visit_staff_came", reason: "staff_zone" }
+          : { event: "visit_guest_left", reason: "gone" },
+      );
+    }
+    if (command._tag === "EndVisit") {
+      events.push({ event: "visit_closed", reason: closeReason(input, commands) });
+    }
+  }
+  return events;
+};
