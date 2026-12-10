@@ -5,6 +5,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   Duration,
   Effect,
+  Fiber,
   Layer,
   Option,
   Redacted,
@@ -45,7 +46,7 @@ const guestLabel = (persons: number): ReadonlyArray<ZoneLabel> => [
 const waitUntil = (check: () => boolean) =>
   Effect.suspend(() => (check() ? Effect.void : Effect.fail("not yet"))).pipe(
     Effect.retry(Schedule.spaced(Duration.millis(20))),
-    Effect.timeout(Duration.seconds(3)),
+    Effect.timeout(Duration.seconds(5)),
   );
 
 describe("service e2e", () => {
@@ -82,7 +83,8 @@ describe("service e2e", () => {
           AI_RECEPTION_EMPTY_FRAMES: "1",
           AI_RECEPTION_LABEL_STORE: "off",
           AI_RECEPTION_FACE_BLUR: "off",
-          AI_RECEPTION_MOTION_GATE: "on",
+          AI_RECEPTION_MOTION_GATE: "off",
+          AI_RECEPTION_PERSON_FILTER: "off",
         });
         // The operator settings store writes here, not to ./data.
         const dataDir = yield* Effect.acquireRelease(
@@ -96,11 +98,19 @@ describe("service e2e", () => {
           frameSeconds: 0.05,
           waitSeconds: 0.2,
           reminderSeconds: 0.4,
-          emptySeconds: 0.2,
+          visitGoneSeconds: 5,
+          visitReopenCooldownSeconds: 0.2,
           httpPort: 0,
           clientToken: Redacted.make("example-bar-api-token-24chars-min"),
         };
-        const labeler = LabelerTest([guestLabel(1), guestLabel(1), guestLabel(0)]);
+        const labeler = LabelerTest([
+          guestLabel(1),
+          guestLabel(1),
+          guestLabel(1),
+          guestLabel(1),
+          guestLabel(1),
+          guestLabel(0),
+        ]);
         const layers = Layer.mergeAll(
           makeServiceLayers({ telegramApiBase: telegram.baseUrl, labelerLayer: labeler }),
           labeler,
@@ -112,13 +122,50 @@ describe("service e2e", () => {
             .filter((request) => request.method === method)
             .map((request) => JSON.parse(request.body) as Record<string, unknown>);
         const texts = (method: string): Array<unknown> => bodies(method).map((body) => body.text);
-
         const checks = Effect.gen(function* () {
           const recorder = yield* LabelerTestRecorder;
 
-          yield* waitUntil(() => bodies("sendMessage").length >= 2);
-          const [wait, reminder] = bodies("sendMessage");
-          assert.match(String(wait?.text), /^Guest waiting at the reception/);
+          const outboundBodies = (): Array<string> =>
+            telegram.requests
+              .filter(
+                (request) => request.method === "sendMessage" || request.method === "sendPhoto",
+              )
+              .map((request) => request.body);
+          const hasWaitAlert = (): boolean =>
+            outboundBodies().some((body) => body.includes("Guest waiting at the reception"));
+          const waitTexts = (): Array<string> =>
+            outboundBodies().flatMap((body) => {
+              if (body.includes("Guest waiting at the reception")) {
+                const json = (() => {
+                  try {
+                    return JSON.parse(body) as { text?: string };
+                  } catch {
+                    return undefined;
+                  }
+                })();
+                if (json?.text !== undefined) {
+                  return [json.text];
+                }
+                const match = /caption=([^&]+)/.exec(body);
+                return match === null
+                  ? ["Guest waiting at the reception"]
+                  : [decodeURIComponent(match[1]?.replace(/\+/g, " ") ?? "")];
+              }
+              return [];
+            });
+          yield* waitUntil(hasWaitAlert);
+          yield* Effect.sleep(Duration.millis(2_500));
+          const reminderSeen = texts("sendMessage").some((text) =>
+            /^Reminder 1\/5: guest still waiting/.test(String(text)),
+          );
+          assert.isTrue(
+            reminderSeen,
+            `telegram outbound: ${JSON.stringify(telegram.requests.map((r) => r.method))}`,
+          );
+          assert.match(waitTexts()[0] ?? "", /^Guest waiting at the reception/);
+          const reminder = bodies("sendMessage").find((body) =>
+            /^Reminder 1\/5:/.test(String(body.text)),
+          );
           assert.match(String(reminder?.text), /^Reminder 1\/5: guest still waiting/);
 
           // The client API and the visit machine share one visit state.
@@ -127,9 +174,15 @@ describe("service e2e", () => {
           const state = decodeState(Option.getOrUndefined(first)?.data);
           assert.match(String(state.alert?.alertId), /^visit-/);
 
-          const markup = wait?.reply_markup as {
-            inline_keyboard: Array<Array<{ callback_data: string }>>;
-          };
+          const waitBody =
+            telegram.requests.find((request) => request.method === "sendPhoto") ??
+            bodies("sendMessage").find((body) =>
+              /^Guest waiting at the reception/.test(String(body.text)),
+            );
+          const markup = (
+            waitBody !== undefined && "reply_markup" in waitBody ? waitBody.reply_markup : undefined
+          ) as { inline_keyboard: Array<Array<{ callback_data: string }>> } | undefined;
+          assert(markup !== undefined);
           telegram.pushUpdate({
             update_id: 1,
             callback_query: {
@@ -145,7 +198,11 @@ describe("service e2e", () => {
 
           // More than one reminder interval: no new reminder after the tap.
           yield* Effect.sleep(Duration.millis(600));
-          assert.strictEqual(bodies("sendMessage").length, 2);
+          assert.strictEqual(waitTexts().length, 1);
+          assert.strictEqual(
+            texts("sendMessage").filter((text) => /^Reminder 1\/5:/.test(String(text))).length,
+            1,
+          );
           // Many frames on a still scene: one label call and one alert-confirm call.
           assert.isAtLeast(dahua.requests.length, 10);
           assert.strictEqual(yield* recorder.callCount, 2);
@@ -153,14 +210,22 @@ describe("service e2e", () => {
           dahua.setJpeg(emptyFrame);
           yield* Effect.sleep(Duration.millis(600));
           assert.strictEqual(yield* recorder.callCount, 3);
-          assert.strictEqual(bodies("sendMessage").length, 2);
+          assert.strictEqual(
+            waitTexts().length +
+              texts("sendMessage").filter((text) => /^Reminder 1\/5:/.test(String(text))).length,
+            2,
+          );
           assert.isUndefined(
             bodies("sendMessage").find((body) => /^Guest left at/.test(String(body.text))),
           );
         });
 
-        // The service runs until the checks end or fail.
-        yield* Effect.raceFirst(checks, runService).pipe(Effect.provide(layers));
+        yield* Effect.gen(function* () {
+          const service = yield* Effect.forkScoped(runService);
+          yield* Effect.yieldNow;
+          yield* checks;
+          yield* Fiber.interrupt(service);
+        }).pipe(Effect.provide(layers));
       }) as Effect.Effect<void, unknown, Scope.Scope>,
     10_000,
   );

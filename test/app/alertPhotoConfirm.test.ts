@@ -13,7 +13,8 @@ import {
   ReceptionStateServiceLive,
 } from "../../src/app/ReceptionStateService.ts";
 import { runReception } from "../../src/app/reception.ts";
-import { VisitNotifyGateLive } from "../../src/app/VisitNotifyGate.ts";
+import { VisitStateStoreMemory } from "../../src/app/VisitStateStore.ts";
+import { visitGateTestLayer } from "../helpers/visitTestLayers.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import {
   type LiveOperatorSettings,
@@ -216,7 +217,11 @@ describe("runReception alert-photo retry", () => {
       const sentAt = yield* Ref.make<ReadonlyArray<number>>([]);
       const config = Layer.succeed(SettingsConfig, { ...settings, alertGeminiRetrySeconds: 30 });
       const notifier: NotifierService = {
-        sendWait: (visit) => Ref.update(sentAt, (items) => [...items, visit.startedAtMillis]),
+        restoreVisitMessage: () => Effect.void,
+        sendWait: (visit) =>
+          Ref.update(sentAt, (items) => [...items, visit.startedAtMillis]).pipe(
+            Effect.as({ messageId: 1001, hasPhoto: false }),
+          ),
         sendReminder: () => Effect.void,
         sendEventReply: () => Effect.void,
         edit: () => Effect.void,
@@ -234,7 +239,8 @@ describe("runReception alert-photo retry", () => {
       const layers = Layer.mergeAll(
         AlertFramesLive,
         confirm,
-        VisitNotifyGateLive,
+        VisitStateStoreMemory,
+        visitGateTestLayer,
         Layer.succeed(Notifier, notifier),
         Layer.succeed(ActiveVisit, activeVisit),
         ReviewNoop,
@@ -248,7 +254,13 @@ describe("runReception alert-photo retry", () => {
       const fiber = yield* Effect.gen(function* () {
         yield* (yield* AlertFrames).noteAlertPhotoCandidate({ jpeg, at: 5_000 });
         return yield* runReception({
-          settings: { waitMs: 10_000, emptyMs: 15_000, reminderMs: 600_000, maxReminders: 1 },
+          settings: {
+            waitMs: 10_000,
+            visitGoneMs: 15_000,
+            reopenCooldownMs: 120_000,
+            reminderMs: 600_000,
+            maxReminders: 1,
+          },
           occupancy,
           camera: Stream.never,
         }).pipe(Effect.forkDetach);

@@ -7,7 +7,13 @@ import {
   GEMINI_PROMPT_VERSION_ID,
 } from "../../src/label/gemini/GeminiLabeler.ts";
 
-const visitSettings = { waitMs: 10_000, emptyMs: 15_000, reminderMs: 60_000, maxReminders: 5 };
+const visitSettings = {
+  waitMs: 10_000,
+  visitGoneMs: 15_000,
+  reopenCooldownMs: 120_000,
+  reminderMs: 60_000,
+  maxReminders: 5,
+};
 const occupancySettings = { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 };
 
 // Gives the same Gemini labels each second for 20 seconds. Returns the visit commands.

@@ -156,9 +156,13 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(10)),
   ),
-  emptySeconds: positiveInt.pipe(
+  visitGoneSeconds: positiveInt.pipe(
     Schema.optional,
-    Schema.withDecodingDefaultType(Effect.succeed(15)),
+    Schema.withDecodingDefaultType(Effect.succeed(180)),
+  ),
+  visitReopenCooldownSeconds: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(120)),
   ),
   reminderSeconds: positiveInt.pipe(
     Schema.optional,
@@ -397,7 +401,8 @@ const fieldSuffix = {
   frameSeconds: "FRAME_SECONDS",
   snapshotTimeoutSeconds: "SNAPSHOT_TIMEOUT_SECONDS",
   waitSeconds: "WAIT_SECONDS",
-  emptySeconds: "EMPTY_SECONDS",
+  visitGoneSeconds: "VISIT_GONE_SECONDS",
+  visitReopenCooldownSeconds: "VISIT_REOPEN_COOLDOWN_SECONDS",
   reminderSeconds: "REMINDER_SECONDS",
   maxReminders: "MAX_REMINDERS",
   cameraStaleSeconds: "CAMERA_STALE_SECONDS",

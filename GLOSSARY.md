@@ -8,7 +8,7 @@
 | Dashboard | A web page served by the service on the hotel LAN. It shows the ReceptionState, the wait time and recent events. |
 | SSE | Server-Sent Events. The dashboard gets live updates over one HTTP connection. |
 | Wait | A person stays in the guest zone for `WAIT_SECONDS` (default 10) or more. |
-| Visit | The time from the wait start until the guest zone is empty for `EMPTY_SECONDS` (default 15). One visit gives one Telegram message. |
+| Visit | The time from the wait start until the guest is gone for `VISIT_GONE_SECONDS` (default 180). One waiting guest gives one visit and one first alert. |
 | Reminder | A second or later message for the same visit, every `REMINDER_SECONDS` (default 60), maximum `MAX_REMINDERS` (default 5). |
 | Acknowledge | A tap on "I am coming". It stops the reminders of the visit. |
 | Frame | One still JPEG image from the camera, with its capture time. |

@@ -36,6 +36,7 @@ import { AlertOutcomeServiceLive, AlertOutcomeServiceNoop } from "./AlertOutcome
 import { AlertPhotoConfirmLive } from "./AlertPhotoConfirm.ts";
 import { ReceptionStateServiceLive } from "./ReceptionStateService.ts";
 import { VisitNotifyGateLive } from "./VisitNotifyGate.ts";
+import { VisitStateStoreLive } from "./VisitStateStore.ts";
 
 const ActiveVisitLive = Layer.effect(ActiveVisit, Ref.make(Option.none<string>()));
 
@@ -80,11 +81,13 @@ export const makeEvaluationReplayToolLayer = () => {
 
 // All service Layers. They need only `SettingsConfig`.
 export const makeServiceLayers = (options: ServiceLayerOptions = {}) => {
+  const visitStateStoreLayer = VisitStateStoreLive;
   const shared = Layer.mergeAll(
     LlmUsageLive,
     ActiveVisitLive,
+    visitStateStoreLayer,
     // The visit machine and the client API must share one visit state.
-    VisitNotifyGateLive,
+    VisitNotifyGateLive.pipe(Layer.provide(visitStateStoreLayer)),
     ReceptionStateLive,
     makeTelegramClientLayer(options.telegramApiBase).pipe(Layer.provide(FetchHttpClient.layer)),
   );

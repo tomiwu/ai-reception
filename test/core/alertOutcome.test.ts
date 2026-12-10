@@ -38,8 +38,8 @@ const cases: ReadonlyArray<{
     expected: { tag: "useful", staffArrivalSeconds: 180, weight: 0.6 },
   },
   {
-    name: "missed when the guest zone gets empty with no staff",
-    events: [occupancy(20, false, false), occupancy(40, true, true)],
+    name: "missed when the visit closes as gone",
+    events: [occupancy(20, true, false), { kind: "visit_gone", at: start + 40_000 }],
     expected: { tag: "missed" },
   },
   {
@@ -74,12 +74,9 @@ const cases: ReadonlyArray<{
     expected: { tag: "useful", staffArrivalSeconds: 40, weight: 1 },
   },
   {
-    name: "other explicit answers change nothing",
-    events: [
-      { kind: "explicit", at: start + 5_000, action: "coming" },
-      occupancy(20, false, false),
-    ],
-    expected: { tag: "missed" },
+    name: "a short empty gap does not mark missed",
+    events: [occupancy(10, true, false), occupancy(20, false, false), occupancy(40, true, false)],
+    expected: { tag: "pending" },
   },
 ];
 

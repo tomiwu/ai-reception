@@ -24,7 +24,8 @@ import { AlertPhotoConfirmPassLive } from "../../src/app/AlertPhotoConfirm.ts";
 import { ReceptionStateServiceLive } from "../../src/app/ReceptionStateService.ts";
 import { runReception } from "../../src/app/reception.ts";
 import { visitSettingsFrom } from "../../src/app/service.ts";
-import { VisitNotifyGateLive } from "../../src/app/VisitNotifyGate.ts";
+import { VisitStateStoreMemory } from "../../src/app/VisitStateStore.ts";
+import { visitGateTestLayer } from "../helpers/visitTestLayers.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import type { Occupancy } from "../../src/core/visit.ts";
 import { FrameSourceTest } from "../../src/frames/FrameSourceTest.ts";
@@ -71,7 +72,8 @@ const baseSettings: Settings = {
   snapshotTimeoutSeconds: 5,
   // Short times in seconds keep the visit tests fast with real time.
   waitSeconds: 0.2,
-  emptySeconds: 0.2,
+  visitGoneSeconds: 0.2,
+  visitReopenCooldownSeconds: 0.2,
   reminderSeconds: 0.5,
   maxReminders: 5,
   telegramBotToken: Redacted.make("123456:example-token"),
@@ -114,7 +116,8 @@ const makeServer = (settings: Settings, logs: Array<string>) => {
   const shared = Layer.mergeAll(
     config,
     activeVisit,
-    VisitNotifyGateLive,
+    VisitStateStoreMemory,
+    visitGateTestLayer,
     ReceptionStateServiceLive({
       occupancy: { occupiedFrames: 1, emptyFrames: 1, minConfidence: 0.5 },
       staff: {
@@ -259,14 +262,14 @@ const startReception = Effect.gen(function* () {
       settings: visitSettingsFrom(baseSettings),
       occupancy: Stream.fromQueue(occupancy),
       camera: Stream.never,
-    }),
+    }).pipe(Effect.provide(VisitStateStoreMemory)),
   );
   const guest = (present: boolean) =>
     Effect.flatMap(Clock.currentTimeMillis, (at) =>
       Queue.offer(occupancy, { guest: present, staff: false, at }),
     );
   return { guest };
-});
+}).pipe(Effect.provide(visitGateTestLayer));
 
 const notifierCalls = Effect.flatMap(NotifierTestRecorder, (recorder) => recorder.calls);
 

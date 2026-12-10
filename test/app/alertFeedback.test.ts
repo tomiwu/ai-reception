@@ -126,7 +126,7 @@ const outcomeCases: ReadonlyArray<{
   readonly name: string;
   readonly run: (
     changes: PubSub.PubSub<ZoneChangeEvent>,
-  ) => Effect.Effect<void, never, FeedbackSink>;
+  ) => Effect.Effect<void, never, AlertOutcomeService | FeedbackSink>;
   readonly outcome: Partial<StoredFeedback> | undefined;
   readonly implicitLabels: number;
 }> = [
@@ -144,7 +144,8 @@ const outcomeCases: ReadonlyArray<{
   },
   {
     name: "missed",
-    run: (changes) => PubSub.publish(changes, change(20, "EMPTY")),
+    run: (_changes) =>
+      Effect.flatMap(AlertOutcomeService, (outcome) => outcome.noteVisitGone(ALERT_ID)),
     outcome: { outcome: "missed" },
     implicitLabels: 0,
   },

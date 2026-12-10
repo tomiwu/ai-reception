@@ -4,7 +4,8 @@ import { TestClock } from "effect/testing";
 import { AlertFrames, AlertFramesLive, qualifiesAlertPhoto } from "../../src/app/AlertFrames.ts";
 import { AlertPhotoConfirmPassLive } from "../../src/app/AlertPhotoConfirm.ts";
 import { runReception } from "../../src/app/reception.ts";
-import { VisitNotifyGateLive } from "../../src/app/VisitNotifyGate.ts";
+import { VisitStateStoreMemory } from "../../src/app/VisitStateStore.ts";
+import { visitGateTestLayer } from "../helpers/visitTestLayers.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import type { GatedZoneLabel } from "../../src/label/GatedLabeler.ts";
 import { Notifier, type NotifierService } from "../../src/notify/Notifier.ts";
@@ -39,7 +40,8 @@ describe("qualifiesAlertPhoto", () => {
 describe("runReception alert photo", () => {
   const visitSettings = {
     waitMs: 10_000,
-    emptyMs: 15_000,
+    visitGoneMs: 15_000,
+    reopenCooldownMs: 120_000,
     reminderMs: 60_000,
     maxReminders: 5,
   };
@@ -61,7 +63,8 @@ describe("runReception alert photo", () => {
     Layer.mergeAll(
       AlertFramesLive,
       AlertPhotoConfirmPassLive,
-      VisitNotifyGateLive,
+      VisitStateStoreMemory,
+      visitGateTestLayer,
       Layer.succeed(Notifier, notifier),
       Layer.succeed(ActiveVisit, activeVisit),
       Layer.succeed(SettingsConfig, chatSettings),
@@ -87,8 +90,11 @@ describe("runReception alert photo", () => {
         }
       });
       const notifier: NotifierService = {
+        restoreVisitMessage: () => Effect.void,
         sendWait: (visit) =>
-          Ref.update(calls, (items) => [...items, { _tag: "sendWait", visit } as const]),
+          Ref.update(calls, (items) => [...items, { _tag: "sendWait", visit } as const]).pipe(
+            Effect.as({ messageId: 1001, hasPhoto: false }),
+          ),
         sendReminder: () => Effect.void,
         sendEventReply: () => Effect.void,
         edit: () => Effect.void,
@@ -135,10 +141,12 @@ describe("runReception alert photo", () => {
       const waitPhotos: Array<Uint8Array | undefined> = [];
       const calls = yield* Ref.make<ReadonlyArray<RecordedNotifierCall>>([]);
       const notifierWithCalls: NotifierService = {
+        restoreVisitMessage: () => Effect.void,
         sendWait: (visit, photo) =>
           Effect.gen(function* () {
             waitPhotos.push(photo?.jpeg);
             yield* Ref.update(calls, (items) => [...items, { _tag: "sendWait", visit } as const]);
+            return { messageId: 1001, hasPhoto: photo !== undefined };
           }),
         sendReminder: () => Effect.void,
         sendEventReply: () => Effect.void,

@@ -15,9 +15,20 @@ import { runDashboardHttpServer } from "../web/server.ts";
 
 export const visitSettingsFrom = (settings: Settings): VisitSettings => ({
   waitMs: (settings.waitSeconds ?? 10) * 1_000,
-  emptyMs: (settings.emptySeconds ?? 15) * 1_000,
+  visitGoneMs: (settings.visitGoneSeconds ?? 180) * 1_000,
+  reopenCooldownMs: (settings.visitReopenCooldownSeconds ?? 120) * 1_000,
   reminderMs: (settings.reminderSeconds ?? 60) * 1_000,
   maxReminders: settings.maxReminders ?? 5,
+});
+
+const warnLegacyEmptySeconds = Effect.gen(function* () {
+  if (process.env.AI_RECEPTION_EMPTY_SECONDS !== undefined) {
+    yield* Effect.logWarning({
+      event: "config_deprecated",
+      key: "AI_RECEPTION_EMPTY_SECONDS",
+      replacement: "AI_RECEPTION_VISIT_GONE_SECONDS",
+    });
+  }
 });
 
 // No secrets. The camera URL has no credentials, but only the host is logged.
@@ -30,7 +41,8 @@ const logStartup = (settings: Settings) =>
     geminiModel: settings.geminiModel ?? DEFAULT_GEMINI_MODEL,
     llmMaxCallsPerMinute: settings.llmMaxCallsPerMinute ?? 12,
     waitSeconds: settings.waitSeconds ?? 10,
-    emptySeconds: settings.emptySeconds ?? 15,
+    visitGoneSeconds: settings.visitGoneSeconds ?? 180,
+    visitReopenCooldownSeconds: settings.visitReopenCooldownSeconds ?? 120,
     reminderSeconds: settings.reminderSeconds ?? 60,
     maxReminders: settings.maxReminders ?? 5,
     cameraStaleSeconds: settings.cameraStaleSeconds ?? 30,
@@ -57,6 +69,7 @@ const logLlmUsage = Effect.gen(function* () {
 // Frames -> zone crops -> gated labels -> occupancy -> visit machine -> Telegram.
 export const runService = Effect.gen(function* () {
   const settings = yield* SettingsConfig;
+  yield* warnLegacyEmptySeconds;
   yield* logStartup(settings);
   const { stream, status } = yield* makeFrameStream(settings.frameSeconds ?? 2);
   const reception = yield* ReceptionStateService;

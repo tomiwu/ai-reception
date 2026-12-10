@@ -6,6 +6,7 @@ import {
   ReceptionStateServiceLive,
 } from "../../src/app/ReceptionStateService.ts";
 import { runVisitMachine } from "../../src/app/VisitMachine.ts";
+import { visitPersistenceTestLayers } from "../helpers/visitTestLayers.ts";
 import { PERSON_FILTER_EMPTY_CONFIDENCE } from "../../src/core/staffOccupancy.ts";
 import type { Command } from "../../src/core/visit.ts";
 
@@ -37,14 +38,20 @@ const replayVisitCommands = (rows: ReadonlyArray<FrameRow>) =>
     const machine = yield* Effect.forkDetach(
       runVisitMachine(
         {
-          settings: { waitMs: 10_000, emptyMs: 15_000, reminderMs: 60_000, maxReminders: 5 },
+          settings: {
+            waitMs: 10_000,
+            visitGoneMs: 15_000,
+            reopenCooldownMs: 120_000,
+            reminderMs: 60_000,
+            maxReminders: 5,
+          },
           occupancy: reception.occupancy,
           acknowledges: Stream.empty,
           dismisses: Stream.empty,
           camera: Stream.never,
         },
         commandQueue,
-      ),
+      ).pipe(Effect.provide(visitPersistenceTestLayers)),
     );
     yield* Effect.yieldNow;
     for (const [index, [staff, source, staffBoxPresent]] of rows.entries()) {

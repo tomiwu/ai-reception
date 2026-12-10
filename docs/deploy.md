@@ -80,6 +80,10 @@ The detector runs on every frame. The motion gate is off by default (`AI_RECEPTI
 
 Staff presence stays sticky after a Gemini staff=1 label until Gemini sees staff=0. Without that anchor, staff clears after two consecutive detector frames with no staff box. The staff zone uses overlap, not only the box centre.
 
+Visit state is saved under `AI_RECEPTION_DATA_DIR` as `visit-state.json` (atomic write). After a restart the service resumes an open visit and does not send a second first alert for the same guest.
+
+`AI_RECEPTION_VISIT_GONE_SECONDS` (default 180) ends a visit when no guest was seen for that time. Short empty gaps do not start a new visit. `AI_RECEPTION_VISIT_REOPEN_COOLDOWN_SECONDS` (default 120) blocks a new alert right after staff served a guest.
+
 Before each guest-wait Telegram alert, the service runs one extra Gemini call on the alert photo (face-blurred zone crops). The alert is sent only when that answer has a guest and no staff. Otherwise there is no alert. A staff=1 answer marks staff present. While the same visit still waits for staff, the service checks it again every `AI_RECEPTION_ALERT_GEMINI_RETRY_SECONDS` (default 120). When Gemini fails or the daily quota (`AI_RECEPTION_LLM_MAX_CALLS_PER_DAY`) for these calls is used, the service sends the alert as before and logs `alert_confirm_fallback`. Each call logs `alert_confirm` with `alertConfirmCalls24h`, the number of these calls in the last 24 hours.
 
 ## Retention
