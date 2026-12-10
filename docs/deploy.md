@@ -80,6 +80,14 @@ The detector runs on every frame. The motion gate is off by default (`AI_RECEPTI
 
 Staff presence stays sticky after a Gemini staff=1 label until Gemini sees staff=0. Without that anchor, staff clears after two consecutive detector frames with no staff box. The staff zone uses overlap, not only the box centre.
 
+Visit state is saved under `AI_RECEPTION_DATA_DIR` as `visit-state.json` (atomic write). After a restart the service resumes an open visit and does not send a second first alert for the same guest. Reminders, "Staff came" and "Guest left" reply to the saved alert in the main alert chat. When the file is missing or not valid, the service logs `visit_state_load_failed` and starts with no visit.
+
+`AI_RECEPTION_VISIT_GONE_SECONDS` (default 180) ends a visit when no guest was seen for that time. Short empty gaps do not start a new visit, and the reminders pause in a gap. `AI_RECEPTION_EMPTY_SECONDS` is not used now. When it is set, the service logs `config_key_replaced` at start.
+
+`AI_RECEPTION_VISIT_REOPEN_COOLDOWN_SECONDS` (default 120) starts when the staff zone becomes empty after "Staff came". In the cooldown, a guest gets a new visit only after the guest stays in the zone for `AI_RECEPTION_VISIT_GONE_SECONDS` with no gap. After the cooldown, the normal `AI_RECEPTION_WAIT_SECONDS` rule applies.
+
+The service logs one JSON line for each visit event: `visit_opened`, `visit_first_alert`, `visit_reminder`, `visit_staff_came`, `visit_guest_left`, `visit_closed`, `visit_gap_started`, `visit_gap_ended` and `visit_restored`. Each line has the visit id and the reason. All lines except `visit_restored` also have the guest and staff flags (0 or 1) of the last frame.
+
 Before each guest-wait Telegram alert, the service runs one extra Gemini call on the alert photo (face-blurred zone crops). The alert is sent only when that answer has a guest and no staff. Otherwise there is no alert. A staff=1 answer marks staff present. While the same visit still waits for staff, the service checks it again every `AI_RECEPTION_ALERT_GEMINI_RETRY_SECONDS` (default 120). When Gemini fails or the daily quota (`AI_RECEPTION_LLM_MAX_CALLS_PER_DAY`) for these calls is used, the service sends the alert as before and logs `alert_confirm_fallback`. Each call logs `alert_confirm` with `alertConfirmCalls24h`, the number of these calls in the last 24 hours.
 
 ## Retention

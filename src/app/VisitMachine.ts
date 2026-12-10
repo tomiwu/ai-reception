@@ -1,14 +1,16 @@
-import { Clock, Duration, Effect, Option, Queue, Ref, Semaphore, Stream } from "effect";
+import { Clock, Duration, Effect, Queue, Ref, Semaphore, Stream } from "effect";
 import {
   type Command,
+  isOpenVisit,
   nextWakeUp,
   type Occupancy,
   step,
   type VisitInput,
   type VisitSettings,
-  type VisitState,
+  visitLogEvents,
 } from "../core/visit.ts";
 import { VisitNotifyGate } from "./VisitNotifyGate.ts";
+import { VisitStateStore } from "./VisitStateStore.ts";
 
 export type AcknowledgeEvent = {
   readonly visitId: string;
@@ -24,6 +26,8 @@ export type VisitMachineOptions = {
   readonly acknowledges: Stream.Stream<AcknowledgeEvent>;
   readonly dismisses: Stream.Stream<AcknowledgeEvent>;
   readonly camera: Stream.Stream<CameraSignal>;
+  // `FirstAlertSent` after the Telegram alert went out.
+  readonly extraInputs?: Stream.Stream<VisitInput>;
 };
 
 const occupancyInput = (occupancy: Occupancy): VisitInput => ({
@@ -49,23 +53,31 @@ const dismissInput = (event: AcknowledgeEvent): VisitInput => ({
 export const runVisitMachine = (
   options: VisitMachineOptions,
   commandQueue: Queue.Enqueue<Command>,
-): Effect.Effect<void> =>
+): Effect.Effect<void, never, VisitNotifyGate | VisitStateStore> =>
   Effect.gen(function* () {
-    const notifyGate = yield* Effect.serviceOption(VisitNotifyGate);
-    const stateRef = yield* Option.match(notifyGate, {
-      onNone: () => Ref.make<VisitState>({ _tag: "Idle" }),
-      onSome: (gate) => Effect.succeed(gate),
-    });
+    const stateRef = yield* VisitNotifyGate;
+    const visitStore = yield* VisitStateStore;
+    const lastFrame = yield* Ref.make({ guest: 0, staff: 0 });
     const wakeups = yield* Queue.unbounded<void>();
     const oneAtATime = yield* Semaphore.make(1);
     const apply = (input: VisitInput) =>
       oneAtATime.withPermits(1)(
         Effect.gen(function* () {
-          const commands = yield* Ref.modify(stateRef, (state) => {
-            const result = step(options.settings, state, input);
-            return [result.commands, result.state] as const;
-          });
-          yield* Effect.forEach(commands, (command) => Queue.offer(commandQueue, command), {
+          if (input._tag === "Occupancy") {
+            yield* Ref.set(lastFrame, { guest: input.guest ? 1 : 0, staff: input.staff ? 1 : 0 });
+          }
+          const before = yield* Ref.get(stateRef);
+          const result = step(options.settings, before, input);
+          yield* Ref.set(stateRef, result.state);
+          const visitId = [result.state, before].find(isOpenVisit)?.visitId;
+          const counts = yield* Ref.get(lastFrame);
+          yield* Effect.forEach(
+            visitLogEvents(before, input, result),
+            (event) => Effect.logInfo({ ...event, visitId, ...counts }),
+            { discard: true },
+          );
+          yield* visitStore.saveState(result.state);
+          yield* Effect.forEach(result.commands, (command) => Queue.offer(commandQueue, command), {
             discard: true,
           });
         }),
@@ -90,15 +102,14 @@ export const runVisitMachine = (
       }),
     );
 
-    const inputs = Stream.merge(
-      Stream.merge(
-        Stream.merge(
-          options.occupancy.pipe(Stream.map(occupancyInput)),
-          options.acknowledges.pipe(Stream.map(acknowledgeInput)),
-        ),
-        options.dismisses.pipe(Stream.map(dismissInput)),
-      ),
-      options.camera.pipe(Stream.map((signal): VisitInput => signal)),
+    const inputs = [
+      options.acknowledges.pipe(Stream.map(acknowledgeInput)),
+      options.dismisses.pipe(Stream.map(dismissInput)),
+      options.camera,
+      options.extraInputs ?? Stream.never,
+    ].reduce<Stream.Stream<VisitInput>>(
+      (merged, next) => Stream.merge(merged, next),
+      options.occupancy.pipe(Stream.map(occupancyInput)),
     );
 
     yield* scheduler.pipe(Effect.forkChild);

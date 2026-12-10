@@ -13,7 +13,8 @@ import {
   ReceptionStateServiceLive,
 } from "../../src/app/ReceptionStateService.ts";
 import { runReception } from "../../src/app/reception.ts";
-import { VisitNotifyGateLive } from "../../src/app/VisitNotifyGate.ts";
+import { VisitStateStoreMemory } from "../../src/app/VisitStateStore.ts";
+import { visitGateTestLayer } from "../helpers/visitTestLayers.ts";
 import { type Settings, SettingsConfig } from "../../src/config/Config.ts";
 import {
   type LiveOperatorSettings,
@@ -216,7 +217,11 @@ describe("runReception alert-photo retry", () => {
       const sentAt = yield* Ref.make<ReadonlyArray<number>>([]);
       const config = Layer.succeed(SettingsConfig, { ...settings, alertGeminiRetrySeconds: 30 });
       const notifier: NotifierService = {
-        sendWait: (visit) => Ref.update(sentAt, (items) => [...items, visit.startedAtMillis]),
+        restoreVisitMessage: () => Effect.void,
+        sendWait: (visit) =>
+          Ref.update(sentAt, (items) => [...items, visit.startedAtMillis]).pipe(
+            Effect.as({ messageId: 1001, hasPhoto: false }),
+          ),
         sendReminder: () => Effect.void,
         sendEventReply: () => Effect.void,
         edit: () => Effect.void,
@@ -234,7 +239,8 @@ describe("runReception alert-photo retry", () => {
       const layers = Layer.mergeAll(
         AlertFramesLive,
         confirm,
-        VisitNotifyGateLive,
+        VisitStateStoreMemory,
+        visitGateTestLayer,
         Layer.succeed(Notifier, notifier),
         Layer.succeed(ActiveVisit, activeVisit),
         ReviewNoop,
@@ -248,7 +254,13 @@ describe("runReception alert-photo retry", () => {
       const fiber = yield* Effect.gen(function* () {
         yield* (yield* AlertFrames).noteAlertPhotoCandidate({ jpeg, at: 5_000 });
         return yield* runReception({
-          settings: { waitMs: 10_000, emptyMs: 15_000, reminderMs: 600_000, maxReminders: 1 },
+          settings: {
+            waitMs: 10_000,
+            visitGoneMs: 15_000,
+            reopenCooldownMs: 120_000,
+            reminderMs: 600_000,
+            maxReminders: 1,
+          },
           occupancy,
           camera: Stream.never,
         }).pipe(Effect.forkDetach);
@@ -266,17 +278,50 @@ describe("runReception alert-photo retry", () => {
         });
       }
       yield* Fiber.interrupt(fiber);
-      return checks;
+      return { checks, sentStartedAt: yield* Ref.get(sentAt) };
     });
 
   it.effect("checks a blocked visit again after the retry time, not before", () =>
     Effect.gen(function* () {
       const guestWaits = Stream.make({ guest: true, staff: false, at: 0 });
-      expect(yield* run([{ _tag: "Blocked" }, { _tag: "Send" }], guestWaits)).toEqual([
+      const { checks } = yield* run([{ _tag: "Blocked" }, { _tag: "Send" }], guestWaits);
+      expect(checks).toEqual([
         { confirms: 1, sent: 0 },
         { confirms: 1, sent: 0 },
         { confirms: 2, sent: 1 },
       ]);
+    }),
+  );
+
+  it.effect("sends one first alert with the same visit after a blocked alert and a gap", () =>
+    Effect.gen(function* () {
+      // A 10 s gap is shorter than the gone time (15 s). The retry at 40 s uses visit-10000.
+      const flicker = Stream.concat(
+        Stream.make<Array<Occupancy>>({ guest: true, staff: false, at: 0 }),
+        Stream.fromEffect(
+          Effect.as(Effect.sleep(Duration.millis(15_000)), {
+            guest: false,
+            staff: false,
+            at: 15_000,
+          }),
+        ),
+      ).pipe(
+        Stream.concat(
+          Stream.fromEffect(
+            Effect.as(Effect.sleep(Duration.millis(10_000)), {
+              guest: true,
+              staff: false,
+              at: 25_000,
+            }),
+          ),
+        ),
+      );
+      const { checks, sentStartedAt } = yield* run(
+        [{ _tag: "Blocked" }, { _tag: "Send" }],
+        flicker,
+      );
+      expect(checks.at(-1)).toEqual({ confirms: 2, sent: 1 });
+      expect(sentStartedAt).toEqual([10_000]);
     }),
   );
 
@@ -288,7 +333,7 @@ describe("runReception alert-photo retry", () => {
         Stream.make(waits),
         Stream.fromEffect(Effect.as(Effect.sleep(Duration.millis(15_000)), served)),
       );
-      expect(yield* run([{ _tag: "Blocked" }], staffCame)).toEqual([
+      expect((yield* run([{ _tag: "Blocked" }], staffCame)).checks).toEqual([
         { confirms: 1, sent: 0 },
         { confirms: 1, sent: 0 },
         { confirms: 1, sent: 0 },

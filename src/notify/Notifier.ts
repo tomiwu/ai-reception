@@ -12,13 +12,18 @@ import { alertFalseData } from "./reviewCallbackData.ts";
 import { TelegramClient, type TelegramError } from "./TelegramClient.ts";
 import type { NotifierEditKind, Visit } from "./Visit.ts";
 
-type StoredMessage = {
+export type StoredMessage = {
   readonly messageId: number;
   readonly hasPhoto: boolean;
 };
 
 export interface NotifierService {
-  readonly sendWait: (visit: Visit, photo: Frame | undefined) => Effect.Effect<void, TelegramError>;
+  // After a restart: later messages of the visit reply to this saved alert.
+  readonly restoreVisitMessage: (visitId: string, message: StoredMessage) => Effect.Effect<void>;
+  readonly sendWait: (
+    visit: Visit,
+    photo: Frame | undefined,
+  ) => Effect.Effect<StoredMessage, TelegramError>;
   readonly sendReminder: (
     visit: Visit,
     reminderIndex: number,
@@ -68,12 +73,8 @@ export const NotifierLive: Layer.Layer<
         yield* client.editMessageText({ messageId: stored.messageId, text });
       });
 
-    const storeMessage = (visitId: string, messageId: number, hasPhoto: boolean) =>
-      Ref.update(messageIds, (map) => {
-        const next = new Map(map);
-        next.set(visitId, { messageId, hasPhoto });
-        return next;
-      });
+    const storeMessage = (visitId: string, message: StoredMessage) =>
+      Ref.update(messageIds, (map) => new Map(map).set(visitId, message));
 
     const sendWaitText = (visit: Visit, text: string) =>
       Effect.gen(function* () {
@@ -81,16 +82,18 @@ export const NotifierLive: Layer.Layer<
           text,
           replyMarkup: waitMarkup(visit.visitId),
         });
-        yield* storeMessage(visit.visitId, messageId, false);
+        const message = { messageId, hasPhoto: false };
+        yield* storeMessage(visit.visitId, message);
+        return message;
       });
 
     return {
+      restoreVisitMessage: storeMessage,
       sendWait: (visit, photo) =>
         Effect.gen(function* () {
           const text = waitMessageText(visit.startedAtMillis, timeZone);
           if (!snapshotOn) {
-            yield* sendWaitText(visit, text);
-            return;
+            return yield* sendWaitText(visit, text);
           }
 
           // Without a given photo, use the last frame, or capture one.
@@ -99,8 +102,7 @@ export const NotifierLive: Layer.Layer<
             Option.isSome(stored) ? Effect.succeed(stored.value) : frames.capture()
           ).pipe(Effect.option);
           if (Option.isNone(frame)) {
-            yield* sendWaitText(visit, text);
-            return;
+            return yield* sendWaitText(visit, text);
           }
 
           const sent = yield* client
@@ -111,10 +113,11 @@ export const NotifierLive: Layer.Layer<
             })
             .pipe(Effect.exit);
           if (Exit.isFailure(sent)) {
-            yield* sendWaitText(visit, text);
-            return;
+            return yield* sendWaitText(visit, text);
           }
-          yield* storeMessage(visit.visitId, sent.value.messageId, true);
+          const message = { messageId: sent.value.messageId, hasPhoto: true };
+          yield* storeMessage(visit.visitId, message);
+          return message;
         }),
 
       sendReminder: (visit, reminderIndex, waitedSeconds) =>

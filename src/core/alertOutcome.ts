@@ -12,7 +12,8 @@ export type OutcomeEvent =
     }
   | { readonly kind: "state"; readonly at: number; readonly state: ReceptionState }
   | { readonly kind: "explicit"; readonly at: number; readonly action: ExplicitAction }
-  | { readonly kind: "window_end"; readonly at: number };
+  | { readonly kind: "window_end"; readonly at: number }
+  | { readonly kind: "visit_gone"; readonly at: number };
 
 export type OutcomeDecision =
   | { readonly tag: "pending" }
@@ -33,7 +34,7 @@ export type OutcomeInput = {
 };
 
 // The first event in time order that decides gives the one outcome of the alert.
-// Staff zone occupied or SERVING: useful. Guest zone empty with no staff: missed.
+// Staff zone occupied or SERVING: useful. Visit closed as gone: missed.
 // An explicit false alert: skipped (no implicit outcome). The window end: unknown.
 export const decideAlertOutcome = (input: OutcomeInput): OutcomeDecision => {
   const windowEnd = input.alertStartAt + input.windowMs;
@@ -59,10 +60,9 @@ export const decideAlertOutcome = (input: OutcomeInput): OutcomeDecision => {
         if (event.staff) {
           return useful(event.at);
         }
-        if (!event.guest) {
-          return { tag: "missed" };
-        }
         break;
+      case "visit_gone":
+        return { tag: "missed" };
       case "state":
         if (event.state === "SERVING") {
           return useful(event.at);

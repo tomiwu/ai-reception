@@ -156,9 +156,13 @@ const settingsShape = {
     Schema.optional,
     Schema.withDecodingDefaultType(Effect.succeed(10)),
   ),
-  emptySeconds: positiveInt.pipe(
+  visitGoneSeconds: positiveInt.pipe(
     Schema.optional,
-    Schema.withDecodingDefaultType(Effect.succeed(15)),
+    Schema.withDecodingDefaultType(Effect.succeed(180)),
+  ),
+  visitReopenCooldownSeconds: positiveInt.pipe(
+    Schema.optional,
+    Schema.withDecodingDefaultType(Effect.succeed(120)),
   ),
   reminderSeconds: positiveInt.pipe(
     Schema.optional,
@@ -397,7 +401,8 @@ const fieldSuffix = {
   frameSeconds: "FRAME_SECONDS",
   snapshotTimeoutSeconds: "SNAPSHOT_TIMEOUT_SECONDS",
   waitSeconds: "WAIT_SECONDS",
-  emptySeconds: "EMPTY_SECONDS",
+  visitGoneSeconds: "VISIT_GONE_SECONDS",
+  visitReopenCooldownSeconds: "VISIT_REOPEN_COOLDOWN_SECONDS",
   reminderSeconds: "REMINDER_SECONDS",
   maxReminders: "MAX_REMINDERS",
   cameraStaleSeconds: "CAMERA_STALE_SECONDS",
@@ -512,10 +517,25 @@ const toConfigError = (error: Schema.SchemaError): ConfigError => {
 
 const decodeSettings = Schema.decodeUnknownEffect(SettingsSchema, { errors: "all" });
 
+// Issue 118 replaced this key with `VISIT_GONE_SECONDS`. The service ignores it.
+const replacedKeys = [
+  { key: `${PREFIX}_EMPTY_SECONDS`, replacement: `${PREFIX}_VISIT_GONE_SECONDS` },
+] as const;
+
+const warnReplacedKeys = (env: { readonly [key: string]: string | undefined }) =>
+  Effect.forEach(
+    replacedKeys.filter(({ key }) => env[key] !== undefined),
+    (item) => Effect.logWarning({ event: "config_key_replaced", ...item }),
+    { discard: true },
+  );
+
 export const loadSettings = (env: {
   readonly [key: string]: string | undefined;
 }): Effect.Effect<Settings, ConfigError> =>
-  decodeSettings(readEnvRecord(env)).pipe(Effect.mapError(toConfigError));
+  decodeSettings(readEnvRecord(env)).pipe(
+    Effect.mapError(toConfigError),
+    Effect.tap(() => warnReplacedKeys(env)),
+  );
 
 export class SettingsConfig extends Context.Service<SettingsConfig, Settings>()("SettingsConfig") {}
 

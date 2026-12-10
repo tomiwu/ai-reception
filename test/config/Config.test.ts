@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Redacted } from "effect";
+import { Effect, Logger, Redacted } from "effect";
 import {
   ConfigError,
   ConfigLive,
@@ -106,6 +106,26 @@ describe("loadSettings", () => {
     }),
   );
 
+  it.effect("ignores the replaced EMPTY_SECONDS key and logs one warning", () =>
+    Effect.gen(function* () {
+      const warnings: Array<string> = [];
+      const settings = yield* loadSettings({ ...validEnv, [`${PREFIX}_EMPTY_SECONDS`]: "15" }).pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make<unknown, void>((options) => {
+              warnings.push(`${options.logLevel} ${JSON.stringify(options.message)}`);
+            }),
+          ]),
+        ),
+      );
+      expect(settings.visitGoneSeconds).toBe(180);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("Warn");
+      expect(warnings[0]).toContain(`${PREFIX}_EMPTY_SECONDS`);
+      expect(warnings[0]).toContain(`${PREFIX}_VISIT_GONE_SECONDS`);
+    }),
+  );
+
   it.effect("applies defaults when optional keys are missing", () =>
     loadSettings({ ...validEnv }).pipe(
       Effect.tap((settings) =>
@@ -116,7 +136,8 @@ describe("loadSettings", () => {
           expect(settings.frameSeconds).toBe(2);
           expect(settings.snapshotTimeoutSeconds).toBe(10);
           expect(settings.waitSeconds).toBe(10);
-          expect(settings.emptySeconds).toBe(15);
+          expect(settings.visitGoneSeconds).toBe(180);
+          expect(settings.visitReopenCooldownSeconds).toBe(120);
           expect(settings.reminderSeconds).toBe(60);
           expect(settings.maxReminders).toBe(5);
           expect(settings.cameraStaleSeconds).toBe(30);
@@ -272,7 +293,8 @@ describe("loadSettings", () => {
       [`${PREFIX}_FRAME_SECONDS`]: "3",
       [`${PREFIX}_SNAPSHOT_TIMEOUT_SECONDS`]: "8",
       [`${PREFIX}_WAIT_SECONDS`]: "12",
-      [`${PREFIX}_EMPTY_SECONDS`]: "20",
+      [`${PREFIX}_VISIT_GONE_SECONDS`]: "20",
+      [`${PREFIX}_VISIT_REOPEN_COOLDOWN_SECONDS`]: "90",
       [`${PREFIX}_REMINDER_SECONDS`]: "30",
       [`${PREFIX}_MAX_REMINDERS`]: "3",
       [`${PREFIX}_TELEGRAM_CHAT_ID`]: "-100",
@@ -290,7 +312,8 @@ describe("loadSettings", () => {
           expect(settings.frameSeconds).toBe(3);
           expect(settings.snapshotTimeoutSeconds).toBe(8);
           expect(settings.waitSeconds).toBe(12);
-          expect(settings.emptySeconds).toBe(20);
+          expect(settings.visitGoneSeconds).toBe(20);
+          expect(settings.visitReopenCooldownSeconds).toBe(90);
           expect(settings.reminderSeconds).toBe(30);
           expect(settings.maxReminders).toBe(3);
           expect(settings.telegramChatIds).toEqual([-100]);
@@ -614,7 +637,7 @@ describe("loadSettings", () => {
       [`${PREFIX}_FRAME_SECONDS`]: "0",
       [`${PREFIX}_SNAPSHOT_TIMEOUT_SECONDS`]: "-1",
       [`${PREFIX}_WAIT_SECONDS`]: "0x10",
-      [`${PREFIX}_EMPTY_SECONDS`]: "1e2",
+      [`${PREFIX}_VISIT_GONE_SECONDS`]: "1e2",
       [`${PREFIX}_REMINDER_SECONDS`]: "0",
       [`${PREFIX}_MAX_REMINDERS`]: "-3",
       [`${PREFIX}_TELEGRAM_BOT_TOKEN`]: "",
@@ -634,7 +657,6 @@ describe("loadSettings", () => {
             `${PREFIX}_DAHUA_PASSWORD`,
             `${PREFIX}_DAHUA_URL`,
             `${PREFIX}_DAHUA_USER`,
-            `${PREFIX}_EMPTY_SECONDS`,
             `${PREFIX}_FRAME_SECONDS`,
             `${PREFIX}_HTTP_PORT`,
             `${PREFIX}_LOG_LEVEL`,
@@ -643,6 +665,7 @@ describe("loadSettings", () => {
             `${PREFIX}_SNAPSHOT_TIMEOUT_SECONDS`,
             `${PREFIX}_TELEGRAM_BOT_TOKEN`,
             `${PREFIX}_TELEGRAM_CHAT_ID`,
+            `${PREFIX}_VISIT_GONE_SECONDS`,
             `${PREFIX}_WAIT_SECONDS`,
           ]);
           expect(err.message).toBe(`Invalid settings: ${err.keys.join(", ")}`);

@@ -4,7 +4,9 @@ import type { Frame } from "../frames/FrameSource.ts";
 import {
   acceptsReminder,
   type Command,
+  isOpenVisit,
   type Occupancy,
+  type VisitInput,
   type VisitSettings,
   type VisitState,
 } from "../core/visit.ts";
@@ -27,6 +29,7 @@ import {
   runVisitMachine,
 } from "./VisitMachine.ts";
 import { VisitNotifyGate } from "./VisitNotifyGate.ts";
+import { VisitStateStore } from "./VisitStateStore.ts";
 
 export type ReceptionOptions = {
   readonly settings: VisitSettings;
@@ -36,12 +39,11 @@ export type ReceptionOptions = {
 
 const millisToSeconds = (millis: number): number => Math.max(0, Math.floor(millis / 1000));
 
+const logTelegramFailure = (error: TelegramError) =>
+  Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`);
+
 const runNotify = (effect: Effect.Effect<void, TelegramError>) =>
-  effect.pipe(
-    Effect.catchTag("TelegramError", (error) =>
-      Effect.logWarning(`Telegram ${error.method} failed: ${error.description}`),
-    ),
-  );
+  effect.pipe(Effect.catchTag("TelegramError", logTelegramFailure));
 
 type WaitCommand = Extract<Command, { readonly _tag: "SendWaitMessage" }>;
 
@@ -49,6 +51,7 @@ type CommandDeps = {
   readonly startedAtRef: Ref.Ref<Map<string, number>>;
   readonly activeVisit: Ref.Ref<Option.Option<string>>;
   readonly notifyGate: Ref.Ref<VisitState>;
+  readonly visitStore: VisitStateStore["Service"];
   readonly waitMs: number;
   readonly clientApi: ClientApiEvents["Service"] | undefined;
   readonly outcome: AlertOutcomeService["Service"] | undefined;
@@ -57,14 +60,12 @@ type CommandDeps = {
   // Checks a blocked alert again after the retry time.
   readonly retryLater: (command: WaitCommand) => Effect.Effect<void>;
   readonly timeZone: string;
+  readonly visitInputs: Queue.Enqueue<VisitInput>;
 };
 
 // A blocked alert is checked again only while its visit waits for staff.
 const stillWaits = (state: VisitState, visitId: string): boolean =>
-  (state._tag === "Waiting" || state._tag === "Leaving") &&
-  state.visitId === visitId &&
-  !state.served &&
-  !state.acknowledged;
+  isOpenVisit(state) && state.visitId === visitId && !state.acknowledged;
 
 const handleCommand = (
   command: Command,
@@ -72,6 +73,7 @@ const handleCommand = (
     startedAtRef,
     activeVisit,
     notifyGate,
+    visitStore,
     waitMs,
     clientApi,
     outcome,
@@ -79,6 +81,7 @@ const handleCommand = (
     alertConfirm,
     retryLater,
     timeZone,
+    visitInputs,
   }: CommandDeps,
 ) =>
   Effect.gen(function* () {
@@ -136,12 +139,16 @@ const handleCommand = (
       if (clientApi !== undefined) {
         yield* clientApi.onCommand(command, now);
       }
-      yield* runNotify(
-        notifier.sendWait(
+      const sent = yield* notifier
+        .sendWait(
           { visitId: command.visitId, startedAtMillis: command.startedAt },
           Option.getOrUndefined(photo),
-        ),
-      );
+        )
+        .pipe(Effect.tapError(logTelegramFailure), Effect.option);
+      if (Option.isSome(sent)) {
+        yield* visitStore.setTelegramMessages([sent.value]);
+        yield* Queue.offer(visitInputs, { _tag: "FirstAlertSent", at: now });
+      }
       return;
     }
 
@@ -164,6 +171,8 @@ const handleCommand = (
         next.delete(command.visitId);
         return next;
       });
+      // The next visit must not reply to the messages of this visit after a restart.
+      yield* visitStore.setTelegramMessages([]);
       return;
     }
 
@@ -182,6 +191,9 @@ const handleCommand = (
           ? staffCameReplyText(command.atMillis, command.waitedSeconds, timeZone)
           : guestLeftReplyText(command.atMillis, command.waitedSeconds, timeZone);
       yield* runNotify(notifier.sendEventReply(visit, text));
+      if (command.kind === "guest_left" && outcome !== undefined) {
+        yield* outcome.noteVisitGone(command.visitId);
+      }
       return;
     }
 
@@ -199,14 +211,31 @@ export const runReception = (
 ): Effect.Effect<
   void,
   never,
-  ActiveVisit | Notifier | Review | Updates | VisitNotifyGate | SettingsConfig
+  ActiveVisit | Notifier | Review | Updates | VisitNotifyGate | SettingsConfig | VisitStateStore
 > =>
   Effect.gen(function* () {
     const commandQueue = yield* Queue.bounded<Command>(64);
     const updates = yield* Updates;
     const activeVisit = yield* ActiveVisit;
     const notifyGate = yield* VisitNotifyGate;
-    const startedAtRef = yield* Ref.make(new Map<string, number>());
+    const visitStore = yield* VisitStateStore;
+    const notifier = yield* Notifier;
+    // A visit restored after a restart with a sent first alert gets its later messages
+    // (reminders, "Staff came", "Guest left") as replies to the same alert.
+    const restored = yield* Ref.get(notifyGate);
+    const restoredAlert = isOpenVisit(restored) && restored.firstAlertSent ? restored : undefined;
+    const startedAtRef = yield* Ref.make(
+      new Map(
+        restoredAlert === undefined ? [] : [[restoredAlert.visitId, restoredAlert.startedAt]],
+      ),
+    );
+    if (restoredAlert !== undefined) {
+      yield* Ref.set(activeVisit, Option.some(restoredAlert.visitId));
+      const [message] = yield* visitStore.telegramMessages();
+      if (message !== undefined) {
+        yield* notifier.restoreVisitMessage(restoredAlert.visitId, message);
+      }
+    }
     const config = yield* SettingsConfig;
     const timeZone = config.tz ?? "Europe/Warsaw";
     const alertFrames = Option.getOrUndefined(yield* Effect.serviceOption(AlertFrames));
@@ -248,10 +277,12 @@ export const runReception = (
     );
     const retryMs = (config.alertGeminiRetrySeconds ?? 120) * 1_000;
     const retries = yield* Queue.unbounded<WaitCommand>();
+    const visitInputs = yield* Queue.unbounded<VisitInput>();
     const deps: CommandDeps = {
       startedAtRef,
       activeVisit,
       notifyGate,
+      visitStore,
       waitMs: options.settings.waitMs,
       clientApi,
       outcome,
@@ -264,6 +295,7 @@ export const runReception = (
           Effect.asVoid,
         ),
       timeZone,
+      visitInputs,
     };
     const dueRetries = Stream.fromQueue(retries).pipe(
       Stream.filterEffect((command) =>
@@ -288,6 +320,7 @@ export const runReception = (
           barFeedback?.dismisses ?? Stream.never,
         ),
         camera: options.camera,
+        extraInputs: Stream.fromQueue(visitInputs),
       },
       commandQueue,
     );

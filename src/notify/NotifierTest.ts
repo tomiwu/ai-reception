@@ -22,9 +22,10 @@ export class NotifierTestRecorder extends Context.Service<
 >()("NotifierTestRecorder") {}
 
 const makeNotifier = (calls: Ref.Ref<ReadonlyArray<RecordedNotifierCall>>): NotifierService => ({
+  restoreVisitMessage: () => Effect.void,
   sendWait: (visit, _photo) =>
     Ref.update(calls, (items) => [...items, { _tag: "sendWait", visit } as const]).pipe(
-      Effect.asVoid,
+      Effect.as({ messageId: 1001, hasPhoto: false }),
     ),
   sendReminder: (visit, reminderIndex, waitedSeconds) =>
     Ref.update(calls, (items) => [

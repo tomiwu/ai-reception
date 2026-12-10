@@ -22,6 +22,7 @@ export class AlertOutcomeService extends Context.Service<
   {
     readonly start: (alertId: string, waitSinceAt: number, alertAt: number) => Effect.Effect<void>;
     readonly noteExplicit: (alertId: string, action: ExplicitAction) => Effect.Effect<void>;
+    readonly noteVisitGone: (alertId: string) => Effect.Effect<void>;
   }
 >()("AlertOutcomeService") {}
 
@@ -146,11 +147,14 @@ export const AlertOutcomeServiceLive: Layer.Layer<
         add([{ kind: "explicit", at, action }], alertId),
       );
 
-    return { start, noteExplicit };
+    const noteVisitGone = (alertId: string) =>
+      Effect.flatMap(Clock.currentTimeMillis, (at) => add([{ kind: "visit_gone", at }], alertId));
+
+    return { start, noteExplicit, noteVisitGone };
   }),
 );
 
 export const AlertOutcomeServiceNoop: Layer.Layer<AlertOutcomeService> = Layer.succeed(
   AlertOutcomeService,
-  { start: () => Effect.void, noteExplicit: () => Effect.void },
+  { start: () => Effect.void, noteExplicit: () => Effect.void, noteVisitGone: () => Effect.void },
 );

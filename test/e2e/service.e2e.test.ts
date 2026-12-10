@@ -96,7 +96,8 @@ describe("service e2e", () => {
           frameSeconds: 0.05,
           waitSeconds: 0.2,
           reminderSeconds: 0.4,
-          emptySeconds: 0.2,
+          visitGoneSeconds: 0.2,
+          visitReopenCooldownSeconds: 0.2,
           httpPort: 0,
           clientToken: Redacted.make("example-bar-api-token-24chars-min"),
         };
